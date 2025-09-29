@@ -1,0 +1,73 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-debug.log*
+
+# Environment files (do not commit secrets)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Node / Next.js / Web builds
+**/node_modules/
+**/.next/
+**/.turbo/
+**/dist/
+**/build/
+**/out/
+**/.cache/
+**/*.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+.eggs/
+**/build/
+**/dist/
+pip-wheel-metadata/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.pyre/
+.pytype/
+coverage/
+.coverage*
+htmlcov/
+.ipynb_checkpoints/
+
+# Package managers
+.pnp.*
+.parcel-cache/
+
+# Test runners
+playwright-report/
+test-results/
+
+# Large model/weight files (keep scripts, ignore weights)
+**/*.ckpt
+**/*.pth
+**/*.pt
+**/*.bin
+**/*.onnx
+**/*.safetensors
+**/*.pb
+**/*.h5

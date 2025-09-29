@@ -1,0 +1,288 @@
+import os
+import logging
+from typing import Dict, Any, Optional
+from celery import Celery
+from celery.result import AsyncResult
+from .config import REDIS_URL
+from .db import db_enabled, db_insert, db_update, now_iso, db_select_where
+
+# Set up logging
+logger = logging.getLogger(__name__)
+
+celery_app = Celery("selectiontool-api", broker=REDIS_URL, backend=REDIS_URL)
+
+
+def record_task(
+    task_id: str,
+    task_type: str,
+    payload: Dict[str, Any],
+    owner_id: Optional[str] = None,
+    workflow_id: Optional[str] = None,
+    step_id: Optional[str] = None,
+) -> None:
+    if not db_enabled():
+        return
+    rec = {
+        "id": task_id,
+        "type": task_type,
+        "payload": payload,
+        "status": "queued",
+        "created_at": now_iso(),
+    }
+    if owner_id is not None:
+        rec["owner_id"] = owner_id
+    if workflow_id is not None:
+        rec["workflow_id"] = workflow_id
+    # Do not include step_id in tasks insert to avoid schema mismatches.
+    # We keep step_id inside payload and use fallbacks when reading.
+    try:
+        # Try insert; if schema lacks optional columns, retry without them
+        try:
+            db_insert("tasks", rec)
+        except Exception as e:
+            msg = str(e)
+            retried = False
+            # If step_id column doesn't exist, drop and retry once
+            if "step_id" in rec and ("PGRST204" in msg or "step_id" in msg):
+                try:
+                    rec_no_step = dict(rec)
+                    rec_no_step.pop("step_id", None)
+                    db_insert("tasks", rec_no_step)
+                    retried = True
+                    logger.warning(
+                        "Inserted task without step_id column due to schema: task_id=%s", task_id
+                    )
+                except Exception as e2:
+                    msg2 = str(e2)
+                    # If workflow_id column also missing, drop and retry once more
+                    if "workflow_id" in rec_no_step and ("PGRST204" in msg2 or "workflow_id" in msg2):
+                        try:
+                            rec_min = dict(rec_no_step)
+                            rec_min.pop("workflow_id", None)
+                            db_insert("tasks", rec_min)
+                            retried = True
+                            logger.warning(
+                                "Inserted task without step_id/workflow_id due to schema: task_id=%s",
+                                task_id,
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Failed to record task %s in DB after retries: %s", task_id, e2
+                            )
+                    else:
+                        logger.warning("Failed to record task %s in DB: %s", task_id, e2)
+            elif "workflow_id" in rec and ("PGRST204" in msg or "workflow_id" in msg):
+                try:
+                    rec_no_wf = dict(rec)
+                    rec_no_wf.pop("workflow_id", None)
+                    db_insert("tasks", rec_no_wf)
+                    retried = True
+                    logger.warning(
+                        "Inserted task without workflow_id column due to schema: task_id=%s", task_id
+                    )
+                except Exception as e2:
+                    logger.warning("Failed to record task %s in DB: %s", task_id, e2)
+            else:
+                logger.warning("Failed to record task %s in DB: %s", task_id, e)
+            if not retried:
+                # give up after logging
+                pass
+        # Optimistically set step status to running for step-scoped tasks (even if insert failed)
+        if workflow_id and step_id:
+            try:
+                _update_workflow_step_status(workflow_id, step_id, "running")
+            except Exception:
+                pass
+    except Exception as e:
+        # Do not fail the request if task logging fails; log and continue
+        logger.warning(f"Failed to record task {task_id} in DB: {e}")
+
+
+def update_task(task_id: str, patch: Dict[str, Any]) -> None:
+    if not db_enabled():
+        return
+    try:
+        db_update("tasks", task_id, patch)
+    except Exception as e:
+        logger.warning(f"Failed to update task {task_id} in DB: {e}")
+
+
+def _get_task_record(task_id: str) -> Optional[Dict[str, Any]]:
+    """Fetch a single task record by ID from the DB, if available."""
+    if not db_enabled():
+        return None
+    try:
+        rows = db_select_where("tasks", {"id": task_id})
+        return rows[0] if rows else None
+    except Exception:
+        return None
+
+
+def _update_workflow_step_status(
+    workflow_id: Optional[str], step_id: Optional[str], status: str, *, error: Optional[str] = None
+) -> None:
+    """Update a step's execution status inside the workflow document.
+
+    Adds/updates fields on the step object:
+    - execution_status: one of 'running' | 'success' | 'error'
+    - last_execution_at: ISO timestamp
+    - last_execution_error: error message when status == 'error'
+    """
+    if not db_enabled() or not workflow_id or not step_id:
+        return
+    try:
+        wfs = db_select_where("workflows", {"id": workflow_id})
+        if not wfs:
+            return
+        wf = wfs[0]
+        steps = list(wf.get("steps") or [])
+        changed = False
+        for s in steps:
+            if isinstance(s, dict) and s.get("id") == step_id:
+                s["execution_status"] = status
+                s["last_execution_at"] = now_iso()
+                if status == "error":
+                    s["last_execution_error"] = error or s.get("last_execution_error")
+                elif "last_execution_error" in s:
+                    # Clear stale error on success/running
+                    if status in {"running", "success"}:
+                        try:
+                            del s["last_execution_error"]
+                        except Exception:
+                            pass
+                changed = True
+                break
+        if changed:
+            db_update("workflows", workflow_id, {"steps": steps})
+    except Exception as e:
+        logger.warning(f"Failed updating workflow step status wf={workflow_id} step={step_id} -> {status}: {e}")
+
+
+def _update_latest_run_status(workflow_id: Optional[str], status: str) -> None:
+    """Update the most recent run for a workflow if it's still active.
+
+    This avoids requiring a run_id linkage on tasks by selecting the latest
+    run for the workflow and updating it when appropriate.
+    """
+    if not db_enabled() or not workflow_id:
+        return
+    try:
+        runs = db_select_where("runs", {"workflow_id": workflow_id}, order_by="created_at", desc=True)
+        if not runs:
+            return
+        latest = runs[0]
+        current_status = latest.get("status")
+        # Only transition active/non-final runs
+        if current_status in {"queued", "running", None, ""} or status in {"failed", "completed"}:
+            db_update("runs", latest.get("id"), {"status": status})
+    except Exception as e:
+        logger.warning(f"Failed to update latest run status for workflow {workflow_id} -> {status}: {e}")
+
+
+def get_task_status_payload(task_id: str) -> Dict[str, Any]:
+    """Get task status from Celery and update DB accordingly."""
+    result = AsyncResult(task_id, app=celery_app)
+    state = result.state
+    payload = {"task_id": task_id, "state": state}
+    
+    logger.info(f"Task {task_id} status check: state={state}")
+    # Fetch task record once to gain context (workflow_id/step_id/type)
+    task_rec = _get_task_record(task_id)
+    workflow_id = task_rec.get("workflow_id") if task_rec else None
+    step_id = task_rec.get("step_id") if task_rec else None
+    task_type = task_rec.get("type") if task_rec else None
+    # Fallback: extract context from stored payload if top-level fields absent
+    if task_rec and (workflow_id is None or step_id is None):
+        try:
+            rec_payload = task_rec.get("payload")
+            if isinstance(rec_payload, dict):
+                workflow_id = workflow_id or rec_payload.get("workflow_id")
+                step_id = step_id or rec_payload.get("step_id")
+        except Exception:
+            pass
+    
+    if state == "PENDING":
+        payload["info"] = "Task not found or waiting to start"
+    elif state == "SUCCESS":
+        payload["result"] = result.result
+        logger.info(f"Task {task_id} completed successfully, updating DB")
+        update_task(task_id, {"status": "completed", "result": result.result, "updated_at": now_iso()})
+        # Update workflow step/run on success
+        try:
+            # Fallback: extract workflow/step from returned result if DB record lacks them
+            try:
+                if (workflow_id is None or step_id is None) and isinstance(result.result, dict):
+                    workflow_id = workflow_id or result.result.get("workflow_id")
+                    step_id = step_id or result.result.get("step_id")
+            except Exception:
+                pass
+            # If the result payload has a semantic success flag, respect it for step status
+            semantic_success = True
+            error_msg: Optional[str] = None
+            try:
+                if isinstance(result.result, dict) and "success" in result.result:
+                    semantic_success = bool(result.result.get("success"))
+                    if not semantic_success:
+                        error_msg = (
+                            str(result.result.get("error"))
+                            or str(result.result.get("message") or "Task returned success=false")
+                        )
+            except Exception:
+                pass
+            if step_id and workflow_id:
+                if semantic_success:
+                    _update_workflow_step_status(workflow_id, step_id, "success")
+                else:
+                    _update_workflow_step_status(workflow_id, step_id, "error", error=error_msg)
+            # If this was a full workflow execution, mark the run completed and optionally mark steps
+            if task_type == "ai.execute_workflow" and workflow_id:
+                _update_latest_run_status(workflow_id, "completed")
+                try:
+                    # Best-effort: mark any step_ids present in the returned payload as success
+                    res = result.result or {}
+                    if isinstance(res, dict):
+                        inner = res.get("result") if isinstance(res.get("result"), dict) else res
+                        step_results = inner.get("step_results") if isinstance(inner, dict) else None
+                        if isinstance(step_results, list):
+                            for sr in step_results:
+                                if isinstance(sr, dict):
+                                    sid = sr.get("step_id")
+                                    if isinstance(sid, str):
+                                        _update_workflow_step_status(workflow_id, sid, "success")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    elif state == "FAILURE":
+        payload["error"] = str(result.info)
+        logger.error(f"Task {task_id} failed: {result.info}")
+        update_task(task_id, {"status": "failed", "error": str(result.info), "updated_at": now_iso()})
+        # Update workflow step/run on failure
+        try:
+            # Fallback: try to parse context from info if it's a dict-like (rare)
+            try:
+                info_obj = result.info
+                if (workflow_id is None or step_id is None) and isinstance(info_obj, dict):
+                    workflow_id = workflow_id or info_obj.get("workflow_id")
+                    step_id = step_id or info_obj.get("step_id")
+            except Exception:
+                pass
+            if step_id and workflow_id:
+                _update_workflow_step_status(workflow_id, step_id, "error", error=str(result.info))
+            if task_type == "ai.execute_workflow" and workflow_id:
+                _update_latest_run_status(workflow_id, "failed")
+        except Exception:
+            pass
+    else:
+        payload["info"] = str(result.info) if result.info else state
+        logger.info(f"Task {task_id} in progress: {state}")
+        update_task(task_id, {"status": state, "updated_at": now_iso()})
+        # Reflect in-progress state to workflow step/run where possible
+        try:
+            if step_id and workflow_id:
+                _update_workflow_step_status(workflow_id, step_id, "running")
+            if task_type == "ai.execute_workflow" and workflow_id:
+                _update_latest_run_status(workflow_id, "running")
+        except Exception:
+            pass
+    return payload

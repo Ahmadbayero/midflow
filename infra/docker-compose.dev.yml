@@ -1,0 +1,77 @@
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+  api:
+    build:
+      context: ../apps/api
+    restart: unless-stopped
+    environment:
+      - PORT=8000
+      - REDIS_URL=redis://redis:6379/0
+      - PYTHONPATH=/app:/packages
+      - STATIC_ROOT=/static
+      - LLM_TIMEOUT_SEC=${LLM_TIMEOUT_SEC}
+      - HTTP_TIMEOUT_SEC=${HTTP_TIMEOUT_SEC}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
+      - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET}
+      - SUPABASE_STORAGE_BUCKET=${SUPABASE_STORAGE_BUCKET}
+      - SUPABASE_STORAGE_MASKS_BUCKET=${SUPABASE_STORAGE_MASKS_BUCKET}
+      - SUPABASE_STORAGE_PUBLIC=${SUPABASE_STORAGE_PUBLIC}
+      - SUPABASE_STORAGE_INCLUDE_URLS=${SUPABASE_STORAGE_INCLUDE_URLS}
+      - ADMIN_API_SECRET=${ADMIN_API_SECRET}
+      - GUEST_JWT_SECRET=${GUEST_JWT_SECRET}
+      - GUEST_INITIAL_CREDITS=${GUEST_INITIAL_CREDITS}
+      - GUEST_UPLOAD_LIMIT=${GUEST_UPLOAD_LIMIT}
+      - ENABLE_LEGACY_API=1
+      - MCP_TRANSPORT=stdio
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../apps/api:/app
+      - ../packages:/packages
+      - ../apps/worker/static:/static
+    depends_on:
+      - redis
+    command: uvicorn server:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    build:
+      context: ../apps/worker
+    restart: unless-stopped
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - PYTHONPATH=/app:/packages
+      - HYDRA_FULL_ERROR=1
+      - STATIC_ROOT=/static
+      - LLM_TIMEOUT_SEC=${LLM_TIMEOUT_SEC}
+      - HTTP_TIMEOUT_SEC=${HTTP_TIMEOUT_SEC}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
+      - SUPABASE_STORAGE_BUCKET=${SUPABASE_STORAGE_BUCKET}
+      - SUPABASE_STORAGE_PUBLIC=${SUPABASE_STORAGE_PUBLIC}
+      - SUPABASE_STORAGE_UPLOAD=${SUPABASE_STORAGE_UPLOAD}
+      - SUPABASE_STORAGE_INCLUDE_URLS=${SUPABASE_STORAGE_INCLUDE_URLS}
+      - SUPABASE_STORAGE_MASKS_BUCKET=${SUPABASE_STORAGE_MASKS_BUCKET}
+      - ENABLE_LEGACY_API=1
+      - MCP_TRANSPORT=stdio
+    volumes:
+      - ../apps/worker:/app
+      - ../packages:/packages
+      - ../sam2:/sam2
+      - ../apps/worker/static:/static
+    depends_on:
+      - redis
+    command: celery -A app.celery_app worker -l INFO --concurrency 1
+
+volumes:
+  redis-data:

@@ -4,8 +4,6 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { ThemeProviders } from "@/components/ThemeProviders";
 import { AuthProvider } from "@/context/AuthProvider";
 import "./globals.css";
-// Import the Konva fix to ensure it runs before any Konva components
-import "@/components/KonvaFix";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",

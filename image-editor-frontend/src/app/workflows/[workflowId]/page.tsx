@@ -33,6 +33,7 @@ import ModernEditor from '@/components/ModernEditor';
 import { useWorkflowEditor } from '@/hooks/useWorkflowEditor';
 import { useWorkflowAutosave } from '@/hooks/useWorkflowAutosave';
 import { useNodeStatusSync } from '@/hooks/useNodeStatusSync';
+import { QuotaModal } from '@/components/workflow/QuotaModal';
 
 export default function WorkflowPage() {
   const router = useRouter();
@@ -2067,39 +2068,23 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
 
       </main>
       {/* Quota/Auth modal */}
-      {quotaModal.visible && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-lg bg-white dark:bg-gray-800 shadow-lg p-6">
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{quotaModal.title}</h3>
-            <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">{quotaModal.message}</p>
-            <div className="mt-4 flex items-center justify-end gap-2">
-              <button
-                className="px-3 py-2 rounded border border-gray-300 dark:border-gray-700 text-gray-800 dark:text-gray-200"
-                onClick={() => setQuotaModal(m => ({ ...m, visible: false }))}
-              >Close</button>
-              {quotaModal.showSignIn && (
-                <button
-                  className="px-3 py-2 rounded bg-indigo-600 hover:bg-indigo-700 text-white"
-                  onClick={() => {
-                    const next = typeof window !== 'undefined' ? window.location.pathname : `/workflows/${workflowId || ''}`
-                    setQuotaModal(m => ({ ...m, visible: false }))
-                    router.push(`/auth?next=${encodeURIComponent(next)}`)
-                  }}
-                >Sign in</button>
-              )}
-              {quotaModal.showBuy && (
-                <button
-                  className="px-3 py-2 rounded bg-green-600 hover:bg-green-700 text-white"
-                  onClick={() => {
-                    setQuotaModal(m => ({ ...m, visible: false }))
-                    router.push('/dashboard?purchase=credits')
-                  }}
-                >Buy credits</button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <QuotaModal
+        visible={quotaModal.visible}
+        title={quotaModal.title}
+        message={quotaModal.message}
+        showSignIn={quotaModal.showSignIn}
+        showBuy={quotaModal.showBuy}
+        onClose={() => setQuotaModal(m => ({ ...m, visible: false }))}
+        onSignIn={quotaModal.showSignIn ? () => {
+          const next = typeof window !== 'undefined' ? window.location.pathname : `/workflows/${workflowId || ''}`
+          setQuotaModal(m => ({ ...m, visible: false }))
+          router.push(`/auth?next=${encodeURIComponent(next)}`)
+        } : undefined}
+        onBuy={quotaModal.showBuy ? () => {
+          setQuotaModal(m => ({ ...m, visible: false }))
+          router.push('/dashboard?purchase=credits')
+        } : undefined}
+      />
     </>
   );
 }

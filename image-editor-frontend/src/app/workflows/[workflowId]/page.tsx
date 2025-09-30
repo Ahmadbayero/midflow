@@ -31,6 +31,8 @@ import { StepCard } from '../../../components/workflow/StepCard';
 import StepperSidebar from '../../../components/workflow/StepperSidebar';
 import ModernEditor from '@/components/ModernEditor'; 
 import { useWorkflowEditor } from '@/hooks/useWorkflowEditor';
+import { useWorkflowAutosave } from '@/hooks/useWorkflowAutosave';
+import { useNodeStatusSync } from '@/hooks/useNodeStatusSync';
 
 export default function WorkflowPage() {
   const router = useRouter();
@@ -88,18 +90,20 @@ export default function WorkflowPage() {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [isAutoSaving, setIsAutoSaving] = useState<boolean>(false);
+  const { isAutoSaving, autoSaveGeneratedWorkflow } = useWorkflowAutosave();
   // Keep the latest materialized PlanV2 from refine/execute to enable iterative refinement
   const [graphSpec, setGraphSpec] = useState<any | null>(null);
   // Upload/credits modal
   const [quotaModal, setQuotaModal] = useState<{ visible: boolean; title: string; message: string; showSignIn: boolean; showBuy: boolean }>(() => ({ visible: false, title: '', message: '', showSignIn: false, showBuy: false }));
   const hasInitializedRef = useRef(false);
-  const autoSaveInFlightRef = useRef(false);
   const refiningRef = useRef(false);
   // Track polling intervals per step to avoid leaks and allow cancellation
   const pollingIntervalsRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
   const POLL_INTERVAL_MS = 2000;
   const MAX_POLL_MS = 9 * 60 * 1000; // 9 minutes, aligned with backend proxy timeout
+
+  // Keep step↔node mapping in sync with steps and graphSpec
+  useNodeStatusSync(steps, graphSpec);
 
   // Hook: workflow editor state and actions
   const {
@@ -183,79 +187,7 @@ export default function WorkflowPage() {
     }
   };
 
-  const autoSaveGeneratedWorkflow = async (options?: {
-    name?: string;
-    request?: string | { user_request: string; refinement_requests: string[] };
-    steps?: Step[];
-    persistToLocalStorage?: boolean;
-  }) => {
-    const state = useWorkflowStore.getState();
-    const stepsToSave = options?.steps ?? state.steps;
-    if (!stepsToSave || stepsToSave.length === 0) return;
-    if (autoSaveInFlightRef.current) return;
-    autoSaveInFlightRef.current = true;
-
-    setIsAutoSaving(true);
-    try {
-      const desiredName = (options?.name && options.name.trim().length > 0)
-        ? options.name.trim()
-        : (state.workflowName && state.workflowName.trim().length > 0)
-          ? state.workflowName.trim()
-          : (options?.request && (typeof options.request === 'string' ? options.request : options.request.user_request)?.trim().length > 0)
-            ? (typeof options.request === 'string' ? options.request : options.request.user_request).trim().slice(0, 80)
-            : (state.currentRequest && state.currentRequest.trim().length > 0)
-              ? state.currentRequest.trim().slice(0, 80)
-              : 'Untitled Workflow';
-
-      const payload = {
-        name: desiredName,
-        request: {
-          user_request: state.initialRequest || state.currentRequest || '',
-          refinement_requests: state.refinementRequests || [],
-        },
-        steps: stepsToSave,
-        graph_spec: graphSpec || undefined,
-        perform_uploads: false,
-      } as any;
-
-      // Try UPDATE first if workflowId exists, but fall back to CREATE if workflow doesn't exist in DB
-      let saved;
-      if (state.workflowId) {
-        try {
-          saved = await updateWorkflow(state.workflowId, payload);
-        } catch (error: any) {
-          // If update fails with 404, the workflow doesn't exist in DB yet - create it instead
-          if ((error instanceof HttpError && error.status === 404) || (typeof error?.status === 'number' && error.status === 404) || (typeof error?.message === 'string' && error.message.includes('404'))) {
-            console.log('[autoSave] Workflow not found in DB, creating new workflow instead');
-            saved = await saveWorkflow(payload);
-          } else {
-            throw error; // Re-throw other errors
-          }
-        }
-      } else {
-        saved = await saveWorkflow(payload);
-      }
-      if (saved && saved.id) {
-        useWorkflowStore.getState().setWorkflowId(saved.id);
-        useWorkflowStore.getState().setWorkflowName(saved.name || desiredName);
-        // Do NOT overwrite local steps during autosave to avoid losing rich mask_data
-        // when backend prunes heavy payloads (perform_uploads=false).
-        try {
-          const persist = options?.persistToLocalStorage !== false; 
-          if (persist) {
-            localStorage.setItem('generatedWorkflow', JSON.stringify(saved));
-          }
-        } catch {}
-      } else {
-        console.warn('Auto-save completed but response was unexpected:', saved);
-      }
-    } catch (e) {
-      console.error('Auto-save failed:', e);
-    } finally {
-      setIsAutoSaving(false);
-      autoSaveInFlightRef.current = false;
-    }
-  };
+  // Autosave logic is now provided by useWorkflowAutosave()
 
   // Selected step state for stepper sidebar layout
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
@@ -378,71 +310,6 @@ export default function WorkflowPage() {
     } catch {}
   }, [stepNodeMap, setNodeStatuses]);
 
-  // Ensure we have a default step->node mapping (identity) if planner hasn't supplied one yet
-  useEffect(() => {
-    if (!steps || steps.length === 0) return;
-    try {
-      const currentMap = stepNodeMap || {};
-      const nextMap: Record<string, string[]> = { ...currentMap };
-      let changed = false;
-      for (const s of steps) {
-        if (!nextMap[s.id] || nextMap[s.id].length === 0) {
-          nextMap[s.id] = [s.id];
-          changed = true;
-        }
-      }
-      if (changed) setStepNodeMap(nextMap);
-    } catch {}
-  }, [steps, stepNodeMap, setStepNodeMap]);
-
-  // Derive step->node mapping from graphSpec when available
-  useEffect(() => {
-    if (!graphSpec || !steps || steps.length === 0) return;
-    try {
-      const nodes: any[] = Array.isArray((graphSpec as any)?.graph?.nodes)
-        ? (graphSpec as any).graph.nodes
-        : (Array.isArray((graphSpec as any)?.nodes) ? (graphSpec as any).nodes : []);
-      if (!Array.isArray(nodes) || nodes.length === 0) return;
-      const candidateMap: Record<string, string[]> = {};
-      for (const n of nodes) {
-        const nid = String(n?.id ?? n?.node_id ?? '');
-        if (!nid) continue;
-        const meta = (n?.metadata ?? n?.meta ?? {}) as any;
-        const sidRaw = meta?.ui_step_id ?? meta?.target_step_id ?? meta?.step_id ?? n?.step_id ?? n?.target_step_id;
-        const sid = sidRaw ? String(sidRaw) : '';
-        if (!sid) continue;
-        // Only map to known steps
-        if (!steps.find(s => s.id === sid)) continue;
-        if (!candidateMap[sid]) candidateMap[sid] = [];
-        if (!candidateMap[sid].includes(nid)) candidateMap[sid].push(nid);
-      }
-      if (Object.keys(candidateMap).length > 0) {
-        // Merge with existing to preserve any prior mapping
-        const prevMap = stepNodeMap || {};
-        const merged: Record<string, string[]> = { ...prevMap };
-        let hasChange = false;
-        for (const [sid, list] of Object.entries(candidateMap)) {
-          const existingSet = new Set<string>(merged[sid] || []);
-          let sidChanged = false;
-          for (const nid of list) {
-            if (!existingSet.has(nid)) {
-              existingSet.add(nid);
-              sidChanged = true;
-            }
-          }
-          if (sidChanged || !(sid in merged)) {
-            merged[sid] = Array.from(existingSet);
-            hasChange = true;
-          }
-        }
-        if (hasChange) {
-          setStepNodeMap(merged);
-        }
-      }
-    } catch (e) {
-      console.warn('[WorkflowPage] Failed to derive step-node map from graphSpec:', e);
-    }
-  }, [graphSpec, steps, stepNodeMap, setStepNodeMap]);
 
   const selectedMediaFilesForStep = useMemo(() => {
     if (!selectedStep) return [] as UploadedMediaFile[];

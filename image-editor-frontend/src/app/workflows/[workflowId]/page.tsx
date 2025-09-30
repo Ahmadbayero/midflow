@@ -34,6 +34,7 @@ import { useWorkflowEditor } from '@/hooks/useWorkflowEditor';
 import { useWorkflowAutosave } from '@/hooks/useWorkflowAutosave';
 import { useNodeStatusSync } from '@/hooks/useNodeStatusSync';
 import { QuotaModal } from '@/components/workflow/QuotaModal';
+import WorkflowControls from '@/components/workflow/WorkflowControls';
 
 export default function WorkflowPage() {
   const router = useRouter();
@@ -1723,89 +1724,33 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
               transition-all duration-300 ease-in-out
             `}
           >
-            <div className="mb-8">
-              <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 mb-3">Your Workflow Plan</h2>
-              <div className="flex items-center gap-2 p-1.5 bg-white/5 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 rounded-xl shadow-sm" ref={dropdownRef}>
-                <input 
-                  type="text"
-                  value={currentRequest}
-                  onChange={(e) => setCurrentRequest(e.target.value)}
-                  onKeyPress={(e) => e.key === 'Enter' && handlePrimaryAction()}
-                  placeholder={workflowAction === 'create' ? "Describe a new task..." : "Describe how to refine the current workflow..."}
-                  className="flex-grow py-3 px-4 bg-transparent text-md text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-0 border-0 placeholder:text-gray-400 dark:placeholder:text-gray-500 placeholder:italic"
-                  disabled={isLoading}
-                />
-                <div className="relative flex items-center rounded-lg shadow-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-70 transition-colors duration-150">
-                  <Button 
-                    onClick={handlePrimaryAction}
-                    disabled={isLoading || !currentRequest.trim() || (workflowAction === 'refine' && steps.length === 0)}
-                    className="p-3 text-white rounded-l-md rounded-r-none bg-transparent hover:bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 h-full"
-                    aria-label={workflowAction === 'create' ? "Generate new workflow plan" : "Refine current workflow plan"}
-                  >
-                    {isLoading && currentRequest !== initialRequest ? (
-                      <LoaderIcon size={20} className="animate-spin" />
-                    ) : (
-                      workflowAction === 'create' ? 'Create' : 'Refine'
-                    )}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    disabled={isLoading}
-                    onClick={() => setIsDropdownOpen(!isDropdownOpen)} 
-                    className="p-3 text-white rounded-r-md rounded-l-none border-l border-indigo-500 hover:bg-indigo-700/80 bg-transparent hover:bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 h-full"
-                    aria-label="Select workflow action"
-                  >
-                    <ChevronDownIcon size={20} />
-                  </Button>
-                  {isDropdownOpen && (
-                    <div className="absolute top-full right-0 mt-2 w-64 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-md shadow-lg z-20">
-                      <button
-                        onClick={() => { setWorkflowAction('create'); setIsDropdownOpen(false); }}
-                        className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center"
-                      >
-                        <PlusIcon className="mr-2 h-4 w-4" /> Create New Workflow
-                      </button>
-                      <button
-                        onClick={() => { setWorkflowAction('refine'); setIsDropdownOpen(false); }}
-                        disabled={steps.length === 0}
-                        className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        <PlayIcon className="mr-2 h-4 w-4" /> Refine Current Workflow
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <Button
-                  variant="outline"
-                  onClick={handleSaveWorkflow}
-                  disabled={isSaving || isLoading || steps.length === 0}
-                  className="ml-1"
-                >
-                  {isSaving ? (
-                    <span className="flex items-center"><LoaderIcon size={16} className="animate-spin mr-2" />Saving…</span>
-                  ) : (
-                    'Save Workflow'
-                  )}
-                </Button>
-              </div>
-              {saveError && (
-                <div className="mt-2 text-sm text-red-600 dark:text-red-400">{saveError}</div>
-              )}
-              {saveMessage && (
-                <div className="mt-2 text-sm text-green-600 dark:text-green-400">{saveMessage}</div>
-              )}
-              {workflowError ? (
-                <div className="mt-2 p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-700 rounded-md text-red-700 dark:text-red-300 text-sm">
-                  <p><strong>Error:</strong> {workflowError}</p>
-                  {errorSuggestions.length > 0 && (
-                    <ul className="list-disc list-inside mt-1">
-                      {errorSuggestions.map((s, i) => <li key={i}>{s}</li>)}
-                    </ul>
-                  )}
-                </div>
-              ) : null}
-            </div>
+        <WorkflowControls
+          currentRequest={currentRequest}
+          initialRequest={initialRequest}
+          workflowAction={workflowAction}
+          isDropdownOpen={isDropdownOpen}
+          isLoading={isLoading}
+          isSaving={isSaving}
+          stepsCount={steps.length}
+          saveError={saveError}
+          saveMessage={saveMessage}
+          dropdownRef={dropdownRef}
+          onChangeRequest={(val) => setCurrentRequest(val)}
+          onPrimaryAction={handlePrimaryAction}
+          onToggleDropdown={() => setIsDropdownOpen(!isDropdownOpen)}
+          onSelectAction={(action) => { setWorkflowAction(action); setIsDropdownOpen(false); }}
+          onSave={handleSaveWorkflow}
+        />
+        {workflowError ? (
+          <div className="mt-2 p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-700 rounded-md text-red-700 dark:text-red-300 text-sm">
+            <p><strong>Error:</strong> {workflowError}</p>
+            {errorSuggestions.length > 0 && (
+              <ul className="list-disc list-inside mt-1">
+                {errorSuggestions.map((s, i) => <li key={i}>{s}</li>)}
+              </ul>
+            )}
+          </div>
+        ) : null}
             
             <div className="space-y-4 mb-8">
               {isEditorOpen ? (

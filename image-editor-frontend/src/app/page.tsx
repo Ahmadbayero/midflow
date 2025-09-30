@@ -4,9 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import { useAuth } from '@/context/AuthProvider';
-import { supabase } from '@/lib/supabaseClient';
-import { useSelectionStore, useMediaStore, useWorkflowStore } from '@/stores'; // Reset stores on landing
-import { generateWorkflow, saveWorkflow } from '@/services/workflowService';
+import { resetAppState } from '@/utils/stateReset';
+import { createWorkflowFromTask } from '@/services/workflowActions';
 import { 
   Sparkles,
   ArrowRight,
@@ -56,26 +55,8 @@ const TaskInputForm = () => {
         }
       }
 
-      // 1) Generate steps first
-      const gen = await generateWorkflow(task);
-      if (!gen.success || !gen.steps || gen.steps.length === 0) {
-        throw new Error(gen.error || gen.message || 'Failed to generate workflow steps');
-      }
-
-      // 2) Save workflow with steps and structured request; requires authenticated owner
-      // Defer uploads until explicit save in editor
-      const saved = await saveWorkflow({
-        name: task,
-        request: { user_request: task, refinement_requests: [] },
-        steps: gen.steps,
-        graph_spec: (gen as any).graph_spec || {},
-        perform_uploads: false,
-      });
-      if (!saved?.id) {
-        throw new Error('Failed to save workflow');
-      }
-
-      // 3) Navigate to workflow detail page
+      // Create workflow then navigate
+      const saved = await createWorkflowFromTask(task);
       router.push(`/workflows/${saved.id}`);
     } catch (error) {
       console.error('Error creating workflow:', error);
@@ -183,21 +164,12 @@ const TaskInputForm = () => {
 const HomePage = () => {
   // Clear stale workflow/editor state on landing
   useEffect(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        ['userTask', 'generatedWorkflow', 'stepUploadedMediaFiles', 'activeMedia'].forEach(k => localStorage.removeItem(k));
-      }
-      useWorkflowStore.getState().clearWorkflow();
-      useSelectionStore.getState().clearAllSelections();
-      useMediaStore.getState().clearMedia();
-    } catch {}
+    try { resetAppState(); } catch {}
   }, []);
 
   const handleReset = () => {
-    // Reset stores (kept for Header's onReset prop)
-    useSelectionStore.getState().clearAllSelections();
-    useMediaStore.getState().clearMedia();
-    localStorage.removeItem('generatedWorkflow');
+    // Centralized reset for Header's onReset
+    resetAppState();
   };
   
   return (

@@ -7,9 +7,9 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button'
 import { Loader2, Play, PlusCircle, RefreshCcw } from 'lucide-react'
 import { useAuth } from '@/context/AuthProvider'
-import { generateWorkflow, saveWorkflow } from '@/services/workflowService'
+import { createWorkflowFromTask } from '@/services/workflowActions'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogContent, DialogFooter } from '@/components/ui/dialog'
-import { useWorkflowStore, useMediaStore, useSelectionStore, useProjectStore } from '@/stores'
+import { resetAppState } from '@/utils/stateReset'
 
 type Run = {
   id: string | null
@@ -180,19 +180,7 @@ export default function DashboardPage() {
 
   // Helper: clear all persisted artifacts and in-memory stores before opening/creating workflows
   const resetAllStateAndStorage = React.useCallback(() => {
-    try {
-      // Clear persisted localStorage artifacts
-      if (typeof window !== 'undefined') {
-        const keys = ['userTask', 'generatedWorkflow', 'stepUploadedMediaFiles', 'activeMedia']
-        keys.forEach(k => localStorage.removeItem(k))
-      }
-
-      // Reset in-memory stores to ensure a clean slate
-      useWorkflowStore.getState().clearWorkflow()
-      useMediaStore.getState().clearMedia()
-      useSelectionStore.getState().clearAllSelections()
-      useProjectStore.getState().setCurrentProject(null)
-    } catch {}
+    try { resetAppState(); } catch {}
   }, [])
 
   // Create a new workflow given a task string
@@ -204,24 +192,7 @@ export default function DashboardPage() {
       setError(null)
 
       resetAllStateAndStorage()
-
-      // 1) Generate steps
-      const gen = await generateWorkflow(task)
-      if (!gen.success || !gen.steps || gen.steps.length === 0) {
-        throw new Error(gen.error || gen.message || 'Failed to generate workflow steps')
-      }
-
-      // 2) Save with structured request
-      const saved = await saveWorkflow({
-        name: task,
-        request: { user_request: task, refinement_requests: [] },
-        steps: gen.steps,
-        graph_spec: (gen as any).graph_spec || {},
-        perform_uploads: false,
-      })
-      if (!saved?.id) throw new Error('Failed to save workflow')
-
-      // 3) Navigate
+      const saved = await createWorkflowFromTask(task)
       router.push(`/workflows/${saved.id}`)
     } catch (e: any) {
       const msg = e?.message || 'Could not create a new workflow.'

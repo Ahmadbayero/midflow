@@ -10,6 +10,7 @@ import os
 from shared.models.validation import ValidationResult, ValidationFailed
 from shared.deps.workflow import WorkflowDependencies
 from shared.models.workflow import WorkflowStep
+from shared.deps.model_config import resolve_model
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -196,8 +197,8 @@ Output:
 
 
 def _resolve_model(model: str | None) -> str:
-    """Use a fast, cheap model for validation (doesn't need o1/o3)."""
-    return model or os.environ.get("AI_VALIDATION_MODEL", "gpt-4.1")
+    """Resolve validation model using centralized config (role: 'validation')."""
+    return resolve_model("validation", model)
 
 
 async def validate_workflow_execution(

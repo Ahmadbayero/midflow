@@ -8,6 +8,7 @@ import requests
 
 from pydantic import BaseModel
 from pydantic_ai import Agent
+from shared.deps.model_config import resolve_model
 
 from shared.models.plan_v2 import PlanV2
 from ai.agents.planner_v2 import build_scatter_auto_mask_cutout_plan
@@ -46,12 +47,8 @@ class PlanV2BuildFailed(BaseModel):
 
 
 def _resolve_model_name(model: Optional[str]) -> str:
-    """Resolve the caller's model name with sensible defaults.
-
-    Do not mutate for provider differences here; provider-specific adjustments
-    happen in _build_model_param.
-    """
-    return model or os.environ.get("AI_MEDIA_LLM_MODEL", "gpt-4o")
+    """Resolve planner model using centralized config (role: 'planner')."""
+    return resolve_model("planner", model)
 
 
 def _build_model_param(model: Optional[str]):

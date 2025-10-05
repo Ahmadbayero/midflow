@@ -15,6 +15,7 @@ from shared.models.workflow import (
     UploadedMediaContext,
 )
 from shared.deps.workflow import WorkflowDependencies
+from shared.deps.model_config import resolve_model
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -237,7 +238,8 @@ You must output the workflow as a single JSON object matching the Workflow Pydan
 """
 
 def _resolve_model(model: str | None) -> str:
-    return model or os.environ.get("AI_MEDIA_LLM_MODEL", "gpt-4o")
+    # Centralized resolution (role: media_llm)
+    return resolve_model("media_llm", model)
 
 
 def _build_workflow_agent(model: str) -> Agent[WorkflowDependencies, Workflow | WorkflowGenerationFailed]:
@@ -250,6 +252,51 @@ def _build_workflow_agent(model: str) -> Agent[WorkflowDependencies, Workflow | 
 
 
 REFINEMENT_SYSTEM_PROMPT = """You are a Workflow Refinement Assistant. Your primary task is to intelligently refine an existing workflow (a list of steps) based on the context of newly uploaded media and a user's free-text request. The goal is to make subsequent steps more specific, relevant, and efficient by leveraging information about the media like its dimensions, type, etc.
+
+Step-by-Step Builder Mode (Very Important):
+- The UI may start with an empty workflow or with a placeholder step having id `step_0_placeholder`. In this mode, the user will add steps incrementally using short commands like:
+  - "add an upload component"
+  - "add an editor so I can make selections"
+  - "add a remove background step"
+  - "add a download step"
+- When you detect such incremental intent, you MUST return an updated list of steps that includes the requested step(s), even if no `media_contexts` are provided. Do NOT fail for vagueness in this mode.
+- If the workflow contains only the placeholder, ignore that placeholder in your reasoning and emit real steps instead. Do not include the placeholder in your output.
+- Always return at least one valid step when the request maps to a standard component, even with empty `media_contexts`.
+
+Standard Component Mapping (use these defaults unless context dictates otherwise):
+- Upload step:
+  - component_type: "upload"
+  - id: `step_1_upload` (or the next available number)
+  - title: "Upload Images"
+  - allowed_file_types: ["image"]
+  - max_files: 20
+  - required_parameters: []
+- Editor step for selections:
+  - component_type: "editor_input"
+  - id: `step_N_editor`
+  - title: "Make Selection on Exemplar"
+  - requires_editor_input: true
+  - editor_mode: "foreground_selection"
+  - media_source_step_id: id of the nearest prior upload step (infer logically)
+  - required_parameters: []
+- Remove Background step:
+  - component_type: "button_action"
+  - id: `step_N_remove_backgrounds`
+  - title: "Remove Backgrounds"
+  - required_parameters: []
+  - media_source_step_id: id of the nearest prior upload step (infer logically)
+- Download step:
+  - component_type: "download"
+  - id: `step_N_download`
+  - title: "Download Results"
+  - required_parameters: []
+
+Graph/Dependencies:
+- Maintain logical order and set `media_source_step_id` for steps that consume media from uploads.
+- If no upload exists yet and the user asks for a consumer step (e.g., editor/remove background), prepend an upload step before it.
+
+Do Not Fail for Vague Requests in Builder Mode:
+- If the user's request clearly maps to any of the standard components above, proceed to add it. Only use failure when the request is both ambiguous and not mappable to any reasonable step addition.
 
 **Input Context:**
 -   **Current Workflow Steps:** The existing sequence of operations.
@@ -300,7 +347,7 @@ async def refine_workflow_with_media_context(
     model: str | None = None,
     refinement_request: Optional[str] = None,
 ) -> Workflow | WorkflowGenerationFailed:
-    agent_model = model or os.environ.get("AI_MEDIA_LLM_MODEL", "gpt-4o")
+    agent_model = resolve_model("media_llm", model)
     _bootstrap_llm_env()
     try:
         refinement_agent = Agent[WorkflowDependencies, Workflow | WorkflowGenerationFailed](

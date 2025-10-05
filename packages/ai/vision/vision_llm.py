@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic_ai import Agent, BinaryContent
 from pydantic_ai.models.openai import OpenAIModel
 from pydantic_ai.providers.openai import OpenAIProvider
+from shared.deps.model_config import resolve_model
 import logging
 logger = logging.getLogger(__name__)
 import asyncio
@@ -61,11 +62,10 @@ except ValueError:
 
 
 def get_mask_selection_agent(model_name: Optional[str] = None) -> Agent:
-    """Configure a vision-capable agent via OpenRouter."""
-    default_model = "google/gemini-2.5-flash-image-preview"
-    model_name = model_name or default_model
+    """Configure a vision-capable agent via OpenRouter using centralized model config."""
+    model_resolved = resolve_model("vision", model_name)
     vision_model = OpenAIModel(
-        model_name,
+        model_resolved,
         provider=OpenAIProvider(
             base_url="https://openrouter.ai/api/v1",
             api_key=os.getenv("OPENROUTER_API_KEY"),
@@ -73,7 +73,7 @@ def get_mask_selection_agent(model_name: Optional[str] = None) -> Agent:
     )
     # Instrumentation for debugging in worker logs
     print("[vision_llm] get_agent", {
-        "model": model_name,
+        "model": model_resolved,
         "api_key_present": bool(os.getenv("OPENROUTER_API_KEY")),
     }, flush=True)
     return Agent(model=vision_model, output_type=str, system_prompt=MASK_SELECTION_SYSTEM_PROMPT, retries=1)
@@ -123,9 +123,64 @@ async def select_masks_based_on_exemplar(
             return "image/webp"
         return "image/*"
 
+    # Compress large images to reduce token usage
+    def _compress_image_if_needed(image_bytes: bytes, threshold_mb: float = 1.0, quality: int = 60) -> bytes:
+        """
+        Compress image if it's larger than threshold_mb to reduce token usage.
+        
+        Args:
+            image_bytes: Original image bytes
+            threshold_mb: Size threshold in MB (default 1.0 MB)
+            quality: JPEG quality for compression (default 60%)
+            
+        Returns:
+            Compressed image bytes or original if below threshold
+        """
+        size_mb = len(image_bytes) / (1024 * 1024)
+        
+        if size_mb < threshold_mb:
+            return image_bytes
+        
+        try:
+            from PIL import Image
+            import io
+            
+            # Load image
+            img = Image.open(io.BytesIO(image_bytes))
+            
+            # Convert RGBA to RGB if needed (for JPEG compatibility)
+            if img.mode == 'RGBA':
+                # Create white background
+                background = Image.new('RGB', img.size, (255, 255, 255))
+                background.paste(img, mask=img.split()[3])  # Use alpha channel as mask
+                img = background
+            elif img.mode not in ('RGB', 'L'):
+                img = img.convert('RGB')
+            
+            # Compress to JPEG with specified quality
+            output = io.BytesIO()
+            img.save(output, format='JPEG', quality=quality, optimize=True)
+            compressed_bytes = output.getvalue()
+            
+            compressed_size_mb = len(compressed_bytes) / (1024 * 1024)
+            reduction_pct = ((size_mb - compressed_size_mb) / size_mb) * 100
+            
+            print("[vision_llm] image_compressed", {
+                "original_mb": round(size_mb, 2),
+                "compressed_mb": round(compressed_size_mb, 2),
+                "reduction_pct": round(reduction_pct, 1),
+                "quality": quality
+            }, flush=True)
+            
+            return compressed_bytes
+        except Exception as e:
+            print("[vision_llm] compression_failed", {"error": str(e)}, flush=True)
+            return image_bytes
+
     # Read exemplar once (will be reused for all batches)
-    ex_bytes = Path(exemplar_overlay_abs_path).read_bytes()
-    ex_media_type = _media_type_from_path(exemplar_overlay_abs_path)
+    ex_bytes_raw = Path(exemplar_overlay_abs_path).read_bytes()
+    ex_bytes = _compress_image_if_needed(ex_bytes_raw)
+    ex_media_type = _media_type_from_path(exemplar_overlay_abs_path) if len(ex_bytes) == len(ex_bytes_raw) else "image/jpeg"
     print("[vision_llm] exemplar_read", {"bytes": len(ex_bytes), "media_type": ex_media_type}, flush=True)
 
     # Process targets in batches to avoid context limits
@@ -204,13 +259,16 @@ async def select_masks_based_on_exemplar(
             "batch_end": batch_end
         }, flush=True)
 
-        # Read batch targets
+        # Read batch targets and compress if needed
         target_bytes: List[bytes] = []
         target_media_types: List[str] = []
         for t in batch_targets:
             p = t["overlay_abs_path"]
-            target_bytes.append(Path(p).read_bytes())
-            target_media_types.append(_media_type_from_path(p))
+            raw_bytes = Path(p).read_bytes()
+            compressed_bytes = _compress_image_if_needed(raw_bytes)
+            target_bytes.append(compressed_bytes)
+            # Use JPEG media type if compressed, otherwise use original
+            target_media_types.append("image/jpeg" if len(compressed_bytes) != len(raw_bytes) else _media_type_from_path(p))
         total_target_bytes = sum(len(b) for b in target_bytes)
         print("[vision_llm] batch_targets_read", {"count": len(target_bytes), "total_bytes": total_target_bytes}, flush=True)
 

@@ -17,6 +17,7 @@ from ..schemas import (
     BuildPlanV2LLMRequest,
     ExecutePlanV2Request,
     BuildPlanFromStepsRequest,
+    ValidateWorkflowExecutionRequest,
 )
 from ..auth import get_bearer_token
 from ..routers.auth import verify_any_token
@@ -33,15 +34,31 @@ from ai.executor.materializer import execute_plan_v2, execute_plan_v2_generic, e
 from ai.executor.tool_registry import get_registry
 from shared.models.plan_v2 import PlanV2
 from ..redis_client import sse_event_stream
+from shared.deps.model_config import get_all_models
 from shared.deps.workflow import WorkflowDependencies
 from shared.models.workflow import WorkflowStep, UploadedMediaContext, Workflow, WorkflowGenerationFailed
 from ai.agents.workflow_agent import refine_workflow_with_media_context
+from ai.agents.validation_agent import validate_workflow_execution
 
 router = APIRouter(prefix="/v1/ai", tags=["ai"])
 logger = logging.getLogger(__name__)
 
 # Feature flag: disable legacy workflow endpoints by default
 LEGACY_API_ENABLED = (os.getenv("ENABLE_LEGACY_API", "").strip().lower() in {"1", "true", "yes"})
+
+
+@router.get("/models")
+def ai_models(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    """Return resolved models by role. Useful for debugging credit usage and central changes.
+
+    NOTE: If exposing publicly, consider adding auth or rate-limiting.
+    """
+    try:
+        models = get_all_models()
+    except Exception:
+        models = {}
+    provider = "openrouter" if os.getenv("OPENROUTER_API_KEY") else ("openai" if os.getenv("OPENAI_API_KEY") else "unknown")
+    return {"models": models, "provider": provider}
 
 
 @router.post("/create-workflow")
@@ -919,6 +936,74 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
             except Exception:
                 pass
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/planner/validate-execution")
+async def ai_validate_workflow_execution(
+    payload: ValidateWorkflowExecutionRequest,
+    request: Request,
+    authorization: Optional[str] = Header(default=None)
+) -> Dict[str, Any]:
+    """
+    Validate workflow execution readiness using LLM analysis.
+    Returns smart, actionable feedback on what's blocking execution.
+    """
+    token = get_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    claims = verify_any_token(token)
+    sub = claims.get("sub") or None
+    if not sub:
+        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+
+    # Preflight credits (consume 1 for validation LLM call - cheap model)
+    plan_name = None
+    try:
+        plan_name = (
+            (claims.get("user_metadata") or {}).get("plan")
+            or (claims.get("app_metadata") or {}).get("plan")
+        )
+    except Exception:
+        plan_name = None
+    normalized_plan = (plan_name or "free").lower()
+    guest_ref = None
+    try:
+        guest_ref = request.cookies.get("guest_ref") if normalized_plan in {"free", "anon", "anonymous"} else None
+    except Exception:
+        guest_ref = None
+    ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
+    cur = get_credits(sub)
+    if cur <= 0:
+        raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
+    consume_credits(sub, 1)
+
+    # Build deps
+    deps = WorkflowDependencies(task=payload.workflow_intent, chat_history=[])
+    steps_models = [WorkflowStep(**s) for s in payload.steps]
+
+    try:
+        result = await validate_workflow_execution(
+            workflow_intent=payload.workflow_intent,
+            steps=steps_models,
+            graph_spec=payload.graph_spec,
+            step_node_map=payload.step_node_map,
+            step_contexts=payload.step_contexts,
+            deps=deps,
+            model=payload.llm_model,
+        )
+        
+        # Return result (ValidationResult or ValidationFailed)
+        return result.model_dump()
+    except Exception as e:
+        logger.exception("[API] validate-execution error: %s", str(e))
+        # Fallback: basic validation result
+        return {
+            "ready": False,
+            "blockers": [],
+            "warnings": [f"Validation agent error: {str(e)}"],
+            "suggestions": ["Try executing anyway - validation may recover"],
+            "summary": "Validation check failed, but execution may still succeed"
+        }
 
 
 @router.post("/runs/{run_id}/pause")

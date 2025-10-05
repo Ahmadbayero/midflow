@@ -5,6 +5,7 @@ This version is decoupled from backend-specific modules and uses the shared visi
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
+from shared.deps.model_config import resolve_model
 
 from ai.vision.cutout import (
     apply_cutout,
@@ -143,11 +144,9 @@ For steps with `"tool_name": "no_tool_required"`, you still need to include them
 def get_execution_agent(model: str | None = None) -> Agent[ExecutionPlannerOutput, WorkflowExecutionResult | WorkflowExecutionFailed]:
     """Create the execution agent with shared tools.
 
-    model: Optional model name; falls back to env AI_MEDIA_LLM_MODEL or defaults to 'gpt-4.1'.
+    model: Optional model name; resolved via centralized config (role='execution').
     """
-    import os
-
-    chosen_model = model or os.environ.get("AI_MEDIA_LLM_MODEL", "gpt-4.1")
+    chosen_model = resolve_model("execution", model)
 
     return Agent(
         model=chosen_model,

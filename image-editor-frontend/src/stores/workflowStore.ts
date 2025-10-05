@@ -91,6 +91,7 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
   },
   clearWorkflow: () => set({ ...initialState }),
   loadInitialWorkflow: (data) => {
+    console.warn('[WorkflowStore] loadInitialWorkflow called - CLEARING stepUploadedMediaFiles!');
     const initialInputValues: Record<string, Record<string, any>> = {};
     data.steps.forEach(step => {
       if (step.component_type === 'input_text' && step.required_parameters) {
@@ -100,6 +101,21 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
         });
       }
     });
+    
+    // Clean up stale selections from loaded steps (selections with mediaIds from previous sessions)
+    // Since stepUploadedMediaFiles is being cleared, any existing selections are stale
+    const cleanedSteps = data.steps.map(step => {
+      if (!step.selections || step.selections.length === 0) return step;
+      
+      // Keep only selections without mediaId (generic/legacy) or clear all since no media is loaded yet
+      const hasMediaIds = step.selections.some((sel: any) => !!sel?.mediaId);
+      if (hasMediaIds) {
+        console.log(`[WorkflowStore] Clearing ${step.selections.length} stale selections from step "${step.id}" on workflow load`);
+        return { ...step, selections: [], preloaded_editor_selections: [] };
+      }
+      return step;
+    });
+    
     // Derive request fields from either legacy string or new structured payload
     const req = data.request as any;
     const original = (req && typeof req === 'object') ? (req.user_request || '') : (typeof req === 'string' ? req : '');
@@ -111,7 +127,7 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
       currentRequest: original,
       initialRequest: original,
       refinementRequests: refinements,
-      steps: data.steps,
+      steps: cleanedSteps,
       isLoading: false,
       error: null,
       stepInputValues: initialInputValues,
@@ -151,6 +167,7 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
         }
       });
 
+      console.warn('[WorkflowStore] fetchNewWorkflowPlan succeeded - CLEARING stepUploadedMediaFiles!');
       set({
         workflowId: response.workflow_id,
         workflowName: response.workflow_name,

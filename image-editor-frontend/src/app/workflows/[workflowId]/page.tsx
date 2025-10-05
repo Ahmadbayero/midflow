@@ -6,7 +6,7 @@ import Header from '@/components/Header';
 import { useAuth } from '@/context/AuthProvider';
 import { useSelectionStore, useMediaStore } from '@/stores';
 import { useWorkflowStore } from '@/stores/workflowStore';
-import { PlusIcon, AlertCircleIcon, LoaderIcon, ArrowRightIcon, PlayIcon, AlertOctagonIcon, CheckCircleIcon, ChevronDownIcon } from 'lucide-react'; 
+import { PlusIcon, AlertCircleIcon, LoaderIcon, ArrowRightIcon, PlayIcon, AlertOctagonIcon, CheckCircleIcon, ChevronDownIcon, Layers } from 'lucide-react'; 
 import {
   generateWorkflow, 
   executeWorkflow, 
@@ -33,6 +33,10 @@ import ModernEditor from '@/components/ModernEditor';
 import { useWorkflowEditor } from '@/hooks/useWorkflowEditor';
 import { useWorkflowAutosave } from '@/hooks/useWorkflowAutosave';
 import { useNodeStatusSync } from '@/hooks/useNodeStatusSync';
+import { useFileUpload } from '@/hooks/useFileUpload';
+import { useTaskPolling } from '@/hooks/useTaskPolling';
+import { useAutoMask } from '@/hooks/useAutoMask';
+import { useWorkflowValidation } from '@/hooks/useWorkflowValidation';
 import { QuotaModal } from '@/components/workflow/QuotaModal';
 import WorkflowControls from '@/components/workflow/WorkflowControls';
 
@@ -77,14 +81,12 @@ export default function WorkflowPage() {
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [errorSuggestions, setErrorSuggestions] = useState<string[]>([]);
   const [refiningStepId, setRefiningStepId] = useState<string | null>(null);
-  const [isWorkflowValid, setIsWorkflowValid] = useState<boolean>(false);
-  const [uploadingStates, setUploadingStates] = useState<Record<string, boolean>>({});
-  const [uploadErrors, setUploadErrors] = useState<Record<string, string | null>>({});
+  const [isWorkflowValid, setIsWorkflowValid] = useState<boolean>(true); // Optimistic: assume valid until proven otherwise
   const [completedSteps, setCompletedSteps] = useState<Set<string>>(new Set()); 
   const [stepExecutionStatus, setStepExecutionStatus] = useState<Record<string, 'running' | 'success' | 'error' | null>>({});
   const [workflowAction, setWorkflowAction] = useState<'create' | 'refine'>('refine'); 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
-  const dropdownRef = React.createRef<HTMLDivElement>();
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
   
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
   const [executionResult, setExecutionResult] = useState<any>(null);
@@ -98,11 +100,80 @@ export default function WorkflowPage() {
   // Upload/credits modal
   const [quotaModal, setQuotaModal] = useState<{ visible: boolean; title: string; message: string; showSignIn: boolean; showBuy: boolean }>(() => ({ visible: false, title: '', message: '', showSignIn: false, showBuy: false }));
   const hasInitializedRef = useRef(false);
+
+  // File upload hook
+  const { uploadingStates, uploadErrors, handleFilesChange  } = useFileUpload({
+    workflowId,
+    isAutoSaving,
+    isAnonymous,
+    stepUploadedMediaFiles,
+    steps,
+    onUploadSuccess: addUploadedMediaFiles,
+    onSetActiveMedia: setActiveMedia,
+    onShowQuotaModal: setQuotaModal,
+  });
+
+  // Normalize node statuses (map 'idle'->'pending') for validation
+  const normalizedNodeStatusById = useMemo(() => {
+    const out: Record<string, 'pending' | 'running' | 'success' | 'error' | undefined> = {};
+    const src = nodeStatusById || {} as Record<string, any>;
+    for (const [k, v] of Object.entries(src)) {
+      const mapped = v === 'idle' ? 'pending' : v;
+      if (mapped === 'pending' || mapped === 'running' || mapped === 'success' || mapped === 'error') {
+        out[k] = mapped;
+      } else {
+        out[k] = undefined;
+      }
+    }
+    return out;
+  }, [nodeStatusById]);
+
+  // Workflow validation hook (LLM-powered)
+  const {
+    validationResult,
+    isValidating,
+    validateExecution,
+    clearValidation,
+  } = useWorkflowValidation({
+    workflowIntent: initialRequest || currentRequest || '',
+    steps,
+    graphSpec,
+    stepNodeMap,
+    stepUploadedMediaFiles,
+    stepInputValues,
+    nodeStatusById: normalizedNodeStatusById,
+  });
+
+  // Helper to set node status for a step
+  const setNodeStatusForStep = useCallback((stepId: string, status: 'success' | 'error' | 'running') => {
+    const nodeIds = stepNodeMap && stepNodeMap[stepId] && stepNodeMap[stepId].length > 0 ? stepNodeMap[stepId] : [stepId];
+    const updates: Record<string, 'success' | 'error' | 'running'> = {};
+    nodeIds.forEach(nid => { updates[nid] = status; });
+    setNodeStatuses(updates as any);
+  }, [stepNodeMap, setNodeStatuses]);
+
+  // Task polling hook
+  const { pollTaskStatus, clearStepPolling } = useTaskPolling({
+    onStepSuccess: (stepId) => {
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
+      setNodeStatusForStep(stepId, 'success');
+      setCompletedSteps(prev => {
+        const next = new Set(prev);
+        next.add(stepId);
+        return next;
+      });
+    },
+    onStepError: (stepId) => {
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+      setNodeStatusForStep(stepId, 'error');
+    },
+    onStepRunning: (stepId) => {
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'running' }));
+      setNodeStatusForStep(stepId, 'running');
+    },
+  });
+
   const refiningRef = useRef(false);
-  // Track polling intervals per step to avoid leaks and allow cancellation
-  const pollingIntervalsRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
-  const POLL_INTERVAL_MS = 2000;
-  const MAX_POLL_MS = 9 * 60 * 1000; // 9 minutes, aligned with backend proxy timeout
 
   // Keep step↔node mapping in sync with steps and graphSpec
   useNodeStatusSync(steps, graphSpec);
@@ -194,6 +265,16 @@ export default function WorkflowPage() {
   // Selected step state for stepper sidebar layout
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
 
+  // Auto-mask hook (placed after setSelectedStepId declaration)
+  const { handleAutoMask } = useAutoMask({
+    workflowId,
+    initialRequest: initialRequest || '',
+    steps,
+    stepUploadedMediaFiles,
+    onStepsUpdate: setWorkflowStoreSteps,
+    onSelectStep: setSelectedStepId,
+  });
+
   // Helper function to check if a step is completed
   const isStepCompleted = (step: Step): boolean => {
     // Prefer node-driven completion when mapping/status is available
@@ -231,18 +312,33 @@ export default function WorkflowPage() {
       if (step.requires_editor_input && step.selections && step.selections.length > 0) {
         return true;
       }
+      // Special case: download/review button actions with media should be complete
+      if (step.title?.toLowerCase().includes('download') || step.title?.toLowerCase().includes('review')) {
+        const hasStepMedia = Array.isArray((step as any).media) && (step as any).media.length > 0;
+        const storeMediaCount = stepUploadedMediaFiles[step.id] ? Object.keys(stepUploadedMediaFiles[step.id]).length : 0;
+        if (hasStepMedia || storeMediaCount > 0) {
+          return true;
+        }
+      }
       return false;
     }
     
     if (step.requires_editor_input) {
-      // Editor step is complete if selections exist
-      return !!(step.selections && step.selections.length > 0);
-    }
-    
-    // Display info and other steps are always considered complete
-    if (step.component_type === 'display_info') {
-      return true;
-    }
+    // Editor step is complete if selections exist
+    return !!(step.selections && step.selections.length > 0);
+  }
+  
+  if (step.component_type === 'download' || (typeof step.title === 'string' && step.title.toLowerCase().includes('download'))) {
+    // Consider download step complete when it has media to present
+    const hasStepMedia = Array.isArray((step as any).media) && (step as any).media.length > 0;
+    const storeMediaCount = stepUploadedMediaFiles[step.id] ? Object.keys(stepUploadedMediaFiles[step.id] || {}).length : 0;
+    return hasStepMedia || storeMediaCount > 0;
+  }
+
+  // Display info and other steps are always considered complete
+  if (step.component_type === 'display_info') {
+    return true;
+  }
     
     return false;
   };
@@ -253,13 +349,28 @@ export default function WorkflowPage() {
     
     for (let i = 0; i < steps.length; i++) {
       const step = steps[i];
+      if (step.id === 'step_0_placeholder') continue;
+      
+      const isCompleted = isStepCompleted(step);
       
       // If we've found an incomplete step, disable all subsequent steps
       if (foundIncomplete) {
         disabledIds.add(step.id);
-      } else if (!isStepCompleted(step)) {
+      } else if (!isCompleted) {
         // Found first incomplete step - don't disable it, but flag for subsequent steps
         foundIncomplete = true;
+      }
+      
+      // Debug logging for step completion status
+      if (step.component_type === 'download' || step.title?.toLowerCase().includes('download')) {
+        console.log(`[disabledStepIds] Download step "${step.id}" completion check:`, {
+          isCompleted,
+          hasStepMedia: Array.isArray((step as any).media) ? (step as any).media.length : 0,
+          storeMediaCount: stepUploadedMediaFiles[step.id] ? Object.keys(stepUploadedMediaFiles[step.id]).length : 0,
+          inCompletedSteps: completedSteps.has(step.id),
+          nodeStatus: stepNodeMap?.[step.id]?.map(nid => ({ nid, status: nodeStatusById?.[nid] })),
+          willBeDisabled: disabledIds.has(step.id) || foundIncomplete,
+        });
       }
     }
     
@@ -270,26 +381,51 @@ export default function WorkflowPage() {
   useEffect(() => {
     if (!nodeStatusById || Object.keys(nodeStatusById).length === 0) return;
     try {
-      const next = new Set<string>();
-      for (const s of steps) {
-        const ids = (stepNodeMap && stepNodeMap[s.id] && stepNodeMap[s.id].length > 0) ? stepNodeMap[s.id] : [s.id];
-        const ok = ids.every(nid => nodeStatusById?.[nid] === 'success' || nodeStatusById?.[nid] === 'skipped');
-        if (ok) next.add(s.id);
-      }
-      setCompletedSteps(next);
+      setCompletedSteps(prevCompleted => {
+        const next = new Set<string>();
+        for (const s of steps) {
+          const ids = (stepNodeMap && stepNodeMap[s.id] && stepNodeMap[s.id].length > 0) ? stepNodeMap[s.id] : [s.id];
+          const allSuccess = ids.every(nid => nodeStatusById?.[nid] === 'success' || nodeStatusById?.[nid] === 'skipped');
+          const anyUndefined = ids.some(nid => nodeStatusById?.[nid] === undefined);
+          
+          if (allSuccess) {
+            next.add(s.id);
+          } else if (anyUndefined && prevCompleted.has(s.id)) {
+            // Preserve manually completed steps when node status is undefined
+            // This happens when steps were marked complete during execution but node statuses haven't updated yet
+            next.add(s.id);
+            console.log(`[completedSteps effect] Preserving manually completed step "${s.id}" (node status undefined)`);
+          } else {
+            // Special case: download/review steps with media should be considered complete
+            // even if node status isn't tracked (they're populated post-execution)
+            if (s.component_type === 'download' || s.title?.toLowerCase().includes('download') || s.title?.toLowerCase().includes('review')) {
+              const hasStepMedia = Array.isArray((s as any).media) && (s as any).media.length > 0;
+              const storeMediaCount = stepUploadedMediaFiles[s.id] ? Object.keys(stepUploadedMediaFiles[s.id]).length : 0;
+              if (hasStepMedia || storeMediaCount > 0) {
+                next.add(s.id);
+                console.log(`[completedSteps effect] Marking download/review step "${s.id}" as complete due to media presence`);
+              }
+            }
+          }
+        }
+        return next;
+      });
     } catch {}
-  }, [steps, stepNodeMap, nodeStatusById]);
+  }, [steps, stepNodeMap, nodeStatusById, stepUploadedMediaFiles]);
 
-  // Initialize and sync selected step with steps and editor state
+  // Visible steps exclude the placeholder used for blank-builder
+  const visibleSteps = useMemo(() => steps.filter(s => s.id !== 'step_0_placeholder'), [steps]);
+
+  // Initialize and sync selected step with steps and editor state (ignore placeholder)
   useEffect(() => {
-    if (steps.length === 0) {
+    if (visibleSteps.length === 0) {
       setSelectedStepId(null);
       return;
     }
-    if (!selectedStepId || !steps.find(s => s.id === selectedStepId)) {
-      setSelectedStepId(steps[0].id);
+    if (!selectedStepId || !visibleSteps.find(s => s.id === selectedStepId)) {
+      setSelectedStepId(visibleSteps[0].id);
     }
-  }, [steps]);
+  }, [visibleSteps]);
 
   useEffect(() => {
     if (currentEditorStep) {
@@ -298,19 +434,11 @@ export default function WorkflowPage() {
   }, [currentEditorStep]);
 
   const selectedStep = useMemo(() => {
-    if (steps.length === 0) return null;
-    return steps.find(s => s.id === selectedStepId) || steps[0] || null;
-  }, [steps, selectedStepId]);
+    if (visibleSteps.length === 0) return null;
+    return visibleSteps.find(s => s.id === selectedStepId) || visibleSteps[0] || null;
+  }, [visibleSteps, selectedStepId]);
 
-  // Helper: set status for all nodes mapped to a step (falls back to stepId as nodeId)
-  const setNodeStatusForStep = useCallback((sid: string, status: 'idle' | 'running' | 'success' | 'error' | 'skipped') => {
-    try {
-      const ids = (stepNodeMap && stepNodeMap[sid] && stepNodeMap[sid].length > 0) ? stepNodeMap[sid] : [sid];
-      const updates: Record<string, any> = {};
-      ids.forEach(nid => { updates[nid] = status; });
-      setNodeStatuses(updates as any);
-    } catch {}
-  }, [stepNodeMap, setNodeStatuses]);
+  // setNodeStatusForStep helper is now defined earlier near the hook declarations
 
 
   const selectedMediaFilesForStep = useMemo(() => {
@@ -514,7 +642,7 @@ export default function WorkflowPage() {
   };
 
   const handleRefineWorkflowRequest = async () => {
-    if (!currentRequest.trim() || steps.length === 0 || refiningRef.current) return;
+    if (!currentRequest.trim() || refiningRef.current) return;
 
     useWorkflowStore.setState({ isLoading: true, error: null });
     setErrorSuggestions([]);
@@ -538,8 +666,10 @@ export default function WorkflowPage() {
     });
 
     try {
-    // Build a minimal steps payload to keep request size small
-    const minimalSteps = steps.map((s) => ({
+    // Build a minimal steps payload to keep request size small (exclude placeholder)
+    const minimalSteps = steps
+      .filter((s) => s.id !== 'step_0_placeholder')
+      .map((s) => ({
       id: s.id,
       title: s.title,
       description: s.description,
@@ -554,7 +684,7 @@ export default function WorkflowPage() {
 
     addRefinementRequest(currentRequest);
     const refinedWorkflow = await refineWorkflow({
-      original_task: initialRequest, // always use the original user request
+      original_task: initialRequest || 'Custom step-by-step workflow', // fallback for blank builder
       refinement_request: currentRequest,
       current_workflow_steps: minimalSteps as any,
       media_contexts: mediaContexts,
@@ -575,8 +705,8 @@ export default function WorkflowPage() {
     }
 
     if (refinedWorkflow && refinedWorkflow.steps) {
-      // For now keep steps as returned (often unchanged). Advanced step synthesis can be added later.
-      setWorkflowStoreSteps(refinedWorkflow.steps);
+      // For now keep steps as returned, but drop any placeholder if present.
+      setWorkflowStoreSteps((refinedWorkflow.steps || []).filter(s => s.id !== 'step_0_placeholder'));
       useWorkflowStore.setState({ isLoading: false });
       // Persist refined steps + graph to DB immediately to avoid empty graph_spec rows
       try {
@@ -694,269 +824,12 @@ export default function WorkflowPage() {
   };
 
   // Define FileUploadResponse interface (assuming structure from workflowService.ts)
-interface FileUploadResponse {
-  success: boolean;
-  file_id?: string;
-  file_path?: string;
-  original_filename?: string;
-  message?: string;
-  metadata?: any; 
-}
-
-type UploadErrorResult = { error: true; message: string; originalFile: File };
-
-function isUploadError(result: FileUploadResponse | UploadErrorResult): result is UploadErrorResult {
-  return (result as UploadErrorResult).error === true;
-}
-
-const handleFilesChange = async (stepId: string, files: File[]) => {
-    if (!files || files.length === 0) {
-      console.warn('No files selected for upload.');
-      return;
-    }
-
-    if (isAutoSaving) {
-      setUploadErrors((prev) => ({ ...prev, [stepId]: 'Workflow is being saved. Please retry upload in a moment.' }));
-      return;
-    }
-
-    if (!workflowId) {
-      console.error('Cannot upload file: workflowId is missing.');
-      setUploadErrors((prev) => ({ ...prev, [stepId]: 'Workflow ID is missing. Please create or load a workflow first.' }));
-      return;
-    }
-
-    const filesArray = Array.from(files);
-    setUploadingStates((prev: Record<string, boolean>) => ({ ...prev, [stepId]: true }));
-    setUploadErrors((prev: Record<string, string | null>) => ({ ...prev, [stepId]: null }));
-
-    const uploadPromises = filesArray.map(file => 
-      uploadFile(file, workflowId, stepId)
-        .then(response => response as FileUploadResponse)
-    );
-
-    try {
-      const results: (FileUploadResponse | UploadErrorResult)[] = await Promise.all(uploadPromises);
-      const successfulUploads: UploadedMediaFile[] = [];
-      let localUploadErrors: string[] = [];
-      let hitUnauthorized = false;
-      let hitUploadLimit = false;
-
-      const collectedMediaContexts: UploadedMediaContext[] = [];
-      results.forEach(result => {
-        if (isUploadError(result)) {
-          const msg = result.message || '';
-          const upper = msg.toUpperCase();
-          if (upper.includes('UNAUTHORIZED') || upper.includes('401')) hitUnauthorized = true;
-          if (upper.includes('UPLOAD LIMIT') || upper.includes('CREDIT')) hitUploadLimit = true;
-          localUploadErrors.push(msg);
-          console.warn(`Upload failed for ${result.originalFile?.name || ''}: ${msg}`);
-        } else if ((result as any)?.success === false) {
-          // Structured error body from uploadFile
-          const body: any = result as any;
-          const msg = body.message || '';
-          const code = body.code as string | undefined;
-          const upper = msg.toUpperCase();
-          const isLimit = code === 'UPLOAD_LIMIT' || upper.includes('UPLOAD LIMIT') || upper.includes('CREDIT');
-          if (isLimit) hitUploadLimit = true;
-          if (code === 'UNAUTHORIZED' || upper.includes('UNAUTHORIZED') || upper.includes('401')) hitUnauthorized = true;
-          localUploadErrors.push(msg || 'Upload failed');
-        } else if (result.success && result.file_path) { // result is FileUploadResponse here
-          const originalFile = filesArray.find(f => f.name === result.original_filename || f.name === result.file_path?.split('/').pop());
-          if (originalFile) {
-            const newUploadedFile: UploadedMediaFile = {
-              id: result.file_id || `${stepId}_${originalFile.name}_${new Date().getTime()}`,
-              file: originalFile,
-              url: result.file_path.startsWith('http') ? result.file_path : `${window.location.origin}${result.file_path}`,
-              name: originalFile.name,
-              type: originalFile.type, // Keep original MIME type
-              serverFilePath: result.file_path,
-              serverFileId: result.file_id,
-              metadata: result.metadata || {}
-            };
-            successfulUploads.push(newUploadedFile);
-          } else {
-            const errMsg = `Could not find original file for a successful upload result: ${JSON.stringify(result)}`;
-            console.warn(errMsg);
-            localUploadErrors.push(errMsg);
-          }
-        } else {
-          // Handle cases where upload might not be an 'error' but not 'success' or missing file_path
-          const errMsg = `Upload for a file was not successful or file_path missing: ${result.message || JSON.stringify(result)}`;
-          console.warn(errMsg);
-          localUploadErrors.push(result.message || 'Unknown upload issue');
-        }
-      });
-
-      if (successfulUploads.length > 0) {
-        // Call refinement for each successful upload that has dimensions
-        successfulUploads.forEach(uploadedFile => {
-          if (uploadedFile.metadata?.width && uploadedFile.metadata?.height) {
-            const mediaContext: UploadedMediaContext = {
-              source_step_id: stepId,
-              file_path_on_server: uploadedFile.serverFilePath || uploadedFile.url, // Corrected field name
-              original_file_name: uploadedFile.name, // Corrected field name
-              media_type: uploadedFile.type, // Corrected field name
-              width: uploadedFile.metadata.width as number,
-              height: uploadedFile.metadata.height as number,
-            };
-            collectedMediaContexts.push(mediaContext);
-          }
-        });
-
-        // Refinement will now be handled by user selection in the editor or other explicit actions.
-        // if (collectedMediaContexts.length > 0) {
-        //   triggerWorkflowRefinement(collectedMediaContexts);
-        // }
-
-        addUploadedMediaFiles(stepId, successfulUploads);
-        const currentStepActiveMedia = activeMedia && activeMedia.stepId === stepId ? activeMedia.mediaId : null;
-        if (successfulUploads[0] && !currentStepActiveMedia) {
-          setActiveMedia(stepId, successfulUploads[0].id);
-        }
-      }
-
-      if (localUploadErrors.length > 0) {
-        setUploadErrors((prev: Record<string, string | null>) => ({ ...prev, [stepId]: localUploadErrors.join('; ') }));
-      } else {
-        setUploadErrors((prev: Record<string, string | null>) => ({ ...prev, [stepId]: null }));
-      }
-
-      // Show modal instead of auto-redirecting on quota/auth errors
-      if (hitUnauthorized || hitUploadLimit) {
-        const title = hitUnauthorized ? 'Sign in required' : 'Upload limit reached'
-        const message = hitUnauthorized
-          ? 'Please sign in to continue uploading and manage your credits.'
-          : 'You have reached your free upload limit. Purchase credits on your dashboard to continue.'
-        setQuotaModal({
-          visible: true,
-          title,
-          message,
-          showSignIn: isAnonymous || hitUnauthorized,
-          showBuy: !isAnonymous && !hitUnauthorized,
-        })
-      }
-
-    } catch (error: any) {
-    console.error('Error processing upload results:', error);
-    const msg: string = error?.message || ''
-    setUploadErrors((prev: Record<string, string | null>) => ({ ...prev, [stepId]: msg || 'An unexpected error occurred during uploads.' }));
-    // Also trigger modal here to handle cases where a rejected promise short-circuited Promise.all
-    const upper = (msg || '').toUpperCase()
-    const isUnauthorized = upper.includes('UNAUTHORIZED') || upper.includes('401') || (typeof error?.status === 'number' && error.status === 401)
-    const isLimit = upper.includes('UPLOAD LIMIT') || upper.includes('CREDIT') || (typeof error?.status === 'number' && error.status === 403)
-    if (isUnauthorized || isLimit) {
-      const title = isUnauthorized ? 'Sign in required' : 'Upload limit reached'
-      const message = isUnauthorized
-        ? 'Please sign in to continue uploading and manage your credits.'
-        : 'You have reached your free upload limit. Purchase credits on your dashboard to continue.'
-      setQuotaModal({
-        visible: true,
-        title,
-        message,
-        showSignIn: isAnonymous || isUnauthorized,
-        showBuy: !isAnonymous && !isUnauthorized,
-      })
-    }
-  } finally {
-    setUploadingStates((prev: Record<string, boolean>) => ({ ...prev, [stepId]: false }));
-  }
-};
+  // File upload logic now handled by useFileUpload hook
+  // Task polling logic now handled by useTaskPolling hook
 
   const handleFileDelete = (stepId: string, fileId: string) => {
     removeUploadedMediaFile(stepId, fileId);
   };
-
-  // Helper: clear polling for a specific step
-  const clearStepPolling = (sid: string) => {
-    const timer = pollingIntervalsRef.current[sid];
-    if (timer) {
-      clearInterval(timer);
-      delete pollingIntervalsRef.current[sid];
-    }
-  };
-
-  // Poll Celery task status with robust handling of all states and timeouts
-  const pollTaskStatus = async (taskId: string, stepId: string) => {
-    // If an existing poll is running for this step, clear it first
-    clearStepPolling(stepId);
-
-    const startedAt = Date.now();
-    console.log(`[pollTaskStatus] start poll: step=${stepId}, task=${taskId}`);
-
-    const interval = setInterval(async () => {
-      try {
-        // Enforce max polling duration to prevent hanging forever
-        const elapsed = Date.now() - startedAt;
-        if (elapsed >= MAX_POLL_MS) {
-          console.warn(`[pollTaskStatus] timeout reached for step=${stepId}, task=${taskId} after ${elapsed}ms`);
-          clearStepPolling(stepId);
-          setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
-          return;
-        }
-
-        const statusResponse = await getTaskStatus(taskId);
-        const state = statusResponse.state;
-        console.log(`[pollTaskStatus] step=${stepId}, task=${taskId}, state=${state}`);
-
-        if (state === 'SUCCESS') {
-          clearStepPolling(stepId);
-          setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
-          // Reflect completion in node-driven UI and completedSteps set
-          setNodeStatusForStep(stepId, 'success');
-          setCompletedSteps(prev => {
-            const next = new Set(prev);
-            next.add(stepId);
-            return next;
-          });
-          console.log(`Task ${taskId} for step ${stepId} completed successfully.`, statusResponse.result);
-          return;
-        }
-        if (state === 'FAILURE') {
-          clearStepPolling(stepId);
-          setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
-          setNodeStatusForStep(stepId, 'error');
-          console.error(`Task ${taskId} for step ${stepId} failed.`, statusResponse.error);
-          return;
-        }
-        if (state === 'REVOKED') {
-          // Treat cancellation as terminal error for UI purposes
-          clearStepPolling(stepId);
-          setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
-          setNodeStatusForStep(stepId, 'error');
-          console.warn(`Task ${taskId} for step ${stepId} was revoked.`);
-          return;
-        }
-        if (state === 'RETRY') {
-          // Explicitly handle retry as in-progress. Keep polling.
-          // Optionally surface a hint in logs.
-          setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'running' }));
-          setNodeStatusForStep(stepId, 'running');
-          console.info(`Task ${taskId} for step ${stepId} is retrying...`);
-          return;
-        }
-        // PENDING/STARTED or other in-progress states: keep polling
-        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'running' }));
-        setNodeStatusForStep(stepId, 'running');
-      } catch (error) {
-        clearStepPolling(stepId);
-        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
-        setNodeStatusForStep(stepId, 'error');
-        console.error(`Error polling task status for step ${stepId}:`, error);
-      }
-    }, POLL_INTERVAL_MS);
-
-    // Store interval for cleanup/cancel
-    pollingIntervalsRef.current[stepId] = interval;
-  };
-
-  // Cleanup: clear all polling intervals on unmount to avoid memory leaks
-  useEffect(() => {
-    return () => {
-      Object.values(pollingIntervalsRef.current).forEach((timer) => clearInterval(timer));
-      pollingIntervalsRef.current = {};
-    };
-  }, []);
 
   const handleActionClick = async (stepId: string, step: Step) => {
     console.log(`Action clicked for step ${stepId}`, step);
@@ -972,103 +845,53 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
       stepId === 'step_4_generate_masks' ||  // Handle both possible IDs
       step.title?.includes('Generate') && step.title?.includes('Selection')
     ) && step.component_type === 'button_action';
+
+    // Identify global processing actions that should run the entire workflow
+    const titleLower = (step.title || '').toLowerCase();
+    const isGlobalProcessing = step.component_type === 'button_action' && (
+      titleLower.includes('remove background') ||
+      titleLower.includes('remove backgrounds') ||
+      titleLower.includes('remove bg') ||
+      titleLower.includes('background removal')
+    );
     
     if (isGenerateSelectionsButton) {
-      console.log('Generate Selections button detected, initiating auto-mask process...');
+      // Auto-mask logic now handled by useAutoMask hook
       try {
-        // Set loading state
-        setUploadingStates((prev) => ({ ...prev, [stepId]: true }));
-        setUploadErrors((prev) => ({ ...prev, [stepId]: null }));
-
-        // Log current state for debugging
-        console.log('Current steps:', steps);
-        console.log('Current stepUploadedMediaFiles:', stepUploadedMediaFiles);
-
-        // Determine exemplar selection step (prefer the explicit select-subject step, then fall back)
-        const exemplarSelectionStep =
-          steps.find(s => ['step_2_select_subject', 'step_2', 'step_2_mark_subject'].includes(s.id)) ||
-          steps.find(s => (s.selections || []).some(sel => (sel.selection_data && (sel.selection_data as any).binary_mask_path) || !!(sel as any).binary_mask_path));
-        
-        console.log('Found exemplar selection step:', exemplarSelectionStep);
-        
-        if (!exemplarSelectionStep) {
-          throw new Error('No exemplar selection found. Please make a selection on the exemplar image first.');
+        await handleAutoMask(stepId, step);
+        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
+        setNodeStatusForStep(stepId, 'success');
+      } catch (error: any) {
+        console.error('Error generating selections:', error);
+        const errorMessage = error.message || 'Failed to generate selections';
+        alert(`Error: ${errorMessage}`);
+        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+        setNodeStatusForStep(stepId, 'error');
+      }
+    } else if (isGlobalProcessing) {
+      // For actions like "Remove Background(s)", execute the whole workflow
+      try {
+        await handleExecuteWorkflow();
+        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
+        setNodeStatusForStep(stepId, 'success');
+      } catch (e) {
+        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+        setNodeStatusForStep(stepId, 'error');
+      }
+      return;
+    } else if (step.component_type === 'button_action') {
+      // Generic step execution for other button actions
+      // Build proper execution context with media, selections, etc. from previous steps
+      try {
+        if (!workflowId) {
+          throw new Error("Workflow ID is missing.");
         }
 
-        // Collect selections from that step
-        const allExemplarSelections = exemplarSelectionStep?.selections || [];
-        if (allExemplarSelections.length === 0) {
-          throw new Error('No selection found on the exemplar image. Please select the area to remove first.');
-        }
-
-        // Helper: robustly resolve an UploadedMediaFile by (possibly normalized) mediaId
-        const normalizeId = (id: string) => {
-          try {
-            const base = id.split('?')[0];
-            const last = base.split('/').pop() || base;
-            return last.toLowerCase().replace(/\.[a-z0-9]+$/i, '');
-          } catch { return (id || '').toLowerCase(); }
-        };
-
-        const resolveFileForMediaId = (mid: string): UploadedMediaFile | undefined => {
-          // 1) Exact key match
-          for (const mediaMap of Object.values(stepUploadedMediaFiles)) {
-            if (mediaMap && (mediaMap as any)[mid]) {
-              return (mediaMap as any)[mid] as UploadedMediaFile;
-            }
-          }
-          // 2) Normalized key match
-          const targetNorm = normalizeId(String(mid));
-          for (const mediaMap of Object.values(stepUploadedMediaFiles)) {
-            if (!mediaMap) continue;
-            for (const [k, v] of Object.entries(mediaMap)) {
-              if (normalizeId(k) === targetNorm) return v as UploadedMediaFile;
-            }
-          }
-          return undefined;
-        };
-
-        // Choose a selection that has a mask and whose media file exists in the uploaded pool
-        let exemplarSelection = allExemplarSelections.find(sel => (
-          ((sel.selection_data && (sel.selection_data as any).binary_mask_path) || !!(sel as any).binary_mask_path) &&
-          sel.mediaId && !!resolveFileForMediaId(sel.mediaId as string)
-        ));
-
-        if (!exemplarSelection) {
-          // No selection could be paired with an uploaded media; abort with guidance
-          const hasAnyMasked = allExemplarSelections.some(sel => (sel.selection_data && (sel.selection_data as any).binary_mask_path) || !!(sel as any).binary_mask_path);
-          if (hasAnyMasked) {
-            throw new Error('Could not locate the exemplar image file for the selected mask. Please ensure the mask is drawn on one of the uploaded images and try again.');
-          } else {
-            throw new Error('No mask found for the exemplar selection.');
-          }
-        }
-
-        const exemplarMediaId = exemplarSelection.mediaId as string;
-        let exemplarFile: UploadedMediaFile | undefined = resolveFileForMediaId(exemplarMediaId);
-        if (!exemplarFile) {
-          const knownIds = Object.values(stepUploadedMediaFiles).flatMap(m => m ? Object.keys(m) : []);
-          console.error('[handleActionClick] Could not locate exemplar media file. exemplarMediaId:', exemplarMediaId, 'knownIds:', knownIds);
-          throw new Error('Could not locate exemplar media file for the selection.');
-        }
-
-        // Handle different selection data formats
-        let exemplarMaskPath = '';
-        if ((exemplarSelection as any).selection_data?.binary_mask_path) {
-          exemplarMaskPath = (exemplarSelection as any).selection_data.binary_mask_path;
-        } else if ((exemplarSelection as any).binary_mask_path) {
-          exemplarMaskPath = (exemplarSelection as any).binary_mask_path;
-        } else {
-          throw new Error('No mask found for the exemplar selection.');
-        }
-
-        // Helper to convert absolute URLs to server web paths expected by backend (e.g., '/static/...')
+        // Helper functions (same as in handleExecuteWorkflow)
         const toServerWebPath = (p?: string): string => {
           if (!p) return '';
           try {
-            if (p.startsWith('http')) {
-              return new URL(p).pathname;
-            }
+            if (p.startsWith('http')) return new URL(p).pathname;
             if (typeof window !== 'undefined' && p.startsWith(window.location.origin)) {
               return p.replace(window.location.origin, '');
             }
@@ -1076,204 +899,151 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
           return p;
         };
 
-        // Prepare target images from all uploaded media excluding the exemplar
-        const exemplarIdNorm = normalizeId(String(exemplarMediaId));
-        const targets: TargetImage[] = [];
-        Object.entries(stepUploadedMediaFiles).forEach(([_, mediaMap]) => {
-          if (!mediaMap) return;
-          Object.entries(mediaMap).forEach(([mediaId, mediaFile]) => {
-            if (normalizeId(mediaId) !== exemplarIdNorm) {
-              targets.push({
-                mediaId,
-                serverFilePath: toServerWebPath((mediaFile as UploadedMediaFile).serverFilePath || (mediaFile as UploadedMediaFile).url)
-              });
+        const getAllowedMediaIdsForStep = (sId: string): Set<string> => {
+          const direct = stepUploadedMediaFiles[sId] || {};
+          const ids = Object.keys(direct || {});
+          if (ids.length > 0) return new Set(ids);
+          const idx = steps.findIndex(s => s.id === sId);
+          if (idx > 0) {
+            for (let i = idx - 1; i >= 0; i--) {
+              const prev = steps[i];
+              if (prev.component_type === 'upload') {
+                const m = stepUploadedMediaFiles[prev.id] || {};
+                const mids = Object.keys(m || {});
+                if (mids.length > 0) return new Set(mids);
+              }
             }
-          });
-        });
-        if (targets.length === 0) {
-          throw new Error('No target images found. Please upload images to process.');
-        }
+          }
+          return new Set<string>();
+        };
 
-        // Always use the original initial request for selection generation
-        const userRequest = initialRequest || 'Remove similar areas from target images';
-
-        // Prepare the API request
-        const request: AutoMaskAndSelectRequest = {
-          workflow_id: workflowId || undefined,
-          step_id: stepId,
-          user_request: userRequest,
-          exemplar_image_path: toServerWebPath(exemplarFile.serverFilePath || exemplarFile.url),
-          exemplar_binary_mask_path: toServerWebPath(exemplarMaskPath),
-          exemplar_mask_data: (exemplarSelection as any).mask_data || (exemplarSelection as any).selection_data?.mask_data,
-          targets: targets,
-          options: {
-            max_masks_per_image: 8,
-            overlay_max_width: 1024,
-            temperature: 0.0
+        const isAutoMaskPath = (p?: string) => {
+          if (!p) return false;
+          try {
+            const path = toServerWebPath(p);
+            return typeof path === 'string' && path.includes('/auto_mask/');
+          } catch {
+            return typeof p === 'string' && p.includes('/auto_mask/');
           }
         };
 
-        console.log('Calling auto mask and select API with:', request);
+        const findMediaById = (mediaId: string) => {
+          for (const mediaMap of Object.values(stepUploadedMediaFiles)) {
+            if (mediaMap && mediaMap[mediaId]) return mediaMap[mediaId];
+          }
+          return undefined;
+        };
 
-        // Call the API
-        const response = await autoMaskAndSelect(request);
+        const findSourceStepIdForMedia = (mediaId: string): string | undefined => {
+          const uploadStep = steps.find(
+            s => s.component_type === 'upload' && !!(stepUploadedMediaFiles[s.id]?.[mediaId])
+          );
+          return uploadStep?.id;
+        };
 
-        setUploadingStates((prev) => ({ ...prev, [stepId]: false }));
+        // Build execution data for this step (include context from previous steps)
+        const directMedia = stepUploadedMediaFiles[stepId] 
+          ? Object.values(stepUploadedMediaFiles[stepId]) 
+          : [];
         
-        if (!response.success) {
-          setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
-          throw new Error(response.error || response.message || 'Failed to generate selections');
+        const allowedMediaIds = getAllowedMediaIdsForStep(stepId);
+        
+        // Process selections: filter to current uploaded media, drop auto_mask-only paths without RLE
+        const rawSelections: any[] = Array.isArray(step.selections) ? (step.selections as any[]) : [];
+        const filtered = rawSelections.filter((sel: any) => {
+          const mid = sel?.mediaId;
+          if (mid && allowedMediaIds.size > 0 && !allowedMediaIds.has(mid)) return false;
+          const path = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path || sel?.mask_path;
+          const hasRLE = !!(sel?.mask_data || sel?.selection_data?.mask_data);
+          if (!hasRLE && isAutoMaskPath(path)) return false;
+          return true;
+        });
+
+        const mappedSelections = filtered.map((sel: any) => {
+          const mid = sel.mediaId;
+          const rle = sel?.mask_data || sel?.selection_data?.mask_data;
+          const bmp = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path;
+          if (rle || bmp) {
+            const out: any = { mediaId: mid };
+            if (rle) out.mask_data = rle;
+            if (bmp) out.binary_mask_path = bmp;
+            return out;
+          }
+          if (['x', 'y', 'width', 'height'].every(k => k in sel)) {
+            const { x, y, width, height } = sel;
+            return { mediaId: mid, x, y, width, height };
+          }
+          return mid ? { mediaId: mid, ...sel } : sel;
+        });
+
+        // Deduplicate selections
+        const seen = new Set<string>();
+        const processedSelections: any[] = [];
+        for (const s of mappedSelections) {
+          let key = '';
+          if (s && typeof s === 'object') {
+            if (s.binary_mask_path) key = `${s.mediaId}|mask|${toServerWebPath(s.binary_mask_path)}`;
+            else if (s.mask_data) key = `${s.mediaId}|rle|${JSON.stringify(s.mask_data)}`;
+            else if ('x' in s && 'y' in s) key = `${s.mediaId}|bbox|${s.x},${s.y},${s.width},${s.height}`;
+            else key = `${s.mediaId}|other|${JSON.stringify(s)}`;
+          } else {
+            key = JSON.stringify(s);
+          }
+          if (!seen.has(key)) {
+            seen.add(key);
+            processedSelections.push(s);
+          }
         }
 
-        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
+        // Get media referenced by selections
+        const selectionMediaIds = Array.from(
+          new Set((processedSelections || [])
+            .map((s: any) => s.mediaId)
+            .filter((mid: any) => !!mid && (allowedMediaIds.size === 0 || allowedMediaIds.has(mid as string)))
+          )
+        ) as string[];
 
-        console.log('Auto mask and select response:', response);
-
-        // Update the workflow steps with the selected masks as selections
-        if (response.suggestions && response.suggestions.length > 0) {
-          // Determine the correct target step: the next step after current (auto-mask) that requires editor input
-          const currentIdx = steps.findIndex(s => s.id === stepId);
-          let targetEditorStepId: string | null = null;
-          if (currentIdx !== -1) {
-            for (let i = currentIdx + 1; i < steps.length; i++) {
-              if (steps[i].requires_editor_input) {
-                targetEditorStepId = steps[i].id;
-                break;
-              }
-            }
-          }
-          if (!targetEditorStepId) {
-            // Fallback: first step that requires editor input anywhere in the workflow
-            const firstEditorStep = steps.find(s => s.requires_editor_input);
-            targetEditorStepId = firstEditorStep ? firstEditorStep.id : null;
-          }
-          console.log('[WorkflowPage] Target step for attaching selections:', { stepId: targetEditorStepId, fromStepId: stepId });
-
-          const updatedSteps = steps.map(s => {
-            const isTarget = targetEditorStepId && s.id === targetEditorStepId;
-            if (!isTarget) return s;
-
-            const existingSelections = Array.isArray(s.selections) ? s.selections : [];
-            const prevPreloaded = Array.isArray(s.preloaded_editor_selections) ? s.preloaded_editor_selections : [];
-
-            // Build sets for deduplication
-            const existingKey = (sel: any) => `${sel.mediaId || ''}|${sel.selection_data?.mask_id || sel.binary_mask_path || sel.id || ''}`;
-            const existingKeys = new Set(existingSelections.map(existingKey));
-            const preloadedKeys = new Set(prevPreloaded.map(existingKey));
-
-            // Determine which media already have selections in this step (likely manual edits)
-            const mediaWithExisting = new Set(
-              existingSelections.filter(es => !!es.mediaId).map(es => es.mediaId as string)
-            );
-            // Also treat a media as existing if the selection store has unsaved edits or any selections for it
-            const selState = useSelectionStore.getState() as any;
-            const hasStoreSelections = (mid: string) => {
-              try { return (selState.getSelectionsForMedia && selState.getSelectionsForMedia(mid) || []).length > 0; } catch { return false; }
-            };
-            const isStoreDirty = (mid: string) => {
-              try { return selState.isMediaDirty ? !!selState.isMediaDirty(mid) : false; } catch { return false; }
-            };
-
-            // Partition suggestions per media and decide placement
-            const addToSelections: SelectionArea[] = [];
-            const addToPreloaded: SelectionArea[] = [];
-
-            for (const suggestion of response.suggestions) {
-              const hasExistingForMedia = mediaWithExisting.has(suggestion.mediaId) || hasStoreSelections(suggestion.mediaId) || isStoreDirty(suggestion.mediaId);
-              for (const mask of suggestion.masks) {
-                const sel: SelectionArea = {
-                  id: `selection_${suggestion.mediaId}_${mask.mask_id}`,
-                  mediaId: suggestion.mediaId,
-                  type: 'object',
-                  x: mask.x || 0,
-                  y: mask.y || 0,
-                  width: mask.width || 100,
-                  height: mask.height || 100,
-                  mask_data: mask.mask_data,
-                  selection_data: {
-                    mask_id: mask.mask_id,
-                    binary_mask_path: mask.binary_mask_path,
-                    mask_data: mask.mask_data,
-                  },
-                  binary_mask_path: mask.binary_mask_path,
-                  label: `Mask ${mask.mask_id}`,
-                };
-                const key = existingKey(sel);
-                if (hasExistingForMedia) {
-                  // Do not overwrite manual selections; place into preloaded if not present
-                  if (!preloadedKeys.has(key)) {
-                    addToPreloaded.push(sel);
-                    preloadedKeys.add(key);
-                  }
-                } else {
-                  // No existing selections for this media: add to selections if not duplicate
-                  if (!existingKeys.has(key)) {
-                    addToSelections.push(sel);
-                    existingKeys.add(key);
-                  }
-                }
-              }
-            }
-
-            const mergedSelections = [...existingSelections, ...addToSelections];
-            const mergedPreloaded = [...prevPreloaded, ...addToPreloaded];
-
-            console.log('[WorkflowPage] Merging selections into step', {
-              stepId: s.id,
-              addToSelections: addToSelections.length,
-              addToPreloaded: addToPreloaded.length,
-              existingCount: existingSelections.length,
-              totalSelections: mergedSelections.length,
-            });
-
-            return {
-              ...s,
-              selections: mergedSelections,
-              preloaded_editor_selections: mergedPreloaded,
-            };
-          });
-          
-          setWorkflowStoreSteps(updatedSteps);
-          // After attaching selections, auto-select the target editor step to guide the user forward
-          if (targetEditorStepId) {
-            setSelectedStepId(targetEditorStepId);
-          }
-          
-          // Show success message
-          setUploadErrors((prev) => ({ 
-            ...prev, 
-            [stepId]: null 
+        const selectionMedia = selectionMediaIds
+          .map(id => findMediaById(id))
+          .filter(Boolean)
+          .map((m: any) => ({
+            ...m,
+            serverFilePath: toServerWebPath(m.serverFilePath || m.url),
           }));
-          
-          console.log(`Generated ${response.suggestions.length} selection suggestions for ${targets.length} target images`);
-        } else {
-          console.warn('No suggestions returned from auto mask and select');
-        }
-        
-      } catch (error: any) {
-        console.error('Error generating selections:', error);
-        const errorMessage = error.message || 'Failed to generate selections';
-        
-        // Set error state for display
-        setUploadErrors((prev) => ({ 
-          ...prev, 
-          [stepId]: errorMessage 
+
+        const normalizedDirectMedia = directMedia.map((m: any) => ({
+          ...m,
+          serverFilePath: toServerWebPath(m.serverFilePath || m.url),
         }));
-        
-        // Also show alert for immediate feedback
-        alert(`Error: ${errorMessage}`);
-        setNodeStatusForStep(stepId, 'error');
-      } finally {
-        setUploadingStates((prev) => ({ ...prev, [stepId]: false }));
-      }
-    } else if (step.component_type === 'button_action') {
-      // Generic step execution for other button actions
-      try {
-        if (!workflowId) {
-          throw new Error("Workflow ID is missing.");
+
+        // Deduplicate media by id
+        const mediaById: Record<string, any> = {};
+        [...normalizedDirectMedia, ...selectionMedia].forEach((m: any) => {
+          if (m?.id) mediaById[m.id] = m;
+        });
+        const combinedMedia = Object.values(mediaById);
+
+        // Infer media_source_step_id if possible
+        let media_source_step_id: string | undefined;
+        if (selectionMediaIds.length > 0) {
+          media_source_step_id = findSourceStepIdForMedia(selectionMediaIds[0]);
         }
 
-        const result = await executeWorkflowStep(workflowId, stepId);
+        console.log(`[handleActionClick] Executing step ${stepId} with context:`, {
+          media: combinedMedia.length,
+          selections: processedSelections.length,
+          media_source_step_id
+        });
+
+        // Call executeWorkflowStep with the proper context
+        const result = await executeWorkflowStep(
+          workflowId,
+          stepId,
+          combinedMedia,
+          stepInputValues[stepId] || {},
+          [], // previous_results (could be enhanced later)
+          'gpt-4.1'
+        );
 
         if (result.task_id) {
           // Start polling for async task
@@ -1330,18 +1100,159 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
     }
   };
 
-  // Placeholder for validation logic to allow compilation
-  const validateWorkflowSteps = useCallback((): boolean => {
-    console.log("Workflow validation placeholder.");
-    return true; // Assume valid for now
-  }, []);
-
+  // Update workflow validity based on validation result
   useEffect(() => {
-    setIsWorkflowValid(validateWorkflowSteps());
-  }, [steps, stepUploadedMediaFiles, stepInputValues, validateWorkflowSteps]);
+    if (validationResult) {
+      setIsWorkflowValid(validationResult.ready);
+    }
+  }, [validationResult]);
+
+  // Derive readiness without waiting on LLM: enable Execute when inputs look sufficient
+  const canExecuteNow = useMemo(() => {
+    if (validationResult) return validationResult.ready;
+    // Require at least one uploaded media
+    const hasAnyMedia = steps.some(s => s.component_type === 'upload' && stepUploadedMediaFiles[s.id] && Object.keys(stepUploadedMediaFiles[s.id]).length > 0);
+    if (!hasAnyMedia) return false;
+    // Don't allow during running nodes
+    const anyRunning = Object.values(normalizedNodeStatusById || {}).some(st => st === 'running');
+    if (anyRunning) return false;
+    // If any editor-input step exists without selections, defer
+    const unresolvedEditor = steps.some(s => s.requires_editor_input && (!s.selections || s.selections.length === 0));
+    if (unresolvedEditor) return false;
+    return true;
+  }, [validationResult, steps, stepUploadedMediaFiles, normalizedNodeStatusById]);
+
+  // Proactively validate when workflow state changes (debounced)
+  const validationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const lastValidatedHashRef = useRef<string>('');
+  const workflowReadyForValidationRef = useRef<boolean>(false);
+  const skipNextValidationRef = useRef<boolean>(false);
+  
+  // Mark workflow as ready for validation after initial load completes
+  useEffect(() => {
+    if (steps.length > 0 && (initialRequest || currentRequest) && hasInitializedRef.current) {
+      // Delay marking as ready to allow initial state to settle
+      const timer = setTimeout(() => {
+        workflowReadyForValidationRef.current = true;
+        console.log('[Workflow] Workflow ready for auto-validation');
+      }, 500);
+      return () => clearTimeout(timer);
+    }
+  }, [steps.length, initialRequest, currentRequest]);
+  
+  useEffect(() => {
+    // Clear previous validation timeout
+    if (validationTimeoutRef.current) {
+      clearTimeout(validationTimeoutRef.current);
+    }
+
+    // Only auto-validate if:
+    // 1. Workflow has been initialized
+    // 2. We have steps and a workflow intent
+    // 3. Initial load has settled (workflowReadyForValidationRef is true)
+    // 4. NOT currently executing (execution does its own validation)
+    if (!workflowReadyForValidationRef.current) {
+      return;
+    }
+    
+    if (steps.length === 0 || (!initialRequest && !currentRequest)) {
+      return;
+    }
+    
+    // Skip auto-validation during execution - manual validation already runs on execute
+    if (isExecuting) {
+      console.log('[Workflow] Skipping auto-validation during execution');
+      return;
+    }
+    
+    // Skip one validation cycle after successful execution to avoid confusing warnings
+    if (skipNextValidationRef.current) {
+      console.log('[Workflow] Skipping auto-validation after successful execution');
+      skipNextValidationRef.current = false;
+      return;
+    }
+
+    // Create a hash of the validation-relevant state to avoid redundant calls
+    const statusCounts = (() => {
+      const counts: Record<string, number> = { pending: 0, running: 0, success: 0, error: 0 };
+      Object.values(normalizedNodeStatusById || {}).forEach(st => {
+        if (!st) return;
+        counts[st] = (counts[st] || 0) + 1;
+      });
+      return counts;
+    })();
+    const stateHash = JSON.stringify({
+      stepCount: steps.length,
+      mediaCount: Object.values(stepUploadedMediaFiles).reduce((sum, media) => sum + Object.keys(media || {}).length, 0),
+      selectionCount: steps.reduce((sum, s) => sum + (s.selections?.length || 0), 0),
+      hasGraphSpec: !!graphSpec,
+      nodeStatus: statusCounts,
+    });
+
+    // Skip if state hasn't meaningfully changed
+    if (stateHash === lastValidatedHashRef.current) {
+      return;
+    }
+
+    // Debounce validation by 1.5 seconds to avoid excessive LLM calls during rapid changes
+    validationTimeoutRef.current = setTimeout(() => {
+      console.log('[Workflow] Auto-validating workflow state...');
+      lastValidatedHashRef.current = stateHash;
+      
+      validateExecution().catch((error) => {
+        console.error('[Workflow] Auto-validation error:', error);
+        // On error, assume valid (optimistic) to not block user
+        setIsWorkflowValid(true);
+      });
+    }, 1500);
+
+    return () => {
+      if (validationTimeoutRef.current) {
+        clearTimeout(validationTimeoutRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [steps, stepUploadedMediaFiles, stepInputValues, graphSpec, initialRequest, currentRequest, normalizedNodeStatusById, isExecuting]);
 
   const handleExecuteWorkflow = async () => {
     setIsExecuting(true);
+    setExecutionResult(null);
+    clearValidation();
+
+    // Step 1: LLM-powered validation
+    console.log('[Workflow] Starting LLM validation...');
+    let validation;
+    try {
+      validation = await validateExecution();
+      console.log('[Workflow] Validation result:', validation);
+    } catch (error: any) {
+      console.error('[Workflow] Validation error:', error);
+      // If validation fails, we still allow execution (validation is advisory)
+      validation = {
+        ready: true,
+        blockers: [],
+        warnings: [`Validation check failed: ${error.message}`],
+        suggestions: [],
+        summary: 'Validation unavailable, proceeding with execution',
+      };
+    }
+
+    // Step 2: Check if validation blocks execution
+    if (!validation.ready && validation.blockers && validation.blockers.length > 0) {
+      console.warn('[Workflow] Execution blocked by validation:', validation.blockers);
+      setExecutionResult({
+        success: false,
+        message: validation.summary,
+        error: validation.blockers.map((b: any) => `${b.step_title}: ${b.issue}\n→ ${b.suggestion}`).join('\n\n'),
+      });
+      setIsExecuting(false);
+      return;
+    }
+
+    // Step 3: Show warnings if any (but proceed)
+    if (validation.warnings && validation.warnings.length > 0) {
+      console.warn('[Workflow] Validation warnings:', validation.warnings);
+    }
 
     // Local helpers
     const toServerWebPath = (p?: string): string => {
@@ -1547,6 +1458,10 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
           || normalizedSteps.find(ns => typeof ns.title === 'string' && ns.title.toLowerCase().includes('download'))
           || normalizedSteps[normalizedSteps.length - 1];
 
+        // Identify the UI download step (by type or title) to ensure we map media to the visible step
+        const uiDownloadStep = steps.find(s => s.component_type === 'download' 
+          || (typeof s.title === 'string' && s.title.toLowerCase().includes('download')));
+
         // Identify a likely review/editor step (even if it currently has no media)
         const reviewEditorStep = normalizedSteps.find(ns => ns.requires_editor_input === true)
           || normalizedSteps.find(ns => typeof ns.title === 'string' && (
@@ -1561,13 +1476,20 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
           ? ((reviewEditorStep as any).media as any[])
           : (Array.isArray((downloadFromBackend as any)?.media) ? ((downloadFromBackend as any).media as any[]) : []);
 
-        // Patch steps: ensure download step media is reflected; also set review/editor step media using the best-available source
+        // Patch steps: ensure the UI download step reflects backend media; also set review/editor step media
         const updatedSteps: Step[] = steps.map(s => {
-          if (downloadFromBackend && s.id === downloadFromBackend.id) {
+          if (downloadFromBackend && uiDownloadStep && s.id === uiDownloadStep.id) {
             return {
               ...s,
               component_type: 'download',
-              media: Array.isArray(downloadFromBackend.media) ? downloadFromBackend.media : [],
+              media: Array.isArray((downloadFromBackend as any)?.media) ? (downloadFromBackend as any).media : [],
+            } as Step;
+          } else if (downloadFromBackend && !uiDownloadStep && s.id === downloadFromBackend.id) {
+            // Fallback: match by backend id if no UI download candidate
+            return {
+              ...s,
+              component_type: 'download',
+              media: Array.isArray((downloadFromBackend as any)?.media) ? (downloadFromBackend as any).media : [],
             } as Step;
           } else if (reviewEditorStep && s.id === reviewEditorStep.id) {
             return {
@@ -1606,7 +1528,8 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
               serverFileId: m.serverFileId || m.id || m.url,
               metadata: m.metadata || {},
             }));
-            useWorkflowStore.getState().addUploadedMediaFiles(downloadFromBackend.id, mappedDl);
+            const targetDownloadStepId = (uiDownloadStep?.id) || downloadFromBackend.id;
+            useWorkflowStore.getState().addUploadedMediaFiles(targetDownloadStepId, mappedDl);
           }
         } catch (e) {
           console.warn('[WorkflowPage] Failed to seed processed media into store:', e);
@@ -1628,11 +1551,18 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
         // Also update legacy completedSteps for sidebar
         const completedStepIds = new Set(updatedSteps.map(step => step.id));
         setCompletedSteps(completedStepIds);
+        console.log('[Workflow] Marked steps as completed:', Array.from(completedStepIds));
+        console.log('[Workflow] Updated stepUploadedMediaFiles:', Object.keys(useWorkflowStore.getState().stepUploadedMediaFiles));
         setExecutionResult({
           success: true,
           message: result.message || 'Workflow executed successfully.',
           steps: updatedSteps,
         });
+        // Clear validation result after successful execution - warnings are no longer relevant
+        clearValidation();
+        // Skip the next auto-validation cycle to prevent confusing post-execution warnings
+        skipNextValidationRef.current = true;
+        console.log('[Workflow] Cleared validation result after successful execution');
       } else {
         setExecutionResult({
           success: false,
@@ -1706,7 +1636,16 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
                 currentStepId={currentEditorStep?.id || ''}
                 activeTool={editorActiveTool}
                 initialSelections={editorInitialSelections || undefined}
-                onConfirm={async () => { try { await confirmEditor(); await autoSaveGeneratedWorkflow(); } catch (e) { console.warn('[WorkflowPage] Autosave after confirm failed:', e); } }}
+                onConfirm={async () => { 
+                  try { 
+                    await confirmEditor(); 
+                    await autoSaveGeneratedWorkflow(); 
+                    // Trigger immediate validation after manual edits
+                    await validateExecution(); 
+                  } catch (e) { 
+                    console.warn('[WorkflowPage] Autosave/validation after confirm failed:', e); 
+                  } 
+                }}
                 onCancel={cancelEditor}
                 editorMode={currentEditorStep?.editor_mode}
                 editorPrompt={currentEditorStep?.editor_prompt}
@@ -1751,10 +1690,71 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
             )}
           </div>
         ) : null}
+        
+        {/* Empty Workflow UI - Step-by-Step Builder */}
+        {(steps.length === 0 || (steps.length === 1 && steps[0]?.id === 'step_0_placeholder')) && !isLoading && !workflowError ? (
+          <div className="text-center py-5 px-4">
+            <div className="max-w-2xl mx-auto">
+              <Layers className="w-16 h-16 mx-auto text-gray-400 dark:text-gray-600 mb-6" />
+              <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">
+                Build Your Workflow Step by Step
+              </h2>
+              <p className="text-gray-600 dark:text-gray-400 mb-8 text-lg">
+                Tell me what you want to add, one step at a time. I'll help you build the perfect workflow.
+              </p>
+              
+              <div className="bg-white dark:bg-gray-800 rounded-lg p-6 shadow-lg border border-gray-200 dark:border-gray-700">
+                <div className="flex gap-2 mb-4">
+                  <input
+                    type="text"
+                    placeholder='e.g., "add an upload component" or "add an editor for selections"'
+                    className="flex-1 px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white placeholder-gray-500 dark:placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    value={currentRequest}
+                    onChange={(e) => setCurrentRequest(e.target.value)}
+                    onKeyPress={(e) => {
+                      if (e.key === 'Enter' && currentRequest.trim() && !refiningRef.current) {
+                        handleRefineWorkflowRequest();
+                      }
+                    }}
+                    disabled={refiningRef.current}
+                  />
+                  <Button 
+                    onClick={handleRefineWorkflowRequest} 
+                    disabled={!currentRequest.trim() || refiningRef.current}
+                    className="px-6"
+                  >
+                    {refiningRef.current ? (
+                      <>
+                        <LoaderIcon className="animate-spin mr-2" size={18} />
+                        Adding...
+                      </>
+                    ) : (
+                      <>
+                        <PlusIcon className="mr-2" size={18} />
+                        Add Step
+                      </>
+                    )}
+                  </Button>
+                </div>
+                
+                </div>
+              
+              <div className="mt-5 text-left bg-blue-50 dark:bg-blue-900/20 rounded-lg p-4 border border-blue-200 dark:border-blue-800">
+                <h3 className="text-sm font-semibold text-blue-900 dark:text-blue-300 mb-2">💡 Examples:</h3>
+                <ul className="text-sm text-blue-800 dark:text-blue-400 space-y-1">
+                  <li>• "add an upload component"</li>
+                  <li>• "add an editor for selections"</li>
+                  <li>• "add a step to remove backgrounds"</li>
+                  <li>• "add a download button"</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        ) : null}
             
             <div className="space-y-4 mb-8">
-              {isEditorOpen ? (
-                steps.map((step, index) => {
+              {visibleSteps.length > 0 && isEditorOpen ? (
+                visibleSteps.map((step, index) => {
                   if (!step) return null;
 
                   const mediaFilesForStep = step.media && step.media.length > 0
@@ -1797,7 +1797,7 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
                       onDelete={() => handleDeleteStep(step.id)}
                       onChangeType={(t) => handleChangeType(step.id, t)}
                       refiningStepId={refiningStepId}
-                      allSteps={steps}
+                      allSteps={visibleSteps}
                       isEditorOpen={isEditorOpen}
                       validationError={validationErrors[step.id]}
                       isStepDisabledByUpload={disabledStepIds.has(step.id)}
@@ -1812,7 +1812,7 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
                   <StepCard
                     key={selectedStep.id}
                     step={selectedStep}
-                    stepNumber={(steps.findIndex(s => s.id === selectedStep.id) + 1) || 1}
+                    stepNumber={(visibleSteps.findIndex(s => s.id === selectedStep.id) + 1) || 1}
                     mediaFilesForStep={selectedMediaFilesForStep}
                     activeMediaFileForStep={selectedActiveMediaFileForStep}
                     onSetActiveMediaForStep={(mediaId: string) => setActiveMedia(selectedStep.id, mediaId)}
@@ -1828,7 +1828,7 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
                     onDelete={() => handleDeleteStep(selectedStep.id)}
                     onChangeType={(t) => handleChangeType(selectedStep.id, t)}
                     refiningStepId={refiningStepId}
-                    allSteps={steps}
+                    allSteps={visibleSteps}
                     isEditorOpen={isEditorOpen}
                     validationError={validationErrors[selectedStep.id]}
                     isStepDisabledByUpload={disabledStepIds.has(selectedStep.id)}
@@ -1840,11 +1840,11 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
               )}
               
               {/* Show Execute Workflow as last step when editor is open */}
-              {steps.length > 0 && isEditorOpen && (
+              {visibleSteps.length > 0 && isEditorOpen && (
                 <div className="mt-4 border border-gray-200 dark:border-gray-700 rounded-lg p-6 bg-white dark:bg-gray-800">
                   <div className="flex items-center gap-3 mb-4">
                     <div className="flex items-center justify-center w-8 h-8 rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 font-semibold text-sm">
-                      {steps.length + 1}
+                      {visibleSteps.length + 1}
                     </div>
                     <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Execute Workflow</h3>
                   </div>
@@ -1857,6 +1857,47 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
                       <div className="flex items-center gap-2 text-red-700 dark:text-red-400">
                         <AlertOctagonIcon size={16} />
                         <span className="text-sm font-medium">Please resolve validation issues first</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* LLM Validation Feedback */}
+                  {validationResult && !validationResult.ready && validationResult.blockers && validationResult.blockers.length > 0 && (
+                    <div className="p-4 mb-4 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md">
+                      <div className="flex items-center gap-2 mb-3">
+                        <AlertCircleIcon size={18} className="text-yellow-600 dark:text-yellow-400" />
+                        <h3 className="font-semibold text-yellow-900 dark:text-yellow-300">
+                          🤖 Cannot Execute Yet
+                        </h3>
+                      </div>
+                      <div className="space-y-3">
+                        {validationResult.blockers.map((blocker: any, i: number) => (
+                          <div key={i} className="text-sm pl-6 border-l-2 border-yellow-300 dark:border-yellow-700">
+                            <p className="font-medium text-yellow-800 dark:text-yellow-400">
+                              {blocker.step_title}: {blocker.issue}
+                            </p>
+                            <p className="text-yellow-700 dark:text-yellow-500 mt-1">
+                              → {blocker.suggestion}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Validation Warnings (non-blocking) */}
+                  {validationResult && validationResult.ready && validationResult.warnings && validationResult.warnings.length > 0 && (
+                    <div className="p-3 mb-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-md">
+                      <div className="flex items-start gap-2">
+                        <AlertCircleIcon size={16} className="text-blue-600 dark:text-blue-400 mt-0.5" />
+                        <div className="text-sm text-blue-700 dark:text-blue-400">
+                          <p className="font-medium mb-1">⚠️ Validation Warnings:</p>
+                          <ul className="list-disc list-inside space-y-1">
+                            {validationResult.warnings.map((warning: string, i: number) => (
+                              <li key={i}>{warning}</li>
+                            ))}
+                          </ul>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1886,25 +1927,29 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
                     disabled={
                       isLoading ||
                       isExecuting ||
-                      !isWorkflowValid ||
-                      steps.length === 0 ||
+                      isValidating ||
+                      visibleSteps.length === 0 ||
                       !!refiningStepId ||
-                      // Enable only on the second-to-last step
-                      (steps.findIndex(s => s.id === selectedStepId) !== steps.length - 2)
+                      !canExecuteNow
                     }
                     className={`flex items-center justify-center gap-2 px-4 py-2 rounded-md font-medium text-white transition-colors duration-200 ${(
                       isLoading ||
                       isExecuting ||
-                      !isWorkflowValid ||
-                      steps.length === 0 ||
+                      isValidating ||
+                      visibleSteps.length === 0 ||
                       !!refiningStepId ||
                       Object.keys(validationErrors).length > 0 ||
-                      (steps.findIndex(s => s.id === selectedStepId) !== steps.length - 2)
+                      !canExecuteNow
                     )
                       ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
                       : 'bg-green-600 hover:bg-green-700 dark:bg-green-700 dark:hover:bg-green-600'}`}
                   >
-                    {isExecuting ? (
+                    {isValidating ? (
+                      <>
+                        <LoaderIcon size={16} className="animate-spin" />
+                        <span>Validating...</span>
+                      </>
+                    ) : isExecuting ? (
                       <>
                         <LoaderIcon size={16} className="animate-spin" />
                         <span>Processing...</span>
@@ -1946,6 +1991,47 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
                         </ul>
                       </div>
                     )}
+
+                    {/* LLM Validation Feedback (sticky bottom section) */}
+                    {validationResult && !validationResult.ready && validationResult.blockers && validationResult.blockers.length > 0 && (
+                      <div className="w-full p-4 mb-2 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md">
+                        <div className="flex items-center gap-2 mb-3">
+                          <AlertCircleIcon size={18} className="text-yellow-600 dark:text-yellow-400" />
+                          <h3 className="font-semibold text-yellow-900 dark:text-yellow-300">
+                            🤖 Cannot Execute Yet
+                          </h3>
+                        </div>
+                        <div className="space-y-3">
+                          {validationResult.blockers.map((blocker: any, i: number) => (
+                            <div key={i} className="text-sm pl-6 border-l-2 border-yellow-300 dark:border-yellow-700">
+                              <p className="font-medium text-yellow-800 dark:text-yellow-400">
+                                {blocker.step_title}: {blocker.issue}
+                              </p>
+                              <p className="text-yellow-700 dark:text-yellow-500 mt-1">
+                                → {blocker.suggestion}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Validation Warnings (sticky bottom section) */}
+                    {validationResult && validationResult.ready && validationResult.warnings && validationResult.warnings.length > 0 && (
+                      <div className="w-full p-3 mb-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-md">
+                        <div className="flex items-start gap-2">
+                          <AlertCircleIcon size={16} className="text-blue-600 dark:text-blue-400 mt-0.5" />
+                          <div className="text-sm text-blue-700 dark:text-blue-400">
+                            <p className="font-medium mb-1">⚠️ Validation Warnings:</p>
+                            <ul className="list-disc list-inside space-y-1">
+                              {validationResult.warnings.map((warning: string, i: number) => (
+                                <li key={i}>{warning}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                     
                     {executionResult && (
                       <div className={`w-full p-3 mb-2 rounded-md ${executionResult.success 
@@ -1973,27 +2059,31 @@ const handleFilesChange = async (stepId: string, files: File[]) => {
                       disabled={
                         isLoading ||
                         isExecuting ||
-                        !isWorkflowValid ||
-                        steps.length === 0 ||
+                        isValidating ||
+                        visibleSteps.length === 0 ||
                         isEditorOpen ||
                         !!refiningStepId ||
-                        // Enable only on the second-to-last step
-                        (steps.findIndex(s => s.id === selectedStepId) !== steps.length - 2)
+                        !canExecuteNow
                       }
                       className={`flex items-center justify-center gap-2 px-6 py-3 rounded-md font-medium text-white transition-colors duration-200 ${(
                         isLoading ||
                         isExecuting ||
-                        !isWorkflowValid ||
-                        steps.length === 0 ||
+                        isValidating ||
+                        visibleSteps.length === 0 ||
                         isEditorOpen ||
                         !!refiningStepId ||
                         Object.keys(validationErrors).length > 0 ||
-                        (steps.findIndex(s => s.id === selectedStepId) !== steps.length - 2)
+                        !canExecuteNow
                       )
                         ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
                         : 'bg-green-600 hover:bg-green-700 dark:bg-green-700 dark:hover:bg-green-600'}`}
                     >
-                      {isExecuting ? (
+                      {isValidating ? (
+                        <>
+                          <LoaderIcon size={16} className="animate-spin" />
+                          <span>Validating...</span>
+                        </>
+                      ) : isExecuting ? (
                         <>
                           <LoaderIcon size={16} className="animate-spin" />
                           <span>Processing...</span>

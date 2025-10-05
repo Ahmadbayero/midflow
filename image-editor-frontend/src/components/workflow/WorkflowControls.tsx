@@ -16,7 +16,7 @@ type Props = {
   stepsCount: number
   saveError?: string | null
   saveMessage?: string | null
-  dropdownRef: React.RefObject<HTMLDivElement>
+  dropdownRef: React.RefObject<HTMLDivElement | null> | React.MutableRefObject<HTMLDivElement | null>
   onChangeRequest: (value: string) => void
   onPrimaryAction: () => void
   onToggleDropdown: () => void

@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { Step } from '@/types/workflow';
 import { UploadedMediaFile } from '@/types/media';
 
@@ -45,6 +45,7 @@ export function useWorkflowValidation({
 }: UseWorkflowValidationOptions): UseWorkflowValidationReturn {
   const [validationResult, setValidationResult] = useState<ValidationResult | null>(null);
   const [isValidating, setIsValidating] = useState(false);
+  const inFlightRef = useRef<Promise<ValidationResult> | null>(null);
 
   const buildStepContexts = useCallback((): Record<string, any> => {
     const contexts: Record<string, any> = {};
@@ -204,114 +205,122 @@ export function useWorkflowValidation({
   }, [steps, stepUploadedMediaFiles, stepInputValues, stepNodeMap, nodeStatusById]);
 
   const validateExecution = useCallback(async (): Promise<ValidationResult> => {
-    setIsValidating(true);
+    // Deduplicate overlapping calls by returning the in-flight promise
+    if (inFlightRef.current) return inFlightRef.current;
 
-    try {
-      // Debug: log current upload state
-      const uploadSnapshot = Object.fromEntries(
-        Object.entries(stepUploadedMediaFiles).map(([stepId, mediaMap]) => [
-          stepId, 
-          Object.keys(mediaMap || {})
-        ])
-      );
-      console.log('[useWorkflowValidation] stepUploadedMediaFiles snapshot:', JSON.stringify(uploadSnapshot, null, 2));
-      
-      // Debug: log selection mediaIds across all steps to identify stale references
-      const selectionMediaIds = new Set<string>();
-      steps.forEach(s => {
-        (s.selections || []).forEach((sel: any) => {
-          if (sel?.mediaId) selectionMediaIds.add(sel.mediaId);
+    const run = (async (): Promise<ValidationResult> => {
+      setIsValidating(true);
+      try {
+        // Debug: log current upload state
+        const uploadSnapshot = Object.fromEntries(
+          Object.entries(stepUploadedMediaFiles).map(([stepId, mediaMap]) => [
+            stepId,
+            Object.keys(mediaMap || {})
+          ])
+        );
+        console.log('[useWorkflowValidation] stepUploadedMediaFiles snapshot:', JSON.stringify(uploadSnapshot, null, 2));
+
+        // Debug: log selection mediaIds across all steps to identify stale references
+        const selectionMediaIds = new Set<string>();
+        steps.forEach(s => {
+          (s.selections || []).forEach((sel: any) => {
+            if (sel?.mediaId) selectionMediaIds.add(sel.mediaId);
+          });
         });
-      });
-      const currentUploadedIds = new Set(Object.values(stepUploadedMediaFiles).flatMap(m => Object.keys(m || {})));
-      const staleIds = Array.from(selectionMediaIds).filter(id => !currentUploadedIds.has(id));
-      if (staleIds.length > 0) {
-        console.warn('[useWorkflowValidation] Found stale selection mediaIds (not in uploads):', staleIds);
-      }
+        const currentUploadedIds = new Set(Object.values(stepUploadedMediaFiles).flatMap(m => Object.keys(m || {})));
+        const staleIds = Array.from(selectionMediaIds).filter(id => !currentUploadedIds.has(id));
+        if (staleIds.length > 0) {
+          console.warn('[useWorkflowValidation] Found stale selection mediaIds (not in uploads):', staleIds);
+        }
 
-      // Basic fast checks first (no LLM call needed)
-      const hasUploadSteps = steps.some(s => s.component_type === 'upload');
-      const uploadStepsWithMedia = steps.filter(
-        s => s.component_type === 'upload' && stepUploadedMediaFiles[s.id] && Object.keys(stepUploadedMediaFiles[s.id]).length > 0
-      );
+        // Basic fast checks first (no LLM call needed)
+        const hasUploadSteps = steps.some(s => s.component_type === 'upload');
+        const uploadStepsWithMedia = steps.filter(
+          s => s.component_type === 'upload' && stepUploadedMediaFiles[s.id] && Object.keys(stepUploadedMediaFiles[s.id]).length > 0
+        );
+        console.log('[useWorkflowValidation] Upload steps with media:', uploadStepsWithMedia.map(s => s.id));
 
-      console.log('[useWorkflowValidation] Upload steps with media:', uploadStepsWithMedia.map(s => s.id));
+        if (hasUploadSteps && uploadStepsWithMedia.length === 0) {
+          // Immediate blocker: no media uploaded
+          console.warn('[useWorkflowValidation] Fast-check BLOCKER: No upload steps have media in stepUploadedMediaFiles');
+          const result: ValidationResult = {
+            ready: false,
+            blockers: [{
+              step_id: steps.find(s => s.component_type === 'upload')?.id || 'upload',
+              step_title: steps.find(s => s.component_type === 'upload')?.title || 'Upload',
+              issue: 'No files have been uploaded',
+              suggestion: 'Upload at least one file to continue',
+            }],
+            warnings: [],
+            suggestions: [],
+            summary: 'Cannot execute: Upload files first',
+          };
+          setValidationResult(result);
+          return result;
+        }
 
-      if (hasUploadSteps && uploadStepsWithMedia.length === 0) {
-        // Immediate blocker: no media uploaded
-        console.warn('[useWorkflowValidation] Fast-check BLOCKER: No upload steps have media in stepUploadedMediaFiles');
-        const result: ValidationResult = {
-          ready: false,
-          blockers: [{
-            step_id: steps.find(s => s.component_type === 'upload')?.id || 'upload',
-            step_title: steps.find(s => s.component_type === 'upload')?.title || 'Upload',
-            issue: 'No files have been uploaded',
-            suggestion: 'Upload at least one file to continue',
-          }],
-          warnings: [],
-          suggestions: [],
-          summary: 'Cannot execute: Upload files first',
-        };
+        // Call LLM validation endpoint for semantic analysis
+        const stepContexts = buildStepContexts();
+
+        // Build set of valid mediaIds for filtering
+        const allUploadedIds = new Set(
+          Object.values(stepUploadedMediaFiles).flatMap(m => Object.keys(m || {}))
+        );
+
+        const response = await fetch('/api/workflow/validate-execution', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workflow_intent: workflowIntent,
+            steps: steps.map(s => ({
+              id: s.id,
+              title: s.title,
+              description: s.description,
+              component_type: s.component_type,
+              requires_editor_input: s.requires_editor_input,
+              editor_mode: s.editor_mode,
+              selections: (s.selections || []).filter((sel: any) => {
+                const mid = sel?.mediaId;
+                return !mid || allUploadedIds.has(mid);
+              }),
+              media_source_step_id: s.media_source_step_id,
+            })),
+            graph_spec: graphSpec,
+            step_node_map: stepNodeMap,
+            step_contexts: stepContexts,
+          }),
+        });
+
+        if (!response.ok) {
+          throw new Error(`Validation failed: ${response.statusText}`);
+        }
+
+        const result: ValidationResult = await response.json();
         setValidationResult(result);
         return result;
+      } catch (error: any) {
+        console.error('[useWorkflowValidation] Validation error:', error);
+        const fallbackResult: ValidationResult = {
+          ready: true,
+          blockers: [],
+          warnings: [`Validation check failed: ${error.message}`],
+          suggestions: ['Execution may still succeed - validation is advisory'],
+          summary: 'Validation unavailable, but execution can proceed',
+        };
+        setValidationResult(fallbackResult);
+        return fallbackResult;
+      } finally {
+        setIsValidating(false);
       }
+    })();
 
-      // Call LLM validation endpoint for semantic analysis
-      const stepContexts = buildStepContexts();
-      
-      // Build set of valid mediaIds for filtering
-      const allUploadedIds = new Set(
-        Object.values(stepUploadedMediaFiles).flatMap(m => Object.keys(m || {}))
-      );
-
-      const response = await fetch('/api/workflow/validate-execution', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workflow_intent: workflowIntent,
-          steps: steps.map(s => ({
-            id: s.id,
-            title: s.title,
-            description: s.description,
-            component_type: s.component_type,
-            requires_editor_input: s.requires_editor_input,
-            editor_mode: s.editor_mode,
-            // Filter out selections with stale mediaIds before sending to validation
-            selections: (s.selections || []).filter((sel: any) => {
-              const mid = sel?.mediaId;
-              return !mid || allUploadedIds.has(mid);
-            }),
-            media_source_step_id: s.media_source_step_id,
-          })),
-          graph_spec: graphSpec,
-          step_node_map: stepNodeMap,
-          step_contexts: stepContexts,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Validation failed: ${response.statusText}`);
-      }
-
-      const result: ValidationResult = await response.json();
-      setValidationResult(result);
-      return result;
-    } catch (error: any) {
-      console.error('[useWorkflowValidation] Validation error:', error);
-      // Fallback validation result
-      const fallbackResult: ValidationResult = {
-        ready: true, // Allow execution attempt
-        blockers: [],
-        warnings: [`Validation check failed: ${error.message}`],
-        suggestions: ['Execution may still succeed - validation is advisory'],
-        summary: 'Validation unavailable, but execution can proceed',
-      };
-      setValidationResult(fallbackResult);
-      return fallbackResult;
+    inFlightRef.current = run;
+    try {
+      return await run;
     } finally {
-      setIsValidating(false);
+      inFlightRef.current = null;
     }
-  }, [workflowIntent, steps, graphSpec, stepNodeMap, nodeStatusById, buildStepContexts]);
+  }, [workflowIntent, steps, graphSpec, stepNodeMap, nodeStatusById, buildStepContexts, stepUploadedMediaFiles]);
 
   const clearValidation = useCallback(() => {
     setValidationResult(null);

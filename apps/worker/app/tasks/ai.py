@@ -193,7 +193,8 @@ def plan_execution_task(steps: List[Dict[str, Any]]) -> Dict[str, Any]:
     try:
         import json as _json
 
-        steps_json = _json.dumps(steps)
+        # Compact steps JSON to reduce tokens
+        steps_json = _json.dumps(steps, separators=(",", ":"))
         user_prompt = (
             "Analyze the following workflow steps (JSON array) and produce the 'results' mapping as specified.\n\n"
             + steps_json
@@ -231,12 +232,22 @@ def execute_workflow_task(
         agent = get_execution_agent(model=llm_model)
         import json as _json
 
-        plan_json = _json.dumps(plan)
+        # Compact plan to only include tool_name and parameters to minimize tokens
+        raw_results = plan.get("results", {}) or {}
+        results_compact: Dict[str, Any] = {}
+        if isinstance(raw_results, dict):
+            for k, v in raw_results.items():
+                if isinstance(v, dict):
+                    tn = v.get("tool_name")
+                    params = v.get("parameters", {})
+                    results_compact[str(k)] = {"tool_name": tn, "parameters": params}
+        compact_plan = {"results": results_compact}
+        plan_json = _json.dumps(compact_plan, separators=(",", ":"))
         user_prompt = (
-            "Execute the full workflow plan below. For each step, call the specified tool with the exact parameters.\n\n"
-            f"Execution Plan (JSON):\n{plan_json}"
+            "Execute the workflow plan. Use the tool_name and parameters from the JSON below exactly as provided.\n\n"
+            f"Plan (JSON):\n{plan_json}"
         )
-        deps = ExecutionPlannerOutput(results=plan.get("results", {}))
+        deps = ExecutionPlannerOutput(results=raw_results)
         AGENT_TIMEOUT_SEC = _get_llm_timeout_sec(60)
         print("[worker] execute_workflow_task.start", {"timeout_sec": AGENT_TIMEOUT_SEC, "workflow_id": workflow_id, "owner_id": owner_id}, flush=True)
         try:

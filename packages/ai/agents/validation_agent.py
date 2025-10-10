@@ -54,8 +54,15 @@ You understand workflow semantics, media processing pipelines, and user intent. 
 2. **Selection Requirements**:
    - Check if `step.requires_editor_input` is true
    - If required AND no selections exist, this is typically a blocker
-   - EXCEPTION: If the graph has `auto_mask_and_select` nodes that can work without selections, this is NOT a blocker (just add a warning)
+   - EXCEPTIONS for background removal/cutout flows:
+     - If at least one verified selection exists (an exemplar) but some images are missing selections, this is NOT a blocker.
+       The executor will auto-generate masks for missing images using the exemplar (even if the plan lacks an explicit `auto_mask_and_select` node). Add a suggestion instead of blocking.
+     - If no exemplar exists (zero selections overall) and selections are required for the exemplar, this IS a blocker. Ask the user to draw at least one selection.
    - Use `step_contexts[step_id].has_selections` and `selection_count` to check
+   - Also use per-media maps when present:
+     - `selections_by_media`: mediaId -> selection count
+     - `verified_masks_by_media`: mediaId -> verified mask count (RLE or binary mask path)
+     - Prefer an exemplar image with the highest `verified_masks_by_media` (>0) and consider images with 0 as auto-mask targets
 
 3. **Media Availability**:
    - Verify upload steps have media: `step_contexts[step_id].has_media == true`
@@ -195,6 +202,187 @@ Output:
 - Just raw JSON
 """
 
+# --- Compact prompt helpers (auto-inserted) ---
+def _truncate_text(s: str, max_chars: int = 300) -> str:
+    if not isinstance(s, str):
+        return ""
+    s = s.strip()
+    return s if len(s) <= max_chars else s[: max_chars - 1] + "…"
+
+def _to_compact_json(obj):
+    return json.dumps(obj, separators=(",", ":"))
+
+def _compact_steps(steps, max_steps: int = 80):
+    items = []
+    for step in steps:
+        sd = step.model_dump(exclude_none=True, exclude_unset=True)
+        projected = {
+            "id": sd.get("id"),
+            "title": _truncate_text(sd.get("title", ""), 120),
+            "component_type": sd.get("component_type"),
+            "requires_editor_input": sd.get("requires_editor_input", False),
+        }
+        if sd.get("editor_mode"):
+            projected["editor_mode"] = sd.get("editor_mode")
+        req_params = sd.get("required_parameters") or []
+        if isinstance(req_params, list) and req_params:
+            keys = []
+            for p in req_params:
+                if isinstance(p, dict) and p.get("key"):
+                    keys.append(str(p["key"]))
+            if keys:
+                projected["required_parameter_keys"] = keys
+        items.append(projected)
+    omitted = 0
+    if len(items) > max_steps:
+        omitted = len(items) - max_steps
+        items = items[:max_steps]
+    return {"steps": items, "omitted_steps_count": omitted}
+
+def _compact_step_contexts(step_contexts, included_step_ids, allowed_media_cap: int = 50):
+    out = {}
+    for sid in included_step_ids:
+        ctx = (step_contexts or {}).get(sid) or {}
+        if not isinstance(ctx, dict):
+            continue
+        compact = {}
+        if "has_media" in ctx:
+            compact["has_media"] = bool(ctx.get("has_media"))
+        if "media_count" in ctx:
+            compact["media_count"] = int(ctx.get("media_count") or 0)
+        if "has_selections" in ctx:
+            compact["has_selections"] = bool(ctx.get("has_selections"))
+        if "selection_count" in ctx:
+            compact["selection_count"] = int(ctx.get("selection_count") or 0)
+        # Optional: verified mask summary
+        if "has_verified_masks" in ctx:
+            try:
+                compact["has_verified_masks"] = bool(ctx.get("has_verified_masks"))
+            except Exception:
+                pass
+        if "verified_mask_count" in ctx:
+            try:
+                compact["verified_mask_count"] = int(ctx.get("verified_mask_count") or 0)
+            except Exception:
+                pass
+        if "has_required_params" in ctx:
+            compact["has_required_params"] = bool(ctx.get("has_required_params"))
+        if isinstance(ctx.get("missing_param_keys"), list):
+            compact["missing_param_keys"] = [str(k) for k in ctx.get("missing_param_keys")[:20]]
+        allowed_ids = ctx.get("allowed_media_ids")
+        if isinstance(allowed_ids, list) and allowed_ids:
+            compact["allowed_media_count"] = len(allowed_ids)
+            compact["allowed_media_ids"] = [str(x) for x in allowed_ids[:allowed_media_cap]]
+        name_map = ctx.get("media_name_by_id")
+        if isinstance(name_map, dict) and name_map:
+            if compact.get("allowed_media_ids"):
+                filtered = {k: str(name_map.get(k, "")) for k in compact["allowed_media_ids"] if k in name_map}
+                if filtered:
+                    compact["media_name_by_id"] = filtered
+            else:
+                filtered = {}
+                for i, (k, v) in enumerate(name_map.items()):
+                    if i >= allowed_media_cap:
+                        break
+                    filtered[str(k)] = str(v)
+                if filtered:
+                    compact["media_name_by_id"] = filtered
+        # Include per-media selection and verified mask counts if present, capped for size
+        sel_by_media = ctx.get("selections_by_media")
+        if isinstance(sel_by_media, dict) and sel_by_media:
+            try:
+                items = list(sel_by_media.items())
+                # If allowed_media_ids filter is present, filter to those first
+                allow = set(compact.get("allowed_media_ids") or [])
+                if allow:
+                    items = [(str(k), int(v)) for k, v in items if str(k) in allow]
+                else:
+                    items = [(str(k), int(v)) for k, v in items]
+                compact["selections_by_media"] = {k: v for k, v in items[:allowed_media_cap]}
+            except Exception:
+                pass
+        vm_by_media = ctx.get("verified_masks_by_media")
+        if isinstance(vm_by_media, dict) and vm_by_media:
+            try:
+                items = list(vm_by_media.items())
+                allow = set(compact.get("allowed_media_ids") or [])
+                if allow:
+                    items = [(str(k), int(v)) for k, v in items if str(k) in allow]
+                else:
+                    items = [(str(k), int(v)) for k, v in items]
+                compact["verified_masks_by_media"] = {k: v for k, v in items[:allowed_media_cap]}
+            except Exception:
+                pass
+        if compact:
+            out[sid] = compact
+    return out
+
+def _summarize_graph(graph_spec, max_edges: int = 200):
+    if not graph_spec or not isinstance(graph_spec, dict):
+        return {}
+    summary = {}
+    has_auto = False
+    nodes = graph_spec.get("nodes")
+    try:
+        iterable = nodes if isinstance(nodes, list) else (nodes.values() if isinstance(nodes, dict) else [])
+        for n in iterable:
+            s_node = json.dumps(n, separators=(",", ":"))
+            if any(x in s_node for x in ["auto_mask", "auto-select", "auto_mask_and_select"]):
+                has_auto = True
+                break
+    except Exception:
+        pass
+    if not has_auto:
+        try:
+            s_all = json.dumps(graph_spec, separators=(",", ":"))
+            if any(x in s_all for x in ["auto_mask", "auto-select", "auto_mask_and_select"]):
+                has_auto = True
+        except Exception:
+            pass
+    summary["has_auto_mask_and_select"] = has_auto
+    exemplar_ids = []
+    scatter_ids = []
+    try:
+        iterable = nodes if isinstance(nodes, list) else (nodes.values() if isinstance(nodes, dict) else [])
+        for n in iterable:
+            nid = None
+            if isinstance(n, dict):
+                nid = n.get("id") or n.get("node_id")
+                blob = json.dumps(n, separators=(",", ":"))
+                if any(x in blob for x in ["exemplar", "example"]):
+                    if nid:
+                        exemplar_ids.append(str(nid))
+                if "scatter" in blob:
+                    if nid:
+                        scatter_ids.append(str(nid))
+    except Exception:
+        pass
+    if exemplar_ids:
+        summary["exemplar_node_ids"] = exemplar_ids[:50]
+    if scatter_ids:
+        summary["scatter_node_ids"] = scatter_ids[:50]
+    edges = graph_spec.get("edges")
+    edge_count = 0
+    sampled = []
+    if isinstance(edges, list):
+        edge_count = len(edges)
+        sampled = edges[:max_edges]
+    summary["edge_count"] = edge_count
+    if sampled:
+        summary["edges"] = sampled
+    return summary
+
+def _compact_step_node_map(step_node_map, included_step_ids):
+    if not step_node_map or not isinstance(step_node_map, dict):
+        return {}
+    out = {}
+    for sid in included_step_ids:
+        val = step_node_map.get(sid)
+        if isinstance(val, list) and val:
+            out[sid] = [str(x) for x in val[:10]]
+    return out
+
+
 
 def _resolve_model(model: str | None) -> str:
     """Resolve validation model using centralized config (role: 'validation')."""
@@ -240,31 +428,33 @@ async def validate_workflow_execution(
             fallback_ready=False,
         )
     
-    # Serialize inputs for LLM
-    steps_json = json.dumps([s.model_dump() for s in steps], indent=2)
-    graph_json = json.dumps(graph_spec, indent=2) if graph_spec else "{}"
-    step_node_map_json = json.dumps(step_node_map or {}, indent=2)
-    step_contexts_json = json.dumps(step_contexts, indent=2)
+    # Build compact, projected payload for the LLM
+    trimmed_intent = _truncate_text(workflow_intent, 300)
+    steps_compact = _compact_steps(steps)
+    included_step_ids = [s.get("id") for s in steps_compact["steps"] if s.get("id")]
+    contexts_compact = _compact_step_contexts(step_contexts or {}, included_step_ids)
+    graph_summary = _summarize_graph(graph_spec or {})
+    step_node_map_compact = _compact_step_node_map(step_node_map or {}, included_step_ids)
+
+    payload = {
+        "workflow_intent": trimmed_intent,
+        "steps": steps_compact["steps"],
+        "omitted_steps_count": steps_compact.get("omitted_steps_count", 0),
+        "step_contexts": contexts_compact,
+        "graph_summary": graph_summary,
+        "step_node_map": step_node_map_compact,
+    }
+
+    payload_json = _to_compact_json(payload)
+
+    validation_prompt = (
+        f"Workflow Intent: \"{trimmed_intent}\"\n\n"
+        f"Context (JSON):\n{payload_json}\n\n"
+        "Please analyze this workflow and determine if it's ready for execution.\n"
+        "Provide specific, actionable feedback for any blockers."
+    )
     
-    validation_prompt = f"""
-Workflow Intent: "{workflow_intent}"
-
-Current Workflow Steps:
-{steps_json}
-
-Execution Graph (PlanV2):
-{graph_json}
-
-Step-to-Node Mapping:
-{step_node_map_json}
-
-Step Contexts (current state):
-{step_contexts_json}
-
-Please analyze this workflow and determine if it's ready for execution.
-Provide specific, actionable feedback for any blockers.
-"""
-    
+    print('[<======VALIDATION PROMPT: =======>', validation_prompt)
     try:
         result = await validation_agent.run(validation_prompt, deps=deps)
         output = result.output

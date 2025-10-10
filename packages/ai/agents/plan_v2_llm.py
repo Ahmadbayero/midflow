@@ -67,6 +67,50 @@ def _build_model_param(model: Optional[str]):
     return name
 
 
+def _truncate_text(s: Optional[str], max_chars: int = 180) -> str:
+    if not isinstance(s, str):
+        return ""
+    s = s.strip()
+    return s if len(s) <= max_chars else s[: max_chars - 1] + "…"
+
+
+def _compact_steps_for_planner(steps: List[Dict[str, Any]], max_steps: int = 80) -> List[Dict[str, Any]]:
+    """Project minimal fields from UI steps for planning to cut prompt size.
+
+    Keeps: id, title, description (trimmed), component_type, requires_editor_input, editor_mode,
+    required_parameter keys, media_source_step_id (if any). Drops heavy fields like selections/media.
+    Caps the number of steps to avoid runaway prompts.
+    """
+    items: List[Dict[str, Any]] = []
+    for s in steps or []:
+        if not isinstance(s, dict):
+            continue
+        minimal: Dict[str, Any] = {
+            "id": s.get("id"),
+            "title": _truncate_text(s.get("title"), 120),
+            "description": _truncate_text(s.get("description"), 200),
+            "component_type": s.get("component_type"),
+            "requires_editor_input": bool(s.get("requires_editor_input", False)),
+        }
+        if s.get("editor_mode"):
+            minimal["editor_mode"] = s.get("editor_mode")
+        if s.get("media_source_step_id"):
+            minimal["media_source_step_id"] = s.get("media_source_step_id")
+        rps = s.get("required_parameters") or []
+        if isinstance(rps, list) and rps:
+            keys = []
+            for p in rps:
+                if isinstance(p, dict) and p.get("key"):
+                    keys.append(str(p["key"]))
+            if keys:
+                minimal["required_parameter_keys"] = keys
+        items.append(minimal)
+
+    if len(items) > max_steps:
+        return items[:max_steps]
+    return items
+
+
 PLAN_V2_SYSTEM_PROMPT = """
 You are a Planner Agent that must produce a valid PlanV2 JSON for an AI image editing pipeline.
 Your output MUST be a single JSON object that conforms to the PlanV2 schema with these fields:
@@ -197,7 +241,7 @@ async def build_plan_v2_with_llm(
     _bootstrap_llm_env()
     allowed_tools_list = "\n".join(f"- {t}" for t in (deps.allowed_tools or []))
     ds_summary = deps.dataset_summary or "(no dataset summary provided)"
-    tool_catalog_json = json.dumps(deps.tool_catalog or [], ensure_ascii=False)
+    tool_catalog_json = json.dumps(deps.tool_catalog or [], ensure_ascii=False, separators=(",", ":"))
 
     user_prompt = f"""
 User request (intent): {request_text}
@@ -330,9 +374,10 @@ async def build_plan_v2_from_steps(
     _bootstrap_llm_env()
     allowed_tools_list = "\n".join(f"- {t}" for t in (deps.allowed_tools or []))
     ds_summary = deps.dataset_summary or "(no dataset summary provided)"
-    tool_catalog_json = json.dumps(deps.tool_catalog or [], ensure_ascii=False)
-    steps_json = json.dumps(steps, ensure_ascii=False)
-    prev_json = json.dumps(previous_plan, ensure_ascii=False) if previous_plan else "(none)"
+    tool_catalog_json = json.dumps(deps.tool_catalog or [], ensure_ascii=False, separators=(",", ":"))
+    steps_compact = _compact_steps_for_planner(steps)
+    steps_json = json.dumps(steps_compact, ensure_ascii=False, separators=(",", ":"))
+    prev_json = json.dumps(previous_plan, ensure_ascii=False, separators=(",", ":")) if previous_plan else "(none)"
     refine_text = (refinement_request or "").strip()
 
     user_prompt = f"""

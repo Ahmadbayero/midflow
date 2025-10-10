@@ -14,6 +14,7 @@ type Props = {
   isLoading: boolean
   isSaving: boolean
   stepsCount: number
+  hasExecuted?: boolean
   saveError?: string | null
   saveMessage?: string | null
   dropdownRef: React.RefObject<HTMLDivElement | null> | React.MutableRefObject<HTMLDivElement | null>
@@ -33,6 +34,7 @@ export default function WorkflowControls(props: Props) {
     isLoading,
     isSaving,
     stepsCount,
+    hasExecuted = false,
     saveError,
     saveMessage,
     dropdownRef,
@@ -93,6 +95,7 @@ export default function WorkflowControls(props: Props) {
               <button
                 onClick={() => onSelectAction('refine')}
                 disabled={stepsCount === 0}
+                title={hasExecuted ? 'Refining after execution will restart and you will lose progress.' : undefined}
                 className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <LoaderIcon className="mr-2 h-4 w-4" /> Refine Current Workflow

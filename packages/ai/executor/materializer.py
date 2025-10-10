@@ -489,7 +489,11 @@ def execute_plan_v2_dag(
             .replace("${run_id}", run_id or "run")
             .replace("${media_id}", media_id)
             .replace("${iter.media_id}", media_id)
+            .replace("${iter.asset.media_id}", media_id)
+            .replace("${iter.asset.mediaId}", media_id)
             .replace("${iter.asset.id}", media_id)
+            .replace("${asset.media_id}", media_id)
+            .replace("${asset.mediaId}", media_id)
             .replace("${scatter.asset.media_id}", media_id)
             .replace("${scatter.asset.id}", media_id)
         )
@@ -620,6 +624,50 @@ def execute_plan_v2_dag(
         except Exception:
             return str(mid)
 
+    def _to_static_uri(s: str) -> str:
+        if s.startswith("http://") or s.startswith("https://"):
+            idx = s.find("/static/")
+            if idx >= 0:
+                return "static://" + s[idx + len("/static/"):]
+            return s
+        if s.startswith("/static/"):
+            return "static://" + s[len("/static/"):]
+        if s.startswith("static/"):
+            return "static://" + s[len("static/"):]
+        return s
+
+    def _rle_to_png_static_uri(mask_data: Dict[str, Any]) -> Optional[str]:
+        try:
+            w = int(mask_data.get("width"))
+            h = int(mask_data.get("height"))
+            runs = mask_data.get("data") or []
+            total = w * h
+            buf = bytearray(total)
+            idx = 0
+            for run in runs:
+                val = 255 if int(run.get("value", 0)) != 0 else 0
+                cnt = int(run.get("count", 0))
+                if cnt <= 0:
+                    continue
+                end = idx + cnt
+                if end > total:
+                    end = total
+                if val:
+                    buf[idx:end] = b"\xff" * (end - idx)
+                idx = end
+                if idx >= total:
+                    break
+            static_root = os.getenv("STATIC_ROOT", "/static")
+            out_dir = os.path.join(static_root, "temp")
+            os.makedirs(out_dir, exist_ok=True)
+            fname = f"mask_verified_{uuid.uuid4()}.png"
+            out_path = os.path.join(out_dir, fname)
+            img = Image.frombytes("L", (w, h), bytes(buf))
+            img.save(out_path, format="PNG")
+            return "static://temp/" + fname
+        except Exception:
+            return None
+
     if isinstance(verified_by_media, dict):
         for k, v in verified_by_media.items():
             mid = _normalize_mid(k)
@@ -627,22 +675,18 @@ def execute_plan_v2_dag(
             if isinstance(v, list):
                 for m in v:
                     if isinstance(m, str):
-                        # Normalize http(s)/static:// to static:// where possible
-                        s = m
-                        if s.startswith("http://") or s.startswith("https://"):
-                            idx = s.find("/static/")
-                            if idx >= 0:
-                                s = "static://" + s[idx + len("/static/"):]
-                        elif s.startswith("/static/"):
-                            s = "static://" + s[len("/static/"):]
-                        elif s.startswith("static/"):
-                            s = "static://" + s[len("static/"):]
-                        lst.append(s)
+                        lst.append(_to_static_uri(m))
                     elif isinstance(m, dict):
-                        # RLE masks are handled in the specialized executor; skip here
+                        md = m.get("mask_data") or (m.get("selection_data") or {}).get("mask_data")
                         path = m.get("binary_mask_path") or m.get("uri") or m.get("path")
+                        # Prefer decoding RLE when available to ensure a stable static mask
+                        if isinstance(md, dict):
+                            uri = _rle_to_png_static_uri(md)
+                            if uri:
+                                lst.append(uri)
+                                continue
                         if isinstance(path, str) and path:
-                            lst.append(path)
+                            lst.append(_to_static_uri(path))
             if lst:
                 masks_by_media[mid] = lst
 
@@ -735,8 +779,9 @@ def execute_plan_v2_dag(
             if on_event:
                 on_event({"type": "batch_done", "run_id": run_id, "step_id": run_ctx.get("step_id"), "produced": n})
 
-        # For remaining items, run auto_mask_and_select once, then cutouts
-        if missing_rows and auto_mask_node and exemplar_image_uri and exemplar_binary_mask_uri:
+        # For remaining items, run auto_mask_and_select once, then cutouts.
+        # Allow fallback even if the plan lacks an explicit auto_mask node, as long as an exemplar exists.
+        if missing_rows and exemplar_image_uri and exemplar_binary_mask_uri:
             if on_event:
                 on_event({"type": "auto_mask_start", "run_id": run_id, "step_id": run_ctx.get("step_id")})
             targets_list = [
@@ -762,7 +807,7 @@ def execute_plan_v2_dag(
                 credit_iface.consume_credits(owner_id, int(auto_mask_credits_per_call))
             if on_event:
                 on_event({"type": "auto_mask_done", "run_id": run_id, "step_id": run_ctx.get("step_id")})
-        elif missing_rows and auto_mask_node and not (exemplar_image_uri and exemplar_binary_mask_uri):
+        elif missing_rows and not (exemplar_image_uri and exemplar_binary_mask_uri):
             logger.warning("[Materializer] Skipping auto-mask for %d items: exemplar not provided", len(missing_rows))
             continue
 
@@ -771,7 +816,7 @@ def execute_plan_v2_dag(
             # (left here as reference, no-op due to continue)
             
         # Extract suggestions -> build dataset rows with masks (only when auto_mask ran)
-        if missing_rows and auto_mask_node and exemplar_image_uri and exemplar_binary_mask_uri:
+        if missing_rows and exemplar_image_uri and exemplar_binary_mask_uri:
             suggestions: List[Dict[str, Any]] = []
             arts_auto = auto_res.get("artifacts", []) if isinstance(auto_res, dict) else []
             if arts_auto:

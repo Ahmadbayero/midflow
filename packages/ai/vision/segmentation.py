@@ -249,8 +249,41 @@ def generate_automatic_masks(
         raise FileNotFoundError(f"Could not read image for auto-masking: {image_path}")
     image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
 
-    logger.info(f"Generating automatic masks for {image_path}")
-    anns = amg_generator.generate(image_rgb)
+    # Dynamically downscale very large images to avoid OOM, then upscale masks back to original size
+    orig_h, orig_w = image_rgb.shape[:2]
+    long_side = max(orig_w, orig_h)
+    try:
+        max_long_side = int(os.getenv("AUTO_MASK_MAX_LONG_SIDE", "1600"))
+    except Exception:
+        max_long_side = 1600
+    scale = 1.0
+    image_rgb_small = image_rgb
+    if max_long_side > 0 and long_side > max_long_side:
+        scale = max_long_side / float(long_side)
+        new_w = max(64, int(round(orig_w * scale)))
+        new_h = max(64, int(round(orig_h * scale)))
+        image_rgb_small = cv2.resize(image_rgb, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+    logger.info(f"Generating automatic masks for {image_path} (orig={orig_w}x{orig_h}, scale={scale:.3f})")
+    try:
+        anns = amg_generator.generate(image_rgb_small)
+    except Exception as e:
+        # Fallback: if memory-related error, try more aggressive downscale to 1024 long side
+        msg = str(e).lower()
+        logger.error(f"AMG generate() failed on scale={scale:.3f}: {e}")
+        if ("out of memory" in msg or "cuda" in msg or isinstance(e, MemoryError)) and long_side > 1024:
+            try:
+                scale = 1024.0 / float(long_side)
+                new_w = max(64, int(round(orig_w * scale)))
+                new_h = max(64, int(round(orig_h * scale)))
+                image_rgb_small = cv2.resize(image_rgb, (new_w, new_h), interpolation=cv2.INTER_AREA)
+                logger.info(f"Retrying AMG with stronger downscale: scale={scale:.3f} ({new_w}x{new_h})")
+                anns = amg_generator.generate(image_rgb_small)
+            except Exception as e2:
+                logger.error(f"AMG retry failed: {e2}")
+                anns = []
+        else:
+            anns = []
     if not isinstance(anns, list):
         anns = []
 
@@ -271,16 +304,29 @@ def generate_automatic_masks(
             continue
 
         mask_bin = (seg.astype(np.uint8) * 255) if seg.dtype != np.uint8 else seg
+        # If we downscaled for generation, upscale mask to original image size for downstream compatibility
+        if scale != 1.0:
+            try:
+                mask_bin = cv2.resize(mask_bin, (orig_w, orig_h), interpolation=cv2.INTER_NEAREST)
+            except Exception:
+                # If resize fails, keep original mask size; downstream overlay will handle resizing
+                pass
 
         mask_filename = f"auto_mask_{uid}_{idx}.png"
         mask_abs_path = out_dir / mask_filename
         cv2.imwrite(str(mask_abs_path), mask_bin)
 
+        # Adjust bbox back to original scale if needed
+        bx, by, bw, bh = [float(x) for x in ann.get("bbox", [0, 0, 0, 0])]
+        if scale != 1.0 and scale > 0:
+            inv = 1.0 / scale
+            bx, by, bw, bh = bx * inv, by * inv, bw * inv, bh * inv
+
         candidates.append({
             "mask_id": f"M{idx}",
             "binary_mask_path": str(mask_abs_path),
             "binary_mask_web_path": _resolve_web_path(mask_abs_path),
-            "bbox": [float(x) for x in ann.get("bbox", [0, 0, 0, 0])],
+            "bbox": [bx, by, bw, bh],
             "area": int(ann.get("area", 0)),
             "predicted_iou": float(ann.get("predicted_iou", 0.0)),
             "stability_score": float(ann.get("stability_score", 0.0)),

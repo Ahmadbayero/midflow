@@ -135,23 +135,64 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Try to set exemplar from the first selection found
+    // Prefer exemplar from media with highest number of verified masks
     let exemplar_image_uri = '';
     let exemplar_binary_mask_uri = '';
     let exemplar_mask_data: any = undefined;
-    outer: for (const st of steps as any[]) {
-      const sels = Array.isArray(st?.selections) ? st.selections : [];
-      for (const sel of sels) {
-        const mid = sel?.mediaId || sel?.media_id;
-        const mask = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path || sel?.mask_path;
-        if (mid && mask && mediaMap[mid]) {
-          exemplar_image_uri = mediaMap[mid];
-          exemplar_binary_mask_uri = toStaticUri(mask);
-          exemplar_mask_data = sel?.mask_data || sel?.selection_data?.mask_data || undefined;
-          break outer;
+    try {
+      const counts = Object.entries(verified_masks_by_media || {})
+        .map(([mid, arr]) => ({ mid, count: Array.isArray(arr) ? arr.length : 0 }))
+        .filter(x => x.count > 0)
+        .sort((a, b) => b.count - a.count);
+      if (counts.length > 0) {
+        const best = counts[0];
+        const arr = (verified_masks_by_media as any)[best.mid] as Array<string | { mask_data?: any; binary_mask_path?: string }>;
+        const first = Array.isArray(arr) ? arr[0] : undefined;
+        if (first) {
+          const img = mediaMap[best.mid];
+          if (img) {
+            exemplar_image_uri = img;
+            if (typeof first === 'string') {
+              exemplar_binary_mask_uri = toStaticUri(first);
+            } else if (first && typeof first === 'object') {
+              if (first.binary_mask_path) exemplar_binary_mask_uri = toStaticUri(first.binary_mask_path);
+              if (!exemplar_binary_mask_uri && first.mask_data) exemplar_mask_data = first.mask_data;
+            }
+          }
+        }
+      }
+    } catch {}
+    // Fallback: try to set exemplar from the first selection found
+    if (!exemplar_image_uri || !exemplar_binary_mask_uri) {
+      outer: for (const st of steps as any[]) {
+        const sels = Array.isArray(st?.selections) ? st.selections : [];
+        for (const sel of sels) {
+          const mid = sel?.mediaId || sel?.media_id;
+          const mask = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path || sel?.mask_path;
+          if (mid && mask && mediaMap[mid]) {
+            exemplar_image_uri = mediaMap[mid];
+            exemplar_binary_mask_uri = toStaticUri(mask);
+            exemplar_mask_data = sel?.mask_data || sel?.selection_data?.mask_data || undefined;
+            break outer;
+          }
         }
       }
     }
+
+    // Determine target media IDs (exclude exemplar by default)
+    let target_media_ids: string[] = [];
+    try {
+      const exemplarMid = Object.entries(mediaMap).find(([id, uri]) => uri === exemplar_image_uri)?.[0] || '';
+      const candidateIds = Object.keys(verified_masks_by_media || {}).filter(mid => mid && mid !== exemplarMid);
+      if (candidateIds.length > 0) {
+        target_media_ids = candidateIds;
+      } else {
+        const batchStep = (steps as any[]).find(s => (s?.id === 'step_3_upload_batch') || (typeof s?.title === 'string' && s.title.toLowerCase().includes('remaining')));
+        if (batchStep && Array.isArray(batchStep.uploaded_media)) {
+          target_media_ids = batchStep.uploaded_media.map((m: any) => String(m?.id || '')).filter(Boolean);
+        }
+      }
+    } catch {}
 
     const run_ctx: any = {
       intent: body?.intent || 'Remove background from images',
@@ -160,6 +201,7 @@ export async function POST(request: NextRequest) {
       ...(exemplar_binary_mask_uri ? { exemplar_binary_mask_uri } : {}),
       ...(exemplar_mask_data ? { exemplar_mask_data } : {}),
       ...(Object.keys(verified_masks_by_media).length ? { verified_masks_by_media } : {}),
+      ...(Array.isArray(target_media_ids) && target_media_ids.length > 0 ? { target_media_ids } : {}),
     };
 
     // 3) Execute orchestrator path synchronously using PlanV2 executor
@@ -190,7 +232,27 @@ export async function POST(request: NextRequest) {
 
       // Collect output media paths from execution step results
       const stepResults: any[] = [];
-      const outputPaths: string[] = (arts || []).map(a => a?.uri).filter(Boolean);
+      // Heuristic extractor to collect URIs from various artifact shapes
+      const collectUris = (a: any): string[] => {
+        const uris: string[] = [];
+        const push = (v: any) => {
+          if (!v) return;
+          if (typeof v === 'string') uris.push(v);
+          else if (Array.isArray(v)) v.forEach(push);
+        };
+        try {
+          if (a?.uri) push(a.uri);
+          if (a?.uris) push(a.uris);
+          if (a?.url) push(a.url);
+          if (a?.urls) push(a.urls);
+          if (a?.path) push(a.path);
+          if (a?.paths) push(a.paths);
+          if (Array.isArray(a?.outputs)) push(a.outputs);
+          if (a?.metadata?.media) push(a.metadata.media);
+        } catch {}
+        return uris.filter(u => typeof u === 'string' && u);
+      };
+      const outputPaths: string[] = ([] as string[]).concat(...(arts || []).map(collectUris));
       const uniqueOutputPaths = Array.from(new Set(outputPaths.filter(Boolean)));
 
       // Helper: normalize to server-relative path for /static when a full URL is provided
@@ -281,12 +343,38 @@ export async function POST(request: NextRequest) {
         if (dlIndex < 0) dlIndex = finalSteps.length - 1; // Fallback to last step
 
         const dlStep = finalSteps[dlIndex] || {};
-        if (!exportsByStep[dlStep?.id] && !exportsByStep[dlStep?.step_id]) {
+        // Helper to dedupe by server path/id
+        const dedupeMedia = (items: any[]) => {
+          const seen = new Set<string>();
+          const out: any[] = [];
+          for (const it of items || []) {
+            const key = String(it?.serverFilePath || it?.id || it?.url || '');
+            if (key && !seen.has(key)) { seen.add(key); out.push(it); }
+          }
+          return out;
+        };
+        const expectedTargetCount = (() => {
+          try {
+            const exemplarMid = Object.entries(mediaMap).find(([id, uri]) => uri === exemplar_image_uri)?.[0] || '';
+            const candidateIds = Object.keys(verified_masks_by_media || {}).filter(mid => mid && mid !== exemplarMid);
+            if (candidateIds.length > 0) return candidateIds.length;
+          } catch {}
+          return processedMedia.length; // fallback best-effort
+        })();
+        const explicitExport = exportsByStep[dlStep?.id] || exportsByStep[dlStep?.step_id] || null;
+        if (explicitExport) {
+          const merged = dedupeMedia([...(explicitExport || []), ...processedMedia]);
+          finalSteps[dlIndex] = {
+            ...dlStep,
+            component_type: 'download',
+            uploaded_media: merged.length >= Math.min(expectedTargetCount, processedMedia.length) ? merged : processedMedia,
+          } as any;
+        } else {
           finalSteps[dlIndex] = {
             ...dlStep,
             component_type: 'download',
             uploaded_media: processedMedia,
-          };
+          } as any;
         }
 
         // Also inject processed media into the likely review/editor step immediately after removal
@@ -307,11 +395,18 @@ export async function POST(request: NextRequest) {
           ));
           if (reviewIdx > remIdx) {
             const reviewStep = finalSteps[reviewIdx] || {};
-            if (!exportsByStep[reviewStep?.id] && !exportsByStep[reviewStep?.step_id]) {
+            const explicitReviewExport = exportsByStep[reviewStep?.id] || exportsByStep[reviewStep?.step_id] || null;
+            if (explicitReviewExport) {
+              const mergedReview = dedupeMedia([...(explicitReviewExport || []), ...processedMedia]);
+              finalSteps[reviewIdx] = {
+                ...reviewStep,
+                uploaded_media: mergedReview,
+              } as any;
+            } else {
               finalSteps[reviewIdx] = {
                 ...reviewStep,
                 uploaded_media: processedMedia,
-              };
+              } as any;
             }
           }
         }

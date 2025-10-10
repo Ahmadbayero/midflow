@@ -116,21 +116,27 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                                 ${isCurrentlyActive
                                   ? 'border-blue-500 shadow-lg ring-2 ring-blue-500 ring-offset-2 ring-offset-gray-800'
                                   : 'border-transparent hover:border-gray-500'}`}
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.preventDefault();
                       const selectedFile = stepUploadedMediaFiles[step.id]?.[media.id];
                       if (selectedFile) {
                         handleMediaSelect(selectedFile, step.id);
                       }
+                      // Don't let this thumbnail steal focus - blur it immediately
+                      (e.currentTarget as HTMLElement).blur();
                     }}
                     onKeyDown={(e: React.KeyboardEvent) => {
                       if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
                         const selectedFile = stepUploadedMediaFiles[step.id]?.[media.id];
                         if (selectedFile) {
                           handleMediaSelect(selectedFile, step.id);
                         }
+                        // Don't let this thumbnail steal focus
+                        (e.currentTarget as HTMLElement).blur();
                       }
                     }}
-                    tabIndex={0}
+                    tabIndex={-1}
                     role="button"
                     aria-label={`Select media: ${media.name} from step ${step.title}`}
                     title={media.name}

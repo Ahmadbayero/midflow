@@ -32,6 +32,77 @@ def _bootstrap_llm_env() -> None:
             os.environ["OPENAI_API_KEY"] = or_key
             if not os.getenv("OPENAI_BASE_URL"):
                 os.environ["OPENAI_BASE_URL"] = "https://openrouter.ai/api/v1"
+                
+
+def _truncate_text(s: Optional[str], max_chars: int = 180) -> str:
+    if not isinstance(s, str):
+        return ""
+    s = s.strip()
+    return s if len(s) <= max_chars else s[: max_chars - 1] + "…"
+
+
+def _compact_steps_for_refinement(steps: List[dict], max_steps: int = 80) -> List[dict]:
+    """Project minimal fields from steps to reduce prompt tokens for refinement.
+
+    Keeps: id, title, description (trimmed), component_type, requires_editor_input, editor_mode,
+    required_parameter_keys, media_source_step_id, editor_prompt (trimmed).
+    Drops heavy fields like selections or nested media payloads.
+    """
+    items: List[dict] = []
+    for s in steps or []:
+        if not isinstance(s, dict):
+            continue
+        out: dict = {
+            "id": s.get("id"),
+            "title": _truncate_text(s.get("title"), 120),
+            "description": _truncate_text(s.get("description"), 200),
+            "component_type": s.get("component_type"),
+            "requires_editor_input": bool(s.get("requires_editor_input", False)),
+        }
+        if s.get("editor_mode"):
+            out["editor_mode"] = s.get("editor_mode")
+        if s.get("editor_prompt"):
+            out["editor_prompt"] = _truncate_text(s.get("editor_prompt"), 160)
+        if s.get("media_source_step_id"):
+            out["media_source_step_id"] = s.get("media_source_step_id")
+        rps = s.get("required_parameters") or []
+        if isinstance(rps, list) and rps:
+            keys = []
+            for p in rps:
+                if isinstance(p, dict) and p.get("key"):
+                    keys.append(str(p["key"]))
+            if keys:
+                out["required_parameter_keys"] = keys
+        items.append(out)
+    if len(items) > max_steps:
+        return items[:max_steps]
+    return items
+
+
+def _compact_media_contexts(media: List[dict], max_items: int = 100) -> List[dict]:
+    """Reduce media contexts to essential fields for refinement prompts."""
+    items: List[dict] = []
+    for m in media or []:
+        if not isinstance(m, dict):
+            continue
+        out = {
+            "media_type": m.get("media_type"),
+            "width": m.get("width"),
+            "height": m.get("height"),
+            "source_step_id": m.get("source_step_id"),
+        }
+        # Include only a short file hint if present
+        fps = m.get("file_path_on_server")
+        if isinstance(fps, str) and fps:
+            # Keep only basename to avoid long paths
+            try:
+                out["file_basename"] = fps.rsplit("/", 1)[-1][:80]
+            except Exception:
+                out["file_basename"] = _truncate_text(fps, 80)
+        items.append(out)
+    if len(items) > max_items:
+        return items[:max_items]
+    return items
 
 WORKFLOW_SYSTEM_PROMPT = """
 Your task is to generate a sequence of workflow steps based on a user's request for media editing.
@@ -361,14 +432,18 @@ async def refine_workflow_with_media_context(
             original_task=original_task,
         )
 
-    current_steps_json = json.dumps([step.model_dump() for step in current_workflow_steps])
-    media_contexts_json = json.dumps([mc.model_dump() for mc in media_contexts]) if media_contexts else '[]'
+    steps_full = [step.model_dump() for step in current_workflow_steps]
+    steps_compact = _compact_steps_for_refinement(steps_full)
+    current_steps_json = json.dumps(steps_compact, ensure_ascii=False, separators=(",", ":"))
+    media_full = [mc.model_dump() for mc in media_contexts] if media_contexts else []
+    media_compact = _compact_media_contexts(media_full)
+    media_contexts_json = json.dumps(media_compact, ensure_ascii=False, separators=(",", ":"))
 
     refinement_prompt = f"""
-Original user task: "{original_task}"
+Original user task: "{_truncate_text(original_task, 220)}"
 
 User refinement request (free-form; prioritize obeying this):
-{(refinement_request or '').strip() or '(none)'}
+{_truncate_text((refinement_request or '').strip(), 500) or '(none)'}
 
 Current workflow steps (JSON):
 {current_steps_json}

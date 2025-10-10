@@ -23,6 +23,8 @@ interface WorkflowState {
   graphSpec: any | null;
   stepNodeMap: Record<string, string[]>; // stepId -> [nodeId]
   nodeStatusById: Record<string, NodeStatus>;
+  // Indicates if the current workflow has been executed at least once
+  hasExecuted: boolean;
 }
 
 interface WorkflowActions {
@@ -50,6 +52,8 @@ interface WorkflowActions {
   setNodeStatus: (nodeId: string, status: NodeStatus) => void;
   setNodeStatuses: (statuses: Record<string, NodeStatus>) => void;
   clearNodeStatuses: () => void;
+  // Execution flag setter
+  setHasExecuted: (v: boolean) => void;
 }
 
 const initialState: WorkflowState = {
@@ -67,6 +71,7 @@ const initialState: WorkflowState = {
   graphSpec: null,
   stepNodeMap: {},
   nodeStatusById: {},
+  hasExecuted: false,
 };
 
 export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, get) => ({
@@ -136,6 +141,7 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
       graphSpec: null,
       stepNodeMap: {},
       nodeStatusById: {},
+      hasExecuted: false,
     });
   },
   fetchNewWorkflowPlan: async (request) => {
@@ -183,6 +189,7 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
         stepNodeMap: {},
         nodeStatusById: {},
         refinementRequests: [],
+        hasExecuted: false,
       });
     } catch (error: any) {
       console.error('Failed to fetch new workflow plan:', error);
@@ -274,5 +281,6 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
     nodeStatusById: { ...state.nodeStatusById, ...statuses },
   })),
   clearNodeStatuses: () => set({ nodeStatusById: {} }),
+  setHasExecuted: (v: boolean) => set({ hasExecuted: v }),
 
 }));

@@ -3,13 +3,16 @@
 import React from 'react'
 import { useRouter } from 'next/navigation'
 import Header from '@/components/Header'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Loader2, Play, PlusCircle, RefreshCcw } from 'lucide-react'
+import { Loader2, PlusCircle, RefreshCcw, Layers } from 'lucide-react'
 import { useAuth } from '@/context/AuthProvider'
 import { createWorkflowFromTask } from '@/services/workflowActions'
-import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogContent, DialogFooter } from '@/components/ui/dialog'
+import { saveWorkflow } from '@/services/workflowService'
 import { resetAppState } from '@/utils/stateReset'
+import { CreditsCard } from '@/components/dashboard/CreditsCard'
+import { SavedWorkflowsCard } from '@/components/dashboard/SavedWorkflowsCard'
+import { RecentRunsCard } from '@/components/dashboard/RecentRunsCard'
+import { NewWorkflowDialog } from '@/components/dashboard/NewWorkflowDialog'
 
 type Run = {
   id: string | null
@@ -71,9 +74,6 @@ export default function DashboardPage() {
       setLoading(false)
     }
   }, [])
-
-  // moved below resetAllStateAndStorage
-
   // Fetch authenticated user and credits via Next.js proxy route
   const fetchUser = React.useCallback(async () => {
     try {
@@ -183,6 +183,53 @@ export default function DashboardPage() {
     try { resetAppState(); } catch {}
   }, [])
 
+  // Create a blank workflow for step-by-step building
+  const createBlankWorkflow = React.useCallback(async () => {
+    try {
+      if (creatingRef.current) return
+      creatingRef.current = true
+      setCreating(true)
+      setError(null)
+
+      resetAllStateAndStorage()
+      
+      // Create a workflow with a minimal placeholder step so backend accepts it
+      const saved = await saveWorkflow({
+        name: 'Untitled Workflow',
+        request: {
+          user_request: 'Custom step-by-step workflow',
+          refinement_requests: []
+        },
+        steps: [
+          {
+            id: 'step_0_placeholder',
+            title: 'Start building your workflow',
+            description: 'Use the builder to add your first real step (e.g., Upload, Editor, Remove Background, Download).',
+            component_type: 'display_info',
+            required_parameters: []
+          }
+        ],
+        graph_spec: {},
+        perform_uploads: false,
+      })
+
+      if (!saved?.id) throw new Error('Failed to save blank workflow')
+      router.push(`/workflows/${saved.id}`)
+    } catch (e: any) {
+      const msg = e?.message || 'Could not create blank workflow.'
+      if (/Authentication required/i.test(msg) || /401/.test(msg)) {
+        const next = encodeURIComponent('/dashboard')
+        router.push(`/auth?next=${next}`)
+      } else {
+        setError(msg)
+        alert(msg)
+      }
+    } finally {
+      creatingRef.current = false
+      setCreating(false)
+    }
+  }, [router, resetAllStateAndStorage])
+
   // Create a new workflow given a task string
   const createWorkflowForTask = React.useCallback(async (task: string) => {
     try {
@@ -229,6 +276,14 @@ export default function DashboardPage() {
             <Button onClick={() => setDialogOpen(true)} disabled={creating}>
               <PlusCircle className="mr-2" /> New workflow
             </Button>
+            <Button 
+              onClick={createBlankWorkflow} 
+              disabled={creating}
+              variant="secondary"
+              title="Build a workflow step by step"
+            >
+              <Layers className="mr-2" /> Build from scratch
+            </Button>
             <Button variant="outline" onClick={fetchRuns} disabled={loading}>
               {loading ? <Loader2 className="animate-spin mr-2" /> : <RefreshCcw className="mr-2" />} Refresh
             </Button>
@@ -236,192 +291,42 @@ export default function DashboardPage() {
         </div>
 
         {/* New Workflow Dialog */}
-        <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-          <DialogHeader>
-            <DialogTitle>Start a new workflow</DialogTitle>
-            <DialogDescription>
-              Describe your media editing task. We will generate and save a workflow automatically.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogContent>
-            <label htmlFor="new-workflow-task" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Task description
-            </label>
-            <input
-              id="new-workflow-task"
-              type="text"
-              value={newTask}
-              onChange={(e) => setNewTask(e.target.value)}
-              placeholder="e.g. Remove backgrounds from product photos"
-              className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              disabled={creating}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  if (!creatingRef.current) onConfirmCreate();
-                }
-              }}
-            />
-            <div className="text-xs text-gray-500 dark:text-gray-400">Examples:</div>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                'Remove background from product photos',
-                'Blur faces in video footage',
-                'Add watermark to all images',
-                'Crop videos to Instagram format',
-              ].map((ex) => (
-                <button
-                  key={ex}
-                  type="button"
-                  onClick={() => setNewTask(ex)}
-                  className="text-left px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-sm"
-                  disabled={creating}
-                >
-                  {ex}
-                </button>
-              ))}
-            </div>
-          </DialogContent>
-          <DialogFooter>
-            <button
-              type="button"
-              className="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800"
-              onClick={() => setDialogOpen(false)}
-              disabled={creating}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className={`px-4 py-2 rounded-lg text-white ${creating ? 'bg-indigo-400' : 'bg-indigo-600 hover:bg-indigo-700'} flex items-center justify-center gap-2`}
-              onClick={onConfirmCreate}
-              disabled={creating || !newTask.trim()}
-            >
-              {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-              {creating ? 'Creating…' : 'Create workflow'}
-            </button>
-          </DialogFooter>
-        </Dialog>
+        <NewWorkflowDialog
+          open={dialogOpen}
+          newTask={newTask}
+          creating={creating}
+          onOpenChange={setDialogOpen}
+          onTaskChange={setNewTask}
+          onConfirm={onConfirmCreate}
+        />
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Credits */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Credits</CardTitle>
-              <CardDescription>Your available processing credits</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-end gap-2">
-                <div className="text-3xl font-bold">{credits?.remaining ?? '—'}</div>
-                <div className="text-gray-500">{user?.plan || 'free'}</div>
-              </div>
-              <div className="mt-2 text-sm text-gray-600 dark:text-gray-400">
-                {userLoading
-                  ? 'Loading user…'
-                  : user?.email
-                    ? `Signed in as ${user.email}`
-                    : (authUser ? 'Signed in as Anonymous' : 'Not signed in')}
-              </div>
-              {credits && (
-                <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                  Uploads: {credits.uploads}{credits.limit ? ` / ${credits.limit}` : ''}
-                </div>
-              )}
-              <div className="mt-4">
-                <Button variant="outline" size="sm" onClick={handleBuyCredits} disabled={buyLoading}>
-                  {buyLoading ? <Loader2 className="animate-spin mr-2" /> : null} Buy credits
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+          <CreditsCard
+            credits={credits}
+            user={user}
+            userLoading={userLoading}
+            authUser={authUser}
+            buyLoading={buyLoading}
+            onBuyCredits={handleBuyCredits}
+          />
 
-          {/* Saved Workflows */}
-          <Card className="md:col-span-2">
-            <CardHeader>
-              <CardTitle>Saved workflows</CardTitle>
-              <CardDescription>Create, name and reuse common flows</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {savedError && (
-                <div className="text-sm text-red-500 mb-2">{savedError}</div>
-              )}
-              {savedLoading ? (
-                <div className="flex items-center gap-2 text-sm text-gray-500">
-                  <Loader2 className="animate-spin" /> Loading workflows…
-                </div>
-              ) : savedWorkflows && savedWorkflows.length > 0 ? (
-                <div className="divide-y divide-gray-200/60 dark:divide-gray-700/60">
-                  {savedWorkflows.map((wf) => (
-                    <div key={wf.id} className="py-3 flex items-center justify-between">
-                      <div>
-                        <div className="text-sm font-medium">{wf.name || `Workflow ${typeof wf.id === 'string' ? wf.id.slice(0,8) : '—'}`}</div>
-                        <div className="text-xs text-gray-500">{new Date(wf.created_at).toLocaleString()}</div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            resetAllStateAndStorage();
-                            router.push(`/workflows/${wf.id}`);
-                          }}
-                        >
-                          <Play className="mr-1" /> Open
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="text-sm text-gray-500">No saved workflows yet.</div>
-              )}
-              <div className="mt-3">
-                <Button variant="outline" size="sm" onClick={fetchSavedWorkflows} disabled={savedLoading}>
-                  {savedLoading ? <Loader2 className="animate-spin mr-2" /> : <RefreshCcw className="mr-2" />} Refresh
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+          <SavedWorkflowsCard
+            savedWorkflows={savedWorkflows}
+            savedLoading={savedLoading}
+            savedError={savedError}
+            onRefresh={fetchSavedWorkflows}
+            onOpenWorkflow={(wfId) => {
+              resetAllStateAndStorage();
+              router.push(`/workflows/${wfId}`);
+            }}
+          />
         </div>
 
-        {/* Recent runs */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Recent runs</CardTitle>
-            <CardDescription>Track status and open results</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {error && (
-              <div className="text-sm text-red-500 mb-3">{error}</div>
-            )}
-            {loading ? (
-              <div className="flex items-center gap-2 text-sm text-gray-500">
-                <Loader2 className="animate-spin" /> Loading runs…
-              </div>
-            ) : runs && runs.length > 0 ? (
-              <div className="divide-y divide-gray-200/60 dark:divide-gray-700/60">
-                {runs.map((run) => (
-                  <div key={run.id} className="py-3 flex items-center justify-between">
-                    <div>
-                      <div className="text-sm font-medium">Run {typeof run.id === 'string' ? run.id.slice(0, 8) : '—'}</div>
-                      <div className="text-xs text-gray-500">Workflow: {typeof run.workflow_id === 'string' ? run.workflow_id.slice(0, 8) : '—'} · {new Date(run.created_at).toLocaleString()}</div>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-xs rounded-full px-2 py-1 border bg-gray-100 dark:bg-gray-800">
-                        {run.status}
-                      </span>
-                      <Button variant="ghost" size="sm">
-                        <Play className="mr-1" /> Open
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-sm text-gray-500">No runs yet. Start a new workflow to see progress here.</div>
-            )}
-          </CardContent>
-        </Card>
+        <RecentRunsCard
+          runs={runs}
+          loading={loading}
+          error={error}
+        />
       </div>
     </main>
   )

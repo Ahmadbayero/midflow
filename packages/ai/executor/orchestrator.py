@@ -301,7 +301,11 @@ def execute_batch_cutouts_with_masks(
             .replace("${run_id}", run_id or "run")
             .replace("${media_id}", media_id)
             .replace("${iter.media_id}", media_id)
+            .replace("${iter.asset.media_id}", media_id)
+            .replace("${iter.asset.mediaId}", media_id)
             .replace("${iter.asset.id}", media_id)
+            .replace("${asset.media_id}", media_id)
+            .replace("${asset.mediaId}", media_id)
             .replace("${scatter.asset.media_id}", media_id)
             .replace("${scatter.asset.id}", media_id)
         )
@@ -485,7 +489,11 @@ def execute_auto_mask_and_cutout(
             .replace("${run_id}", run_id or "run")
             .replace("${media_id}", row["media_id"])
             .replace("${iter.media_id}", row["media_id"])
-            .replace("${iter.asset.id}", row["media_id"])  # backward-compat for older plans
+            .replace("${iter.asset.media_id}", row["media_id"])  # support additional template variants
+            .replace("${iter.asset.mediaId}", row["media_id"])   # camelCase variant
+            .replace("${iter.asset.id}", row["media_id"])        # backward-compat for older plans
+            .replace("${asset.media_id}", row["media_id"])       # short asset prefix
+            .replace("${asset.mediaId}", row["media_id"])        # camelCase short
         )
         out_path = resolve_uri_to_path(out_uri)
         if isinstance(out_path, str) and out_path.startswith("http"):

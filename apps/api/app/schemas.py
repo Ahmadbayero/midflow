@@ -175,3 +175,12 @@ class OrchestrateAutoMaskAndCutoutRequest(BaseModel):
     workflow_id: Optional[str] = None
     step_id: Optional[str] = None
     run_id: Optional[str] = None
+
+
+class ValidateWorkflowExecutionRequest(BaseModel):
+    workflow_intent: str
+    steps: List[Dict[str, Any]]
+    graph_spec: Optional[Dict[str, Any]] = None
+    step_node_map: Optional[Dict[str, List[str]]] = None
+    step_contexts: Dict[str, Dict[str, Any]]
+    llm_model: Optional[str] = None

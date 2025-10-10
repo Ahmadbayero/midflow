@@ -5,7 +5,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from ..config import ADMIN_API_SECRET, FREE_PLAN_CREDITS
-from ..redis_client import reset_counters, get_counters
+from ..redis_client import reset_counters, get_counters, add_credits
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
@@ -15,6 +15,11 @@ class ResetCountersRequest(BaseModel):
     credits: Optional[int] = None
     uploads: Optional[int] = None
     reset_to_free_defaults: bool = False
+
+
+class AddCreditsRequest(BaseModel):
+    sub: str
+    credits: int
 
 
 def _require_admin(secret_header: Optional[str]) -> None:
@@ -56,4 +61,21 @@ def admin_reset_counters(payload: ResetCountersRequest, x_admin_secret: Optional
         "credits": credits,
         "uploads": uploads,
         "reset_to_free_defaults": payload.reset_to_free_defaults,
+    }
+
+
+@router.post("/add-credits")
+def admin_add_credits(payload: AddCreditsRequest, x_admin_secret: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    """Add credits to a user's account (incremental). For paying customers after purchase."""
+    _require_admin(x_admin_secret)
+    
+    if payload.credits <= 0:
+        raise HTTPException(status_code=400, detail="Credits must be positive")
+    
+    credits, uploads = add_credits(payload.sub, payload.credits)
+    return {
+        "sub": payload.sub,
+        "credits": credits,
+        "uploads": uploads,
+        "added": payload.credits,
     }

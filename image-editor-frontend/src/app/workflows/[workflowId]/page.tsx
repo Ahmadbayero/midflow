@@ -39,6 +39,7 @@ import { useAutoMask } from '@/hooks/useAutoMask';
 import { useWorkflowValidation } from '@/hooks/useWorkflowValidation';
 import { QuotaModal } from '@/components/workflow/QuotaModal';
 import WorkflowControls from '@/components/workflow/WorkflowControls';
+import ConfirmModal from '@/components/ui/ConfirmModal';
 
 export default function WorkflowPage() {
   const router = useRouter();
@@ -76,6 +77,8 @@ export default function WorkflowPage() {
     nodeStatusById,
     setNodeStatus,
     setNodeStatuses,
+    hasExecuted,
+    setHasExecuted,
   } = useWorkflowStore();
 
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
@@ -100,6 +103,8 @@ export default function WorkflowPage() {
   // Upload/credits modal
   const [quotaModal, setQuotaModal] = useState<{ visible: boolean; title: string; message: string; showSignIn: boolean; showBuy: boolean }>(() => ({ visible: false, title: '', message: '', showSignIn: false, showBuy: false }));
   const hasInitializedRef = useRef(false);
+  // Confirmation modal: shown when attempting to refine after execution
+  const [confirmRestartOpen, setConfirmRestartOpen] = useState<boolean>(false);
 
   // File upload hook
   const { uploadingStates, uploadErrors, handleFilesChange  } = useFileUpload({
@@ -644,6 +649,12 @@ export default function WorkflowPage() {
   const handleRefineWorkflowRequest = async () => {
     if (!currentRequest.trim() || refiningRef.current) return;
 
+    // Guard: Block refinement after execution -> show confirmation modal instead
+    if (useWorkflowStore.getState().hasExecuted) {
+      setConfirmRestartOpen(true);
+      return;
+    }
+
     useWorkflowStore.setState({ isLoading: true, error: null });
     setErrorSuggestions([]);
     refiningRef.current = true;
@@ -1127,6 +1138,7 @@ export default function WorkflowPage() {
   const lastValidatedHashRef = useRef<string>('');
   const workflowReadyForValidationRef = useRef<boolean>(false);
   const skipNextValidationRef = useRef<boolean>(false);
+  const postEditorValidationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   
   // Mark workflow as ready for validation after initial load completes
   useEffect(() => {
@@ -1162,6 +1174,18 @@ export default function WorkflowPage() {
     // Skip auto-validation during execution - manual validation already runs on execute
     if (isExecuting) {
       console.log('[Workflow] Skipping auto-validation during execution');
+      return;
+    }
+
+    // Skip auto-validation while a validation request is already in-flight
+    if (isValidating) {
+      console.log('[Workflow] Skipping auto-validation while validating');
+      return;
+    }
+    
+    // Skip auto-validation while the editor is open to avoid validating during navigation/edits
+    if (isEditorOpen) {
+      console.log('[Workflow] Skipping auto-validation while editor is open');
       return;
     }
     
@@ -1212,7 +1236,7 @@ export default function WorkflowPage() {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [steps, stepUploadedMediaFiles, stepInputValues, graphSpec, initialRequest, currentRequest, normalizedNodeStatusById, isExecuting]);
+  }, [steps, stepUploadedMediaFiles, stepInputValues, graphSpec, initialRequest, currentRequest, normalizedNodeStatusById, isExecuting, isValidating, isEditorOpen]);
 
   const handleExecuteWorkflow = async () => {
     setIsExecuting(true);
@@ -1563,6 +1587,8 @@ export default function WorkflowPage() {
         // Skip the next auto-validation cycle to prevent confusing post-execution warnings
         skipNextValidationRef.current = true;
         console.log('[Workflow] Cleared validation result after successful execution');
+        // Mark workflow as executed to gate further refinement
+        try { setHasExecuted(true); } catch {}
       } else {
         setExecutionResult({
           success: false,
@@ -1636,17 +1662,54 @@ export default function WorkflowPage() {
                 currentStepId={currentEditorStep?.id || ''}
                 activeTool={editorActiveTool}
                 initialSelections={editorInitialSelections || undefined}
-                onConfirm={async () => { 
-                  try { 
-                    await confirmEditor(); 
-                    await autoSaveGeneratedWorkflow(); 
-                    // Trigger immediate validation after manual edits
-                    await validateExecution(); 
-                  } catch (e) { 
-                    console.warn('[WorkflowPage] Autosave/validation after confirm failed:', e); 
-                  } 
+                onConfirm={async () => {
+                  try {
+                    // Cancel any pending auto-validation debounce
+                    if (validationTimeoutRef.current) {
+                      clearTimeout(validationTimeoutRef.current);
+                    }
+                    // Cancel any pending post-editor validation
+                    if (postEditorValidationTimeoutRef.current) {
+                      clearTimeout(postEditorValidationTimeoutRef.current);
+                    }
+                    await confirmEditor();
+                    await autoSaveGeneratedWorkflow();
+                    // Only validate immediately for steps that require editor input
+                    if (currentEditorStep?.requires_editor_input) {
+                      // Ensure the next auto-validation cycle is skipped to avoid duplicate calls
+                      skipNextValidationRef.current = true;
+                      // Delay manual validation by 1 second from editor close
+                      postEditorValidationTimeoutRef.current = setTimeout(() => {
+                        // Fire-and-forget; in-flight guard prevents duplicates
+                        void validateExecution();
+                      }, 1000);
+                    }
+                  } catch (e) {
+                    console.warn('[WorkflowPage] Autosave/validation after confirm failed:', e);
+                  }
                 }}
-                onCancel={cancelEditor}
+                onCancel={async () => {
+                  try {
+                    // Cancel any pending auto-validation debounce
+                    if (validationTimeoutRef.current) {
+                      clearTimeout(validationTimeoutRef.current);
+                    }
+                    // Cancel any pending post-editor validation
+                    if (postEditorValidationTimeoutRef.current) {
+                      clearTimeout(postEditorValidationTimeoutRef.current);
+                    }
+                    cancelEditor();
+                    // Only validate after close for steps that require editor input
+                    if (currentEditorStep?.requires_editor_input) {
+                      skipNextValidationRef.current = true;
+                      postEditorValidationTimeoutRef.current = setTimeout(() => {
+                        void validateExecution();
+                      }, 1000);
+                    }
+                  } catch (e) {
+                    console.warn('[WorkflowPage] Validation after cancel failed:', e);
+                  }
+                }}
                 editorMode={currentEditorStep?.editor_mode}
                 editorPrompt={currentEditorStep?.editor_prompt}
               />
@@ -1671,14 +1734,43 @@ export default function WorkflowPage() {
           isLoading={isLoading}
           isSaving={isSaving}
           stepsCount={steps.length}
+          hasExecuted={hasExecuted}
           saveError={saveError}
           saveMessage={saveMessage}
           dropdownRef={dropdownRef}
           onChangeRequest={(val) => setCurrentRequest(val)}
           onPrimaryAction={handlePrimaryAction}
           onToggleDropdown={() => setIsDropdownOpen(!isDropdownOpen)}
-          onSelectAction={(action) => { setWorkflowAction(action); setIsDropdownOpen(false); }}
+          onSelectAction={(action) => {
+            if (action === 'refine' && hasExecuted) {
+              setIsDropdownOpen(false);
+              setConfirmRestartOpen(true);
+              return;
+            }
+            setWorkflowAction(action);
+            setIsDropdownOpen(false);
+          }}
           onSave={handleSaveWorkflow}
+        />
+        <ConfirmModal
+          open={confirmRestartOpen}
+          title="Start over?"
+          description={<span>Refining after execution will clear your current results and you will lose all progress. You will need to start from the beginning.</span>}
+          confirmText="Start Over"
+          cancelText="Cancel"
+          destructive
+          onConfirm={() => {
+            try {
+              const prevReq = useWorkflowStore.getState().currentRequest;
+              clearWorkflow();
+              useWorkflowStore.getState().setCurrentRequest(prevReq);
+              setWorkflowAction('create');
+              useWorkflowStore.getState().setError('Refinement is disabled after execution. Starting a new workflow.');
+            } finally {
+              setConfirmRestartOpen(false);
+            }
+          }}
+          onCancel={() => setConfirmRestartOpen(false)}
         />
         {workflowError ? (
           <div className="mt-2 p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-700 rounded-md text-red-700 dark:text-red-300 text-sm">

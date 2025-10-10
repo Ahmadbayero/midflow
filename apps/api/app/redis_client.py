@@ -188,6 +188,18 @@ def reset_counters(sub: str, *, credits: Optional[int] = None, uploads: Optional
     return get_counters(sub)
 
 
+def add_credits(sub: str, amount: int) -> Tuple[int, int]:
+    """Add credits to a user's account (increment, not replace).
+    
+    Returns (new_credits_total, uploads_used).
+    """
+    credits_key, _ = user_keys(sub)
+    current_credits, uploads = get_counters(sub)
+    new_credits = max(current_credits + amount, 0)
+    _set(credits_key, str(new_credits))
+    return get_counters(sub)
+
+
 def publish_event(run_id: str, event: Dict[str, Any]) -> None:
     """Publish an orchestration event to Redis pub/sub, and store in memory fallback.
 

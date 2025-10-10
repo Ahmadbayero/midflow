@@ -39,7 +39,8 @@ export async function POST(request: NextRequest) {
         llm_model,
         previous_graph_spec,
       }),
-      signal: AbortSignal.timeout(120000),
+      // Allow longer time for two LLM calls (refine + plan); configurable via env
+      signal: AbortSignal.timeout(Number(process.env.NEXT_PUBLIC_REFINEMENT_TIMEOUT_MS || 180000)),
     })
     const text = await resp.text()
     let payload: any

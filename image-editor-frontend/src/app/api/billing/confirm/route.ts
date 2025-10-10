@@ -47,6 +47,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 })
     }
 
+    // Update user's plan to 'pro' in Supabase (removes upload limits permanently)
     const updateRes = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/auth/v1/user`, {
       method: 'PUT',
       headers: {
@@ -54,7 +55,7 @@ export async function GET(request: NextRequest) {
         'apikey': SUPABASE_ANON_KEY,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ data: { plan: 'pro' } }),
+      body: JSON.stringify({ data: { plan: 'pro', is_paying_customer: true } }),
       signal: AbortSignal.timeout(10000),
     })
     const updateText = await updateRes.text()
@@ -62,27 +63,37 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: `Failed to update plan: ${updateText}` }, { status: 500 })
     }
 
-    // Grant credits and reset upload counters via backend admin API (server-side secret)
+    // Add credits (incremental) via backend admin API - does NOT reset existing credits
     if (!ADMIN_API_SECRET) {
       // Continue without credits if not configured (dev env)
       return NextResponse.json({ ok: true, warning: 'ADMIN_API_SECRET not set; credits not granted.' })
     }
 
-    const grant = await fetch(`${API_BASE}/v1/admin/reset-counters`, {
+    const grant = await fetch(`${API_BASE}/v1/admin/add-credits`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-admin-secret': ADMIN_API_SECRET,
       },
-      body: JSON.stringify({ sub, credits: 500, uploads: 0 }),
+      body: JSON.stringify({ sub, credits: 500 }),
       signal: AbortSignal.timeout(10000),
     })
     const grantText = await grant.text()
     if (!grant.ok) {
-      return NextResponse.json({ error: `Failed to grant credits: ${grantText}` }, { status: 500 })
+      return NextResponse.json({ error: `Failed to add credits: ${grantText}` }, { status: 500 })
     }
 
-    return NextResponse.json({ ok: true })
+    // Parse response to get new credit total
+    let grantData: any = {}
+    try {
+      grantData = JSON.parse(grantText)
+    } catch {}
+
+    return NextResponse.json({ 
+      ok: true, 
+      credits_added: 500,
+      new_total: grantData.credits || null 
+    })
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Billing confirmation failed' }, { status: 400 })
   }

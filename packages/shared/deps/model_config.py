@@ -29,15 +29,17 @@ ROLE_ENV_KEYS: Dict[str, str] = {
     "vision": "AI_VISION_MODEL",
 }
 
-# Baked-in defaults (picked to be reasonably cheap while capable)
+# Baked-in defaults (prefer cost-saving GPT-5 variants)
 DEFAULTS: Dict[str, str] = {
-    "media_llm": os.environ.get("AI_MEDIA_LLM_MODEL", "gpt-4o"),
+    # Heavier reasoning but cost-aware
+    "media_llm": os.environ.get("AI_MEDIA_LLM_MODEL", "gpt-4.1"),
     "planner": os.environ.get("AI_PLANNER_MODEL", "gpt-4.1"),
+    # Lightweight checks -> cheapest
     "validation": os.environ.get("AI_VALIDATION_MODEL", "gpt-4.1"),
     "execution": os.environ.get("AI_EXECUTION_MODEL", "gpt-4.1"),
+    # Vision remains Gemini preview (cost-effective)
     "vision": os.environ.get("AI_VISION_MODEL", "google/gemini-2.5-flash-image-preview"),
 }
-
 
 def _parse_json_env(name: str) -> Optional[Dict[str, str]]:
     raw = (os.getenv(name, "") or "").strip()

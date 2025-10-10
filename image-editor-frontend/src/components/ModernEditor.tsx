@@ -308,10 +308,26 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
   }, [stepUploadedMediaFiles, currentMediaStepId, currentStepId, currentMedia?.id, selectMediaFromStep]);
 
   // Keep the editor container focusable and focused for key handling
+  // Use multiple delayed refocus attempts to handle React re-renders and panel clicks
   useEffect(() => {
     const el = editorContainerRef.current;
     if (el && typeof el.focus === 'function') {
+      // Immediate focus
       try { el.focus({ preventScroll: true } as any); } catch { try { el.focus(); } catch {} }
+      
+      // Multiple delayed refocus attempts to ensure focus is retained
+      const timer1 = setTimeout(() => {
+        try { el.focus({ preventScroll: true } as any); } catch { try { el.focus(); } catch {} }
+      }, 50);
+      
+      const timer2 = setTimeout(() => {
+        try { el.focus({ preventScroll: true } as any); } catch { try { el.focus(); } catch {} }
+      }, 150);
+      
+      return () => {
+        clearTimeout(timer1);
+        clearTimeout(timer2);
+      };
     }
   }, [currentMedia?.id, isMediaPanelOpen]);
 

@@ -210,28 +210,66 @@ export const useWorkflowEditor = ({
         return out;
       };
 
-      // Ensure selections from editor are correctly tagged with the current mediaId and compacted
-      const newSelectionsForCurrentMedia = compact(selectionsFromStore.map(sel => ({ ...sel, mediaId: currentMediaId })));
-
-      // Rebuild other-media selections from the global selection store ONLY (verified),
-      // ignoring old auto suggestions kept in the step.
-      const otherMediaIdsInStep = Array.from(new Set((currentEditorStep.selections || [])
-        .map((s: any) => s?.mediaId)
-        .filter((mid: any) => !!mid && mid !== currentMediaId))) as string[];
-      const verifiedSelectionsForOtherMedia: SelectionArea[] = [];
-      for (const mid of otherMediaIdsInStep) {
-        const storeSels = (useSelectionStore.getState().getSelectionsForMedia(mid) || []) as SelectionArea[];
-        const tagged = storeSels.map(s => ({ ...s, mediaId: mid }));
-        const compacted = compact(tagged);
-        verifiedSelectionsForOtherMedia.push(...compacted);
+      // Persist selections for ALL media belonging to this editor's source upload step.
+      // Determine target media set from workflow store -> stepUploadedMediaFiles[media_source_step_id].
+      // Fallback: nearest previous upload step with media; final fallback: all uploaded media across workflow.
+      const workflowStoreState = useWorkflowStore.getState();
+      const allStepMediaMaps: Record<string, Record<string, any>> = (workflowStoreState.stepUploadedMediaFiles || {}) as any;
+      const mediaSourceStepId = (currentEditorStep as any).media_source_step_id || '';
+      let sourceMediaMap: Record<string, any> = (allStepMediaMaps[mediaSourceStepId] || {});
+      let targetMediaIdsForStep: string[] = Object.keys(sourceMediaMap || {});
+      if (!targetMediaIdsForStep.length) {
+        // Find nearest previous upload step with media
+        const idx = steps.findIndex(s => s.id === currentEditorStep.id);
+        if (idx > 0) {
+          for (let i = idx - 1; i >= 0; i--) {
+            const prev = steps[i];
+            if (prev.component_type === 'upload') {
+              const m = allStepMediaMaps[prev.id] || {};
+              const mids = Object.keys(m || {});
+              if (mids.length > 0) {
+                sourceMediaMap = m;
+                targetMediaIdsForStep = mids;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (!targetMediaIdsForStep.length) {
+        // Final fallback: include all uploaded media ids across workflow
+        const allIds = new Set<string>();
+        Object.values(allStepMediaMaps || {}).forEach((mm: any) => {
+          Object.keys(mm || {}).forEach(id => allIds.add(id));
+        });
+        targetMediaIdsForStep = Array.from(allIds);
       }
 
-      // Combine verified selections for other media with the current media's selections
-      const allUpdatedSelectionsForStep = [...verifiedSelectionsForOtherMedia, ...newSelectionsForCurrentMedia];
+      const collectAllSelectionsForStep = (): SelectionArea[] => {
+        const merged: SelectionArea[] = [];
+        const pushCompacted = (mid: string, arr: SelectionArea[]) => {
+          const tagged = arr.map(s => ({ ...s, mediaId: mid }));
+          const compacted = compact(tagged);
+          merged.push(...compacted);
+        };
+        // Always include current media selections first
+        pushCompacted(currentMediaId, selectionsFromStore);
+        // Include all other media for this step's source
+        for (const mid of targetMediaIdsForStep) {
+          if (!mid || mid === currentMediaId) continue;
+          const storeSels = (useSelectionStore.getState().getSelectionsForMedia(mid) || []) as SelectionArea[];
+          if (storeSels && storeSels.length) {
+            pushCompacted(mid, storeSels);
+          }
+        }
+        return merged;
+      };
 
-      // Also prune preloaded suggestions for this media so they don't resurrect on reopen
-      // Remove entries with no mediaId (ambiguous) and those matching current mediaId
-      const prunedPreloaded = (currentEditorStep.preloaded_editor_selections || []).filter((ps: any) => ps && ps.mediaId && ps.mediaId !== currentMediaId);
+      const allUpdatedSelectionsForStep = collectAllSelectionsForStep();
+
+      // Also prune preloaded suggestions for media that now have verified selections, so they don't resurrect
+      const verifiedMediaSet = new Set(allUpdatedSelectionsForStep.map(s => s.mediaId).filter(Boolean) as string[]);
+      const prunedPreloaded = (currentEditorStep.preloaded_editor_selections || []).filter((ps: any) => ps && ps.mediaId && !verifiedMediaSet.has(ps.mediaId));
       const updatedStep = { ...currentEditorStep, selections: allUpdatedSelectionsForStep, preloaded_editor_selections: prunedPreloaded };
       const newSteps = steps.map(s => s.id === currentEditorStep.id ? updatedStep : s);
       

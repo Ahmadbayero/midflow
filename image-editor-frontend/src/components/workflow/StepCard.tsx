@@ -216,6 +216,10 @@ export function StepCard({
             )}
           </div>
         );
+      case 'editor_input':
+        // Editor-only step: UI to open the editor is rendered below based on requires_editor_input
+        // Return null here to avoid the 'Unknown component type' warning block
+        return null;
       case 'download':
         return (
           <div className="mt-3">

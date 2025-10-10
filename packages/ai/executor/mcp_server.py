@@ -293,13 +293,36 @@ async def apply_cutouts_with_masks_batch(
     items = [{"image_uri", "mask_uris", "output_uri"}, ...]
     Returns a list of artifacts (one per item) in order.
     """
+    import hashlib
+    from urllib.parse import urlparse
+
+    def _fallback_output_path(img_path: str, run: Optional[str]) -> str:
+        # Try to use media basename if it looks like /static/uploads/<media_id>.ext
+        try:
+            p = urlparse(img_path).path if isinstance(img_path, str) else ""
+        except Exception:
+            p = img_path or ""
+        if isinstance(p, str) and p:
+            base = p.strip("/").split("/")[-1] or "item"
+            base_no_ext = base.rsplit(".", 1)[0]
+        else:
+            base_no_ext = "item"
+        rid = run or "run"
+        return f"/static/processed/{rid}/{base_no_ext}/cutout.png"
+
     batch_data: List[Dict[str, Any]] = []
     for it in items:
+        img_path = static_uri_to_web_path(it["image_uri"])
+        mask_paths = [static_uri_to_web_path(m) for m in (it.get("mask_uris", []) or [])]
+        out_path = static_uri_to_web_path(it["output_uri"])
+        # Safety: if templating wasn't resolved upstream and ${...} remains, build a deterministic fallback
+        if isinstance(out_path, str) and "${" in out_path:
+            out_path = _fallback_output_path(img_path, run_id)
         batch_data.append(
             {
-                "image_path": static_uri_to_web_path(it["image_uri"]),
-                "mask_paths": [static_uri_to_web_path(m) for m in (it.get("mask_uris", []) or [])],
-                "output_path": static_uri_to_web_path(it["output_uri"]),
+                "image_path": img_path,
+                "mask_paths": mask_paths,
+                "output_path": out_path,
             }
         )
     task = celery_app.send_task(

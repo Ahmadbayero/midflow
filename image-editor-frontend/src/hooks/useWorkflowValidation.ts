@@ -25,6 +25,14 @@ interface UseWorkflowValidationOptions {
   stepUploadedMediaFiles: Record<string, Record<string, UploadedMediaFile>>;
   stepInputValues: Record<string, Record<string, string>>;
   nodeStatusById?: Record<string, 'pending' | 'running' | 'success' | 'error' | undefined> | null;
+  onShowQuotaModal?: (config: {
+    visible: boolean;
+    title: string;
+    message: string;
+    showSignIn: boolean;
+    showBuy: boolean;
+  }) => void;
+  isAnonymous?: boolean;
 }
 
 interface UseWorkflowValidationReturn {
@@ -42,6 +50,8 @@ export function useWorkflowValidation({
   stepUploadedMediaFiles,
   stepInputValues,
   nodeStatusById,
+  onShowQuotaModal,
+  isAnonymous,
 }: UseWorkflowValidationOptions): UseWorkflowValidationReturn {
   const [validationResult, setValidationResult] = useState<ValidationResult | null>(null);
   const [isValidating, setIsValidating] = useState(false);
@@ -180,6 +190,32 @@ export function useWorkflowValidation({
         context.verified_masks_by_media = {};
       }
 
+      // Preloaded (auto-mask) suggestions context for verification flows
+      try {
+        const preloadedRaw: any[] = Array.isArray((step as any).preloaded_editor_selections)
+          ? (step as any).preloaded_editor_selections
+          : [];
+        const preloadedFiltered = preloadedRaw.filter((ps: any) => {
+          const mid = ps?.mediaId;
+          return !mid || allCurrentMediaIds.has(mid);
+        });
+        const preByMedia: Record<string, number> = {};
+        for (const ps of preloadedFiltered) {
+          const mid = ps?.mediaId || 'unknown';
+          preByMedia[mid] = (preByMedia[mid] || 0) + 1;
+        }
+        context.has_preloaded_suggestions = preloadedFiltered.length > 0;
+        context.preloaded_suggestions_count = preloadedFiltered.length;
+        context.auto_mask_suggestions_by_media = preByMedia;
+        // Names for readability
+        const preNm: Record<string, string> = {};
+        Object.keys(preByMedia).forEach((mid: string) => {
+          const nm = findMediaNameById(mid);
+          if (nm) preNm[mid] = nm;
+        });
+        context.preloaded_media_name_by_id = preNm;
+      } catch {}
+
       // Input values
       const inputs = stepInputValues[step.id];
       if (inputs && Object.keys(inputs).length > 0) {
@@ -259,8 +295,81 @@ export function useWorkflowValidation({
           return result;
         }
 
+        const hasEditorRequired = steps.some(s => s.requires_editor_input === true);
+        if (!hasUploadSteps && !hasEditorRequired) {
+          const inputSteps = steps.filter(s => s.component_type === 'input_text');
+          let blockers: ValidationBlocker[] = [];
+          for (const st of inputSteps) {
+            const params = Array.isArray(st.required_parameters) ? st.required_parameters : [];
+            const vals = stepInputValues[st.id] || {};
+            const missing: string[] = [];
+            for (const p of params) {
+              const v = (vals as any)[p.key];
+              if (!v || String(v).trim().length === 0) {
+                missing.push(p.label || p.key);
+              }
+            }
+            if (missing.length > 0) {
+              blockers.push({
+                step_id: st.id,
+                step_title: st.title,
+                issue: `Missing required input${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}`,
+                suggestion: 'Fill in the required field(s) to continue',
+              });
+            }
+          }
+          if (blockers.length > 0) {
+            const result: ValidationResult = {
+              ready: false,
+              blockers,
+              warnings: [],
+              suggestions: [],
+              summary: 'Cannot execute: Provide the required prompt/settings',
+            };
+            setValidationResult(result);
+            return result;
+          }
+          const result: ValidationResult = {
+            ready: true,
+            blockers: [],
+            warnings: [],
+            suggestions: [],
+            summary: 'Ready to execute',
+          };
+          setValidationResult(result);
+          return result;
+        }
+
         // Call LLM validation endpoint for semantic analysis
         const stepContexts = buildStepContexts();
+
+        // Fast-check: if any requires_editor_input step has unverified preloaded suggestions, block execution
+        try {
+          for (const step of steps) {
+            const ctx = stepContexts[step.id];
+            if (
+              step.requires_editor_input === true &&
+              ctx?.has_preloaded_suggestions && ctx.preloaded_suggestions_count > 0 &&
+              !ctx?.has_verified_masks
+            ) {
+              const count = Number(ctx.preloaded_suggestions_count) || 0;
+              const result: ValidationResult = {
+                ready: false,
+                blockers: [{
+                  step_id: step.id,
+                  step_title: step.title,
+                  issue: `Auto masks pending verification (${count} item${count === 1 ? '' : 's'})`,
+                  suggestion: 'Open the verification step, review the masks, and click Confirm to proceed',
+                }],
+                warnings: [],
+                suggestions: [],
+                summary: 'Verification required before execution can continue',
+              };
+              setValidationResult(result);
+              return result;
+            }
+          }
+        } catch {}
 
         // Build set of valid mediaIds for filtering
         const allUploadedIds = new Set(
@@ -292,7 +401,41 @@ export function useWorkflowValidation({
         });
 
         if (!response.ok) {
-          throw new Error(`Validation failed: ${response.statusText}`);
+          // Special-case insufficient credits (403): show QuotaModal and BLOCK execution
+          if (response.status === 403) {
+            const text = await response.text();
+            let data: any = {};
+            try { data = JSON.parse(text); } catch {}
+            const msg = data?.detail || data?.error || data?.message || 'Insufficient credits. Upgrade to continue.';
+            // Surface modal to user
+            try {
+              if (onShowQuotaModal) {
+                onShowQuotaModal({
+                  visible: true,
+                  title: 'Out of credits',
+                  message: msg,
+                  showSignIn: !!isAnonymous,
+                  showBuy: !isAnonymous,
+                });
+              }
+            } catch {}
+            // Block execution via validation result
+            const denied: ValidationResult = {
+              ready: false,
+              blockers: [{
+                step_id: 'credits',
+                step_title: 'Credits',
+                issue: 'Insufficient credits',
+                suggestion: 'Purchase credits to continue',
+              }],
+              warnings: [],
+              suggestions: [],
+              summary: 'Cannot execute: Insufficient credits',
+            };
+            setValidationResult(denied);
+            return denied;
+          }
+          throw new Error(`Validation failed: ${response.status} ${response.statusText}`);
         }
 
         const result: ValidationResult = await response.json();

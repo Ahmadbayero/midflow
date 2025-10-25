@@ -10,7 +10,7 @@ export default function BillingSuccessPage() {
   const searchParams = useSearchParams()
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading')
   const [message, setMessage] = useState<string>('Processing your payment...')
-  const [creditsInfo, setCreditsInfo] = useState<{ added: number; total: number | null }>({ added: 500, total: null })
+  const [creditsInfo, setCreditsInfo] = useState<{ added: number; total: number | null }>({ added: 250, total: null })
 
   const handleReset = () => {
     router.push('/')
@@ -44,7 +44,7 @@ export default function BillingSuccessPage() {
           // Update credits info from response
           if (data.credits_added || data.new_total) {
             setCreditsInfo({
-              added: data.credits_added || 500,
+              added: data.credits_added || 250,
               total: data.new_total || null
             })
           }

@@ -3,6 +3,7 @@
 import React from 'react'
 import { useRouter } from 'next/navigation'
 import Header from '@/components/Header'
+import { QuotaModal } from '@/components/workflow/QuotaModal'
 import { Button } from '@/components/ui/button'
 import { Loader2, PlusCircle, RefreshCcw, Layers } from 'lucide-react'
 import { useAuth } from '@/context/AuthProvider'
@@ -58,6 +59,7 @@ export default function DashboardPage() {
   const creatingRef = React.useRef<boolean>(false)
   const [dialogOpen, setDialogOpen] = React.useState<boolean>(false)
   const [newTask, setNewTask] = React.useState<string>('')
+  const [quotaModal, setQuotaModal] = React.useState<{ visible: boolean; title: string; message: string; showSignIn: boolean; showBuy: boolean }>({ visible: false, title: '', message: '', showSignIn: false, showBuy: false })
 
   const fetchRuns = React.useCallback(async () => {
     try {
@@ -247,8 +249,20 @@ export default function DashboardPage() {
         const next = encodeURIComponent('/dashboard')
         router.push(`/auth?next=${next}`)
       } else {
-        setError(msg)
-        alert(msg)
+        // Insufficient credits -> show QuotaModal instead of alert
+        const isCredits = /insufficient credits/i.test(msg) || /forbidden/i.test(msg) || /403/.test(msg)
+        if (isCredits) {
+          setQuotaModal({
+            visible: true,
+            title: 'Out of credits',
+            message: msg || 'Insufficient credits. Upgrade to continue.',
+            showSignIn: !!isAnonymous,
+            showBuy: !isAnonymous,
+          })
+        } else {
+          setError(msg)
+          alert(msg)
+        }
       }
     } finally {
       setCreating(false)
@@ -265,6 +279,7 @@ export default function DashboardPage() {
   }, [newTask, creating, createWorkflowForTask])
 
   return (
+    <>
     <main className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
       <Header onReset={() => {}} />
 
@@ -329,5 +344,23 @@ export default function DashboardPage() {
         />
       </div>
     </main>
+    <QuotaModal
+      visible={quotaModal.visible}
+      title={quotaModal.title}
+      message={quotaModal.message}
+      showSignIn={quotaModal.showSignIn}
+      showBuy={quotaModal.showBuy}
+      onClose={() => setQuotaModal(m => ({ ...m, visible: false }))}
+      onSignIn={quotaModal.showSignIn ? () => {
+        setQuotaModal(m => ({ ...m, visible: false }))
+        const next = encodeURIComponent('/dashboard')
+        router.push(`/auth?next=${next}`)
+      } : undefined}
+      onBuy={quotaModal.showBuy ? () => {
+        setQuotaModal(m => ({ ...m, visible: false }))
+        router.push('/dashboard?purchase=credits')
+      } : undefined}
+    />
+    </>
   )
 }

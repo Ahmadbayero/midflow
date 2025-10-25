@@ -85,8 +85,53 @@ def _register_default_tools() -> None:
             ),
             batchable=False,
             tags=["cutout", "rectangles"],
-            allow_in_planner=True,
+            allow_in_planner=False,
             credits=ToolCreditSpec(per_call=0, per_artifact=1),
+        )
+    )
+
+    # image.gen.inpaint_batch (Replicate-backed inpaint editing)
+    _registry.register(
+        ToolSpec(
+            name="image.gen.inpaint_batch",
+            title="Image Generation: Inpaint (Batch)",
+            description="Provider-agnostic inpainting over a batch of images using Replicate models.",
+            kind="edit",
+            params_schema={
+                "type": "object",
+                "properties": {
+                    "provider_id": string_param("Provider id (e.g., replicate)", required=True),
+                    "model_id": string_param("Model id on provider (e.g., bytedance/seededit-3.0)", required=True),
+                    "prompt": string_param("Optional text instruction/prompt"),
+                    "options": object_param("Model-specific options", properties={}),
+                    "items": array_param(
+                        "Items to process",
+                        items=object_param(
+                            "Batch item",
+                            properties={
+                                "image_uri": {"type": "string"},
+                                "mask_uris": {"type": "array", "items": {"type": "string"}},
+                                "output_uri": {"type": "string"},
+                            },
+                            required_keys=["image_uri", "output_uri"],
+                        ),
+                        required=True,
+                    ),
+                },
+                "required": ["provider_id", "model_id", "items"],
+            },
+            outputs=[ToolOutputSpec(type="image/png", description="One artifact per item")],
+            adapter=ToolAdapterSpec(
+                kind="celery",
+                celery_task="tasks.image_gen_inpaint_batch",
+                param_mapping={},  # items forwarded as-is; server will normalize URIs
+                uri_params=["items[].image_uri", "items[].mask_uris[]", "items[].output_uri"],
+                passthrough_params=["owner_id", "workflow_id", "step_id"],
+            ),
+            batchable=True,
+            tags=["image-gen", "inpaint", "replicate"],
+            allow_in_planner=True,
+            credits=ToolCreditSpec(per_call=0, per_artifact=2),
         )
     )
 
@@ -241,7 +286,7 @@ def _register_default_tools() -> None:
             ),
             batchable=True,
             tags=["auto-mask", "selection"],
-            allow_in_planner=True,
+            allow_in_planner=False,
             credits=ToolCreditSpec(per_call=1, per_artifact=0),
         )
     )

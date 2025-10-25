@@ -11,7 +11,7 @@ from pydantic_ai import Agent
 from shared.deps.model_config import resolve_model
 
 from shared.models.plan_v2 import PlanV2
-from ai.agents.planner_v2 import build_scatter_auto_mask_cutout_plan
+from ai.agents.planner_v2 import build_scatter_inpaint_plan
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -130,14 +130,26 @@ Edge objects MUST use key "from" (not from_) and "to".
 Allowed tools:
 Use only the tools listed under "Whitelisted tools" in the user message.
 
-General guidance for background removal or cutout tasks:
-- For requests that imply removing backgrounds (e.g., "remove background", "transparent background"), include a tool node for `vision.auto_mask_and_select` to generate per-target binary masks.
-- Follow with a tool node `vision.apply_cutouts_with_masks` to produce the final cutouts per image.
+Guidance for background change/replacement and subject/background removal (images only):
+- Default to an inpaint-only pipeline: `scatter` -> `tool(image.gen.inpaint_batch)` -> `gather`.
+- Include `vision.apply_cutouts_with_masks` only when the request explicitly asks for hole-only cutouts or manual/explicit mask-based removals.
+- Do NOT include `vision.auto_mask_and_select` in the MVP. Auto-masking is disabled.
+- For inpaint, recommend provider `replicate` and default model `bytedance/seededit-3.0`.
+- Bind inpaint params to the Fill action UI step inputs using step-scoped resolvers:
+  - `provider_id: ${steps[<fill_step_id>].provider_id}`
+  - `model_id: ${steps[<fill_step_id>].model_id}`
+  - `prompt: ${steps[<fill_step_id>].prompt}`
+  If the Fill step is missing those inputs, fall back to sensible defaults.
+- Set the inpaint output path to `static://processed/${run.id}/${iter.media_id}/filled.png`.
 - Wrap with `scatter` (over dataset key) and `gather` to coalesce outputs.
-- Use `export` nodes to route artifacts to UI steps (e.g., review/editor or download).
+- Use `export` nodes to route artifacts from inpaint (and cutouts, if present) to UI steps. Always export inpaint outputs to:
+   1) the Fill action step (for on-step preview), and
+   2) the final Download step (for batch download).
+   When a preview after removal/cutout is required, insert `tool(vision.apply_cutouts_with_masks)` before inpaint and export its outputs to the designated review/preview UI step as well.
 
 Parameter resolvers (SUPPORTED):
-- Run-scoped: `${run.intent}`, `${run.exemplar_image_uri}`, `${run.exemplar_binary_mask_uri}`, `${run.keep_selection}`, `${run.id}`.
+- Run-scoped: `${run.intent}`, `${run.keep_selection}`, `${run.id}`.
+- Step-scoped inputs: `${steps[<step_id>].provider_id}`, `${steps[<step_id>].model_id}`, `${steps[<step_id>].prompt}` (use the Fill action step id for inpaint params).
 - Per-item: `${iter.media_id}` and `${iter.asset.uri}` for tools that require an input image parameter.
 - Selection: `${select.artifacts(type='mask/binary', media_id=iter.media_id, from='node_id')}` to reference upstream artifacts.
 - Utilities: `${uuid()}`, `${now()}`, `${hash(<string>)}`.
@@ -145,7 +157,10 @@ Parameter resolvers (SUPPORTED):
 
 Export node guidance:
 - Use `export` nodes when UI steps (e.g., review/editor or download) must display artifacts produced by tools.
-- Typical pattern: after `tool(apply_cutouts_with_masks)`, add `export` with `params.artifacts` referencing the tool outputs and `params.to_step_id` set to the UI step id that should receive those media.
+- Typical pattern: after `tool(image.gen.inpaint_batch)`, add two `export` nodes:
+  - one with `params.to_step_id` set to the Fill action step id (for preview), and
+  - one with `params.to_step_id` set to the Download step id (for download).
+  If a review/editor step also needs intermediate cutouts, add a separate export from the cutout node to that review step.
 - Example params:
   - `{"artifacts": "${select.artifacts(type='mask/binary', media_id=iter.media_id, from='node.step_6_remove_backgrounds')}" , "to_step_id": "step_8_review_edited_images"}`
   - When exporting a list without per-item context (final download), you may export all produced URIs.
@@ -155,10 +170,6 @@ UI mapping requirements (CRITICAL):
 - If multiple nodes are derived from the same UI step, set `metadata.ui_step_id` to that step id on all of them.
 - Always set `export.params.to_step_id` for export nodes to the UI step id that should receive the artifacts.
 - Ensure the visible numbering in step titles (e.g., "1.", "2.") is consecutive starting from 1 with no gaps after your changes.
-
-Cutout node params (recommended):
-- `output_uri`: `static://processed/${run.id}/${iter.media_id}/cutout.png`
-- `keep_selection`: `${run.keep_selection}` (do NOT hardcode true/false; this is controlled at runtime)
 
 Retries and budgets:
 - Set retry policy `{retries: 2, backoff: "exponential", base_ms: 500}` on tool nodes.
@@ -200,16 +211,25 @@ UI mapping requirements (CRITICAL):
 
 Parameter resolvers and runtime context (SUPPORTED):
 - For dataset iteration: set scatter.over to the provided dataset key (e.g., "dataset.assets").
-- Prefer using runtime placeholders for run-scoped values only: `${run.intent}`, `${run.exemplar_image_uri}`, `${run.exemplar_binary_mask_uri}`, `${run.keep_selection}`.
-- DO NOT use `${steps[<step_id>].selections}` or `${iter.asset.uri}` placeholders. The executor receives dataset assets and optional verified masks via `run_ctx`.
-- If the UI has verified selections, they will be provided at runtime via `run.verified_masks_by_media` and the executor will skip `auto_mask_and_select` for those items.
+- Use runtime placeholders:
+  - Run-scoped: `${run.intent}`, `${run.keep_selection}`.
+  - Step-scoped inputs (allowed): `${steps[<step_id>].provider_id}`, `${steps[<step_id>].model_id}`, `${steps[<step_id>].prompt}`. Use the Fill action step id for inpaint parameters.
+  - Do NOT use `${steps[<step_id>].selections}`.
+- Do NOT use `${iter.asset.uri}` placeholders. The executor receives dataset assets externally.
+- If the UI has verified selections, they will be provided at runtime via `run.verified_masks_by_media`.
 - Use `${select.artifacts(...)}` to route outputs from previous nodes to `export` nodes as needed by downstream UI steps.
 
-Background removal / cutout template:
-- For background removal workflows, a canonical plan is: scatter -> tool(auto_mask_and_select) -> tool(apply_cutouts_with_masks) -> gather.
-- `apply_cutouts_with_masks` params typically include:
-  - output_uri: `static://processed/${run.id}/${iter.media_id}/cutout.png`
-  - keep_selection: `${run.keep_selection}`
+  Background change/removal template:
+  - Canonical default: scatter -> tool(image.gen.inpaint_batch) -> gather.
+  - Optionally, when the user explicitly asks for cutouts/masks, you may add:
+    - tool(apply_cutouts_with_masks) before inpaint for hole creation.
+    - Do NOT add auto-masking nodes; `vision.auto_mask_and_select` is disabled in the MVP.
+    - If cutout is included, you may still follow with inpaint unless the user explicitly wants hole-only outputs.
+
+  Removal preview mapping (when requested by UI steps):
+  - If there is a removal step that implies "preview after cutout" or a review/editor step following removal, insert `tool(vision.apply_cutouts_with_masks)` BEFORE inpaint.
+  - Add an `export` from the cutout node to the review/preview UI step via `params.to_step_id = "<preview_step_id>"`.
+  - Then add `tool(image.gen.inpaint_batch)` and an `export` to the download step.
 
 UI export guidance (MUSTS):
 - You MUST detect a review/editor UI step for edited images. Prefer a step that:
@@ -217,7 +237,7 @@ UI export guidance (MUSTS):
   2) appears AFTER the processing step (e.g., background removal), and
   3) whose title contains one of: "verify", "review", "edited", "refine" (case-insensitive).
 - If such a review/editor step exists, you MUST insert an `export` node that routes the produced artifacts (e.g., cutouts) to that step id via `params.to_step_id = "<review_step_id>"`.
-- You MUST also insert an `export` to the download step so the client can display/download results without heuristics. Detect the download UI step by `component_type === 'download'` or title containing "download".
+- You MUST also insert an `export` to the download step from the inpaint node so the client can display/download the final filled images without heuristics. Detect the download UI step by `component_type === 'download'` or title containing "download".
 - Keep `params.to_step_id` stable for these export nodes across refinements unless the target UI step was removed or renamed.
 - Ensure the visible numbering in step titles (e.g., "1.", "2.") is consecutive starting from 1 with no gaps after your changes.
 
@@ -273,7 +293,7 @@ Please produce a valid PlanV2 JSON using the schema and rules from the system pr
         if manual is not None:
             return manual
         try:
-            return build_scatter_auto_mask_cutout_plan(dataset_key=dataset_key)
+            return build_scatter_inpaint_plan(dataset_key=dataset_key)
         except Exception as e2:
             return PlanV2BuildFailed(reason=f"LLM planner error: {str(e2)}")
 
@@ -305,7 +325,7 @@ Please produce a valid PlanV2 JSON using the schema and rules from the system pr
                     pass
                 return output
             except Exception:
-                return build_scatter_auto_mask_cutout_plan(dataset_key=dataset_key)
+                return build_scatter_inpaint_plan(dataset_key=dataset_key)
         elif isinstance(output, PlanV2BuildFailed):
             # Try manual OpenRouter call before giving up
             manual = _manual_openrouter_plan(model=_resolve_model_name(model), user_prompt=user_prompt, system_prompt=PLAN_V2_SYSTEM_PROMPT)
@@ -325,7 +345,7 @@ Please produce a valid PlanV2 JSON using the schema and rules from the system pr
             return manual
         # Final fallback to a deterministic minimal plan on any error
         try:
-            return build_scatter_auto_mask_cutout_plan(dataset_key=dataset_key)
+            return build_scatter_inpaint_plan(dataset_key=dataset_key)
         except Exception as e2:
             return PlanV2BuildFailed(reason=f"LLM planner error: {str(e2)}")
 
@@ -369,7 +389,7 @@ async def build_plan_v2_from_steps(
 
     The LLM is instructed to preserve unaffected nodes/edges (stable IDs from steps) and
     only change nodes tied to structurally modified steps. Falls back to a deterministic
-    scatter→auto_mask→cutout plan when needed.
+    scatter→inpaint→gather plan when needed.
     """
     _bootstrap_llm_env()
     allowed_tools_list = "\n".join(f"- {t}" for t in (deps.allowed_tools or []))
@@ -427,7 +447,7 @@ Please produce a valid PlanV2 JSON using the schema and rules from the system pr
         if manual is not None:
             return manual
         try:
-            return build_scatter_auto_mask_cutout_plan(dataset_key=dataset_key)
+            return build_scatter_inpaint_plan(dataset_key=dataset_key)
         except Exception as e2:
             return PlanV2BuildFailed(reason=f"LLM planner error: {str(e2)}")
 
@@ -474,7 +494,7 @@ Please produce a valid PlanV2 JSON using the schema and rules from the system pr
                     pass
                 return output
             except Exception:
-                return build_scatter_auto_mask_cutout_plan(dataset_key=dataset_key)
+                return build_scatter_inpaint_plan(dataset_key=dataset_key)
         elif isinstance(output, PlanV2BuildFailed):
             manual = _manual_openrouter_plan(
                 model=_resolve_model_name(model), user_prompt=user_prompt, system_prompt=PLAN_V2_FROM_STEPS_SYSTEM_PROMPT
@@ -496,7 +516,7 @@ Please produce a valid PlanV2 JSON using the schema and rules from the system pr
         if manual is not None:
             return manual
         try:
-            return build_scatter_auto_mask_cutout_plan(dataset_key=dataset_key)
+            return build_scatter_inpaint_plan(dataset_key=dataset_key)
         except Exception as e2:
             return PlanV2BuildFailed(reason=f"LLM planner error: {str(e2)}")
 
@@ -514,7 +534,7 @@ def _manual_openrouter_plan(*, model: str, user_prompt: str, system_prompt: str)
             "Content-Type": "application/json",
             # Optional but recommended by OpenRouter
             "HTTP-Referer": os.environ.get("OPENROUTER_SITE_URL", "http://localhost"),
-            "X-Title": os.environ.get("OPENROUTER_APP_NAME", "SelectionTool Planner"),
+            "X-Title": os.environ.get("OPENROUTER_APP_NAME", "mediaFlow Planner"),
         }
         timeout = int(os.environ.get("LLM_TIMEOUT_SEC", "30"))
 

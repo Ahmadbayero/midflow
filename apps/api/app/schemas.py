@@ -184,3 +184,26 @@ class ValidateWorkflowExecutionRequest(BaseModel):
     step_node_map: Optional[Dict[str, List[str]]] = None
     step_contexts: Dict[str, Dict[str, Any]]
     llm_model: Optional[str] = None
+
+
+class ImageGenItem(BaseModel):
+    media_id: Optional[str] = None
+    image_path: str
+    mask_paths: Optional[List[str]] = None
+    output_path: str
+    # Optional per-item prompt to support different prompts per image
+    prompt: Optional[str] = None
+    # Reserved for future per-item options
+    options: Optional[Dict[str, Any]] = None
+
+
+class ImageGenerateRequest(BaseModel):
+    mode: str  # e.g., "inpaint"
+    provider_id: str  # e.g., "replicate"
+    model_id: str  # e.g., "bytedance/seededit-3.0"
+    prompt: Optional[str] = None
+    options: Optional[Dict[str, Any]] = None
+    items: List[ImageGenItem]
+    # Context
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None

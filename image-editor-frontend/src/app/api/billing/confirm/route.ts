@@ -75,7 +75,7 @@ export async function GET(request: NextRequest) {
         'Content-Type': 'application/json',
         'x-admin-secret': ADMIN_API_SECRET,
       },
-      body: JSON.stringify({ sub, credits: 500 }),
+      body: JSON.stringify({ sub, credits: 250 }),
       signal: AbortSignal.timeout(10000),
     })
     const grantText = await grant.text()
@@ -91,7 +91,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ 
       ok: true, 
-      credits_added: 500,
+      credits_added: 250,
       new_total: grantData.credits || null 
     })
   } catch (err: any) {

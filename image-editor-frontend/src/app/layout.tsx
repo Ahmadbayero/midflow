@@ -16,8 +16,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AI Media Editor",
-  description: "Edit images and videos with AI assistance",
+  title: "mediaFlow — Build AI Media Workflows",
+  description: "Create image and video editing pipelines with AI. Combine models, automate steps, and bring your ideas to life.",
 };
 
 export default function RootLayout({

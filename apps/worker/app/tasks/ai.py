@@ -13,7 +13,7 @@ from shared.models.workflow import (
     WorkflowGenerationFailed,
 )
 
-from ai.legacy.agents.workflow_agent import (
+from ai.agents.workflow_agent import (
     create_workflow as _create_workflow_agent,
     refine_workflow_with_media_context as _refine_workflow_agent,
 )
@@ -27,7 +27,7 @@ from ai.legacy.agents.execution_agent import get_execution_agent
 # Step-first PlanV2 planner (build/refine DAG from UI steps)
 from ai.agents.plan_v2_llm import build_plan_v2_from_steps, PlanV2PlannerDeps, PlanV2BuildFailed
 from shared.models.plan_v2 import PlanV2
-from ai.agents.planner_v2 import build_scatter_auto_mask_cutout_plan
+from ai.agents.planner_v2 import build_scatter_inpaint_plan
 
 # Feature flag: disable legacy workflow agents by default to favor PlanV2 + MCP
 LEGACY_API_ENABLED = (os.getenv("ENABLE_LEGACY_API", "").strip().lower() in {"1", "true", "yes"})
@@ -56,12 +56,63 @@ def create_workflow_task(task: str, chat_history: Optional[List[Dict[str, Any]]]
             print("[worker] create_workflow_task.timeout", {"timeout_sec": AGENT_TIMEOUT_SEC}, flush=True)
             return {"success": False, "error": f"Workflow creation timed out after {AGENT_TIMEOUT_SEC}s"}
         if isinstance(result, Workflow):
+            # Enforce: selection editor step for removal flows (post-process guard)
+            try:
+                steps_models: List[WorkflowStep] = list(result.steps or [])
+                t = (task or "").lower()
+                removal_intent = any(k in t for k in ["remove", "remove subject", "remove object", "remove background", "erase", "cut out", "cutout"])
+                if removal_intent:
+                    has_editor = False
+                    for s in steps_models:
+                        try:
+                            if bool(getattr(s, "requires_editor_input", False)):
+                                mode = (getattr(s, "editor_mode", "") or "").lower()
+                                title = (getattr(s, "title", "") or "").lower()
+                                if mode == "foreground_selection" or "selection" in title:
+                                    has_editor = True
+                                    break
+                        except Exception:
+                            continue
+                    if not has_editor:
+                        upload_idx = None
+                        upload_id = None
+                        for i, s in enumerate(steps_models):
+                            if getattr(s, "component_type", None) == "upload":
+                                upload_idx = i
+                                upload_id = getattr(s, "id", None)
+                                break
+                        if upload_idx is not None and upload_id:
+                            existing_ids = {getattr(s, "id", "") for s in steps_models}
+                            # Prefer an id aligned with position if available
+                            base = f"step_{upload_idx + 2}_editor"
+                            sid = base
+                            suffix = 2
+                            while sid in existing_ids:
+                                sid = f"{base}_{suffix}"
+                                suffix += 1
+                            sel = WorkflowStep(
+                                id=sid,
+                                title="Make Selection on Exemplar",
+                                description="Mark the region to remove.",
+                                component_type="button_action",
+                                required_parameters=[],
+                                requires_editor_input=True,  # type: ignore
+                                editor_mode="foreground_selection",  # type: ignore
+                                editor_prompt="Draw a selection around the subject/object to remove.",  # type: ignore
+                                media_source_step_id=upload_id,  # type: ignore
+                            )
+                            steps_models.insert(upload_idx + 1, sel)
+                            result.steps = steps_models
+            except Exception:
+                pass
+
             # Build initial PlanV2 graph_spec from steps (step-first)
             steps_list: List[Dict[str, Any]] = [s.model_dump() for s in (result.steps or [])]
             deps_planner = PlanV2PlannerDeps(
                 allowed_tools=[
-                    "vision.auto_mask_and_select",
                     "vision.apply_cutouts_with_masks",
+                    "vision.apply_cutouts_with_masks_batch",
+                    "image.gen.inpaint_batch",
                 ],
                 dataset_summary=None,
             )
@@ -82,14 +133,14 @@ def create_workflow_task(task: str, chat_history: Optional[List[Dict[str, Any]]]
                 if isinstance(plan_result, PlanV2):
                     result.graph_spec = plan_result.model_dump(by_alias=True)
                 elif isinstance(plan_result, PlanV2BuildFailed):
-                    fallback = build_scatter_auto_mask_cutout_plan(dataset_key="dataset.assets")
+                    fallback = build_scatter_inpaint_plan(dataset_key="dataset.assets")
                     result.graph_spec = fallback.model_dump(by_alias=True)
                 else:
-                    fallback = build_scatter_auto_mask_cutout_plan(dataset_key="dataset.assets")
+                    fallback = build_scatter_inpaint_plan(dataset_key="dataset.assets")
                     result.graph_spec = fallback.model_dump(by_alias=True)
             except Exception:
                 try:
-                    fallback = build_scatter_auto_mask_cutout_plan(dataset_key="dataset.assets")
+                    fallback = build_scatter_inpaint_plan(dataset_key="dataset.assets")
                     result.graph_spec = fallback.model_dump(by_alias=True)
                 except Exception:
                     result.graph_spec = None
@@ -142,8 +193,9 @@ def refine_workflow_task(
             steps_list: List[Dict[str, Any]] = [s.model_dump() for s in (result.steps or [])]
             deps_planner = PlanV2PlannerDeps(
                 allowed_tools=[
-                    "vision.auto_mask_and_select",
                     "vision.apply_cutouts_with_masks",
+                    "vision.apply_cutouts_with_masks_batch",
+                    "image.gen.inpaint_batch",
                 ],
                 dataset_summary=None,
             )
@@ -166,11 +218,11 @@ def refine_workflow_task(
                     result.graph_spec = plan_result.model_dump(by_alias=True)
                 else:
                     # BuildFailed -> fallback deterministic minimal plan
-                    fallback = build_scatter_auto_mask_cutout_plan(dataset_key="dataset.assets")
+                    fallback = build_scatter_inpaint_plan(dataset_key="dataset.assets")
                     result.graph_spec = fallback.model_dump(by_alias=True)
             except Exception:
                 try:
-                    fallback = build_scatter_auto_mask_cutout_plan(dataset_key="dataset.assets")
+                    fallback = build_scatter_inpaint_plan(dataset_key="dataset.assets")
                     result.graph_spec = fallback.model_dump(by_alias=True)
                 except Exception:
                     result.graph_spec = None

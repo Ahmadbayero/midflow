@@ -45,11 +45,11 @@ export async function POST(request: NextRequest) {
     if (email) body.set('customer_email', email)
     body.set('payment_intent_data[metadata][user_id]', sub)
     body.set('metadata[user_id]', sub)
-    body.set('metadata[purpose]', 'credits_500')
+    body.set('metadata[purpose]', 'credits_250')
     // Dynamic price data (no pre-created price id required)
     body.set('line_items[0][price_data][currency]', 'usd')
     body.set('line_items[0][price_data][unit_amount]', String(1000))
-    body.set('line_items[0][price_data][product_data][name]', 'Pro plan – 500 credits')
+    body.set('line_items[0][price_data][product_data][name]', 'Pro plan – 250 credits')
     body.set('line_items[0][quantity]', '1')
 
     const resp = await fetch('https://api.stripe.com/v1/checkout/sessions', {

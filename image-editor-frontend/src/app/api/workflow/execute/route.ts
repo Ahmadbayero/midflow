@@ -69,7 +69,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 2) Compute dataset assets and run context (verified masks, exemplar, intent)
+    // 2) Compute dataset assets and run context (verified masks, exemplar, intent, step inputs)
     const toServerPath = (p?: any): string => {
       if (typeof p !== 'string' || !p) return '';
       try {
@@ -194,6 +194,36 @@ export async function POST(request: NextRequest) {
       }
     } catch {}
 
+    // Extract Fill/Replace Background prompt from steps (parameters.prompt preferred, fallback to description)
+    const getText = (v: any): string => (typeof v === 'string' ? v.trim() : '');
+    let fillPrompt = '';
+    try {
+      for (const st of steps as any[]) {
+        const ttl = getText(st?.title).toLowerCase();
+        const sid = getText(st?.id);
+        const isFill = (st?.component_type === 'button_action') && (
+          ttl.includes('fill or replace background') || ttl.includes('fill background') || sid.includes('fill_background')
+        );
+        if (isFill) {
+          const p = getText(st?.parameters?.prompt) || getText(st?.prompt) || getText(st?.description);
+          if (p) { fillPrompt = p; break; }
+        }
+      }
+    } catch {}
+
+    // Collect per-step input values into a map for executor param resolution
+    const step_input_values: Record<string, Record<string, string>> = {};
+    try {
+      for (const st of steps as any[]) {
+        const sid = typeof st?.step_id === 'string' ? st.step_id : (typeof st?.id === 'string' ? st.id : '');
+        if (!sid) continue;
+        const params = (st && typeof st.parameters === 'object' && st.parameters) ? st.parameters as Record<string, string> : {} as Record<string, string>;
+        if (Object.keys(params).length > 0) {
+          step_input_values[sid] = params;
+        }
+      }
+    } catch {}
+
     const run_ctx: any = {
       intent: body?.intent || 'Remove background from images',
       keep_selection: true,
@@ -202,6 +232,8 @@ export async function POST(request: NextRequest) {
       ...(exemplar_mask_data ? { exemplar_mask_data } : {}),
       ...(Object.keys(verified_masks_by_media).length ? { verified_masks_by_media } : {}),
       ...(Array.isArray(target_media_ids) && target_media_ids.length > 0 ? { target_media_ids } : {}),
+      ...(fillPrompt ? { inpaint_prompt: fillPrompt } : {}),
+      ...(Object.keys(step_input_values).length ? { step_input_values } : {}),
     };
 
     // 3) Execute orchestrator path synchronously using PlanV2 executor
@@ -229,6 +261,13 @@ export async function POST(request: NextRequest) {
     if (execJson.success && Array.isArray(execJson.artifacts)) {
       const arts = execJson.artifacts as any[];
       const overall = true;
+
+      // Auto-mask verification disabled in MVP: ignore any 'ui/verify_auto_masks' artifacts.
+      try {
+        // No-op: we intentionally skip inserting any verification step
+      } catch (err) {
+        console.error('[WorkflowExecute] Error in (disabled) verification handling:', err);
+      }
 
       // Collect output media paths from execution step results
       const stepResults: any[] = [];

@@ -13,7 +13,6 @@ from shared.models.artifacts import resolve_uri_to_path
 
 from shared.models.plan_v2 import PlanV2, ScatterNode, ToolNode, Node, ConditionNode, GatherNode, ExportNode
 from ai.executor.orchestrator import (
-    execute_auto_mask_and_cutout,
     execute_batch_cutouts_with_masks,
     CreditIface,
     call_tool,
@@ -107,6 +106,125 @@ def _normalize_tool_name(tool: str) -> str:
         return tool.split('.', 1)[1] if '.' in tool else tool
     except Exception:
         return tool
+
+
+# Helpers for resolving inpaint params from plan placeholders or run_ctx
+def _extract_step_param(expr: Any) -> Optional[tuple[str, str]]:
+    """Parse expressions like "${steps[step_id].param}" and return (step_id, param).
+
+    Returns None if the expression doesn't match the pattern or is not a string.
+    """
+    try:
+        if not isinstance(expr, str):
+            return None
+        s = expr.strip()
+        if not (s.startswith("${") and s.endswith("}")):
+            return None
+        inner = s[2:-1]
+        # Expected pattern: steps[<id>].<key>
+        if not inner.startswith("steps["):
+            return None
+        # Extract inside brackets
+        right_br = inner.find("]")
+        if right_br == -1:
+            return None
+        step_id = inner[len("steps["):right_br]
+        dot_idx = inner.find(".", right_br + 1)
+        if dot_idx == -1:
+            return None
+        key = inner[dot_idx + 1 :].strip()
+        if not step_id or not key:
+            return None
+        return (step_id, key)
+    except Exception:
+        return None
+
+
+def _lookup_step_input(run_ctx: Dict[str, Any], step_id: str, key: str) -> Optional[Any]:
+    """Try multiple common shapes to find a step input value in run_ctx.
+
+    Supported containers in run_ctx:
+    - step_input_values: { step_id: { key: value } }
+    - inputs_by_step:    { step_id: { key: value } }
+    - step_params:       { step_id: { key: value } }
+    - step_inputs:       { step_id: { key: value } }
+    - steps:             list/dict of steps where each may have required_parameters defaults; not used here
+    Also fall back to top-level run_ctx[key] when step scoping is not provided.
+    """
+    try:
+        for container_key in ("step_input_values", "inputs_by_step", "step_params", "step_inputs"):
+            d = run_ctx.get(container_key)
+            if isinstance(d, dict):
+                inner = d.get(step_id)
+                if isinstance(inner, dict) and key in inner:
+                    return inner.get(key)
+        # Fallback to top-level
+        if key in run_ctx:
+            return run_ctx.get(key)
+    except Exception:
+        return None
+    return None
+
+
+def _resolve_inpaint_params_from_node(node: Optional[ToolNode], run_ctx: Dict[str, Any]) -> tuple[str, str, str, Dict[str, Any]]:
+    """Resolve provider_id, model_id, prompt, options for inpaint.
+
+    Handles ${run.*} and ${steps[...].param} placeholders. Applies safe defaults when unresolved:
+    - provider_id: 'replicate'
+    - model_id: 'bytedance/seededit-3.0'
+    - prompt: run_ctx['inpaint_prompt'] or run_ctx['intent'] or 'Fill or replace background'
+    """
+    params = (getattr(node, "params", None) or {}) if node is not None else {}
+    prov_raw = _resolve_param_value(params.get("provider_id"), run_ctx)
+    model_raw = _resolve_param_value(params.get("model_id"), run_ctx)
+    prompt_raw = _resolve_param_value(params.get("prompt"), run_ctx)
+    options_raw = _resolve_param_value(params.get("options"), run_ctx)
+
+    # Resolve step-scoped placeholders when present
+    try:
+        p_ref = _extract_step_param(prov_raw)
+        if p_ref:
+            v = _lookup_step_input(run_ctx, p_ref[0], p_ref[1])
+            if isinstance(v, str) and v.strip():
+                prov_raw = v.strip()
+        m_ref = _extract_step_param(model_raw)
+        if m_ref:
+            v = _lookup_step_input(run_ctx, m_ref[0], m_ref[1])
+            if isinstance(v, str) and v.strip():
+                model_raw = v.strip()
+        pr_ref = _extract_step_param(prompt_raw)
+        if pr_ref:
+            v = _lookup_step_input(run_ctx, pr_ref[0], pr_ref[1])
+            if isinstance(v, str):
+                prompt_raw = v
+    except Exception:
+        pass
+
+    # Coerce values with defaults
+    prov_eff = str(prov_raw).strip().lower() if isinstance(prov_raw, str) else ""
+    if not prov_eff or prov_eff.startswith("${"):
+        prov_eff = "replicate"
+    model_eff = str(model_raw).strip() if isinstance(model_raw, str) else ""
+    if not model_eff or model_eff.startswith("${"):
+        model_eff = "bytedance/seededit-3.0"
+    # Prompt fallback
+    eff_prompt = ""
+    try:
+        if isinstance(prompt_raw, str):
+            eff_prompt = prompt_raw.strip()
+        elif prompt_raw is not None:
+            eff_prompt = str(prompt_raw).strip()
+    except Exception:
+        eff_prompt = ""
+    if not eff_prompt or eff_prompt.startswith("${"):
+        try:
+            fallback = run_ctx.get("inpaint_prompt") or run_ctx.get("intent") or "Fill or replace background"
+            eff_prompt = str(fallback).strip() or "Fill or replace background"
+        except Exception:
+            eff_prompt = "Fill or replace background"
+
+    opts_eff = options_raw if isinstance(options_raw, dict) else {}
+    return prov_eff, model_eff, eff_prompt, opts_eff
 
 def execute_plan_v2(
     *,
@@ -211,6 +329,35 @@ def execute_plan_v2(
         except Exception:
             return None
 
+    def _invert_mask_uri(u: str) -> str:
+        try:
+            s = str(u)
+            if not s:
+                return s
+            if s.startswith("http://") or s.startswith("https://"):
+                return s
+            static_root = os.getenv("STATIC_ROOT", "/static")
+            rel = s
+            if s.startswith("static://"):
+                rel = s[len("static://"):].lstrip("/")
+            elif s.startswith("/static/"):
+                rel = s[len("/static/"):]
+            elif s.startswith("static/"):
+                rel = s[len("static/"):]
+            src = os.path.join(static_root, rel)
+            if not os.path.exists(src):
+                return u
+            img = Image.open(src).convert("L")
+            inv = Image.eval(img, lambda p: 255 - p)
+            out_dir = os.path.join(static_root, "temp")
+            os.makedirs(out_dir, exist_ok=True)
+            fname = f"mask_inverted_{uuid.uuid4()}.png"
+            dest = os.path.join(out_dir, fname)
+            inv.save(dest, format="PNG")
+            return "static://temp/" + fname
+        except Exception:
+            return u
+
     def _normalize_mask_uri(p: Any) -> Optional[str]:
         if not p:
             return None
@@ -300,6 +447,12 @@ def execute_plan_v2(
     else:
         missing_rows = list(targets_all)
 
+    try:
+        if str(os.getenv("DISABLE_AUTO_MASK", "1")).strip().lower() in {"1", "true", "yes"}:
+            missing_rows = []
+    except Exception:
+        missing_rows = []
+
     logger.info("[Materializer] Partitioned dataset: verified=%d missing=%d", len(verified_rows), len(missing_rows))
     artifacts: List[Dict[str, Any]] = []
     batch_size = scatter.batch if scatter else len(targets_all)
@@ -335,49 +488,98 @@ def execute_plan_v2(
             logger.info("[Materializer] Verified batch produced artifacts=%d", len(arts_v))
             artifacts.extend(arts_v)
 
-    # 2) Process remaining rows via auto_mask + cutout
-    for batch in _chunk(missing_rows, batch_size):
-        logger.info("[Materializer] Auto-mask batch: size=%d", len(batch))
-        if should_pause and should_pause(run_id):
-            if on_event:
-                on_event({"type": "paused", "run_id": run_id, "at": "materializer.before_batch"})
-            break
-        # If exemplar is missing, skip auto-mask for this batch (cannot infer masks)
-        if not (exemplar_image_uri and exemplar_binary_mask_uri):
-            logger.warning("[Materializer] Skipping auto-mask for batch: exemplar not provided (image_uri or mask_uri missing)")
-            continue
-        if on_event:
-            on_event({
-                "type": "plan_node_start",
-                "node_id": auto_mask.id if auto_mask else "auto_mask",
-                "run_id": run_id,
-                "batch_count": len(batch),
-            })
-        arts = execute_auto_mask_and_cutout(
-            owner_id=owner_id,
-            user_request=str(user_request or ""),
-            exemplar_image_uri=str(exemplar_image_uri or ""),
-            exemplar_binary_mask_uri=str(exemplar_binary_mask_uri or ""),
-            targets=batch,
-            output_uri_template=output_uri_template,
-            credit_iface=credit_iface,
-            keep_selection=keep_selection,
-            workflow_id=run_ctx.get("workflow_id"),
-            step_id=run_ctx.get("step_id"),
-            run_id=run_id,
-            batch_size=16,
-            on_event=on_event,
-            should_pause=should_pause,
-        )
-        logger.info("[Materializer] Auto-mask batch produced artifacts=%d", len(arts))
-        artifacts.extend(arts)
-        if on_event:
-            on_event({
-                "type": "plan_node_done",
-                "node_id": cutout.id if cutout else "cutout",
-                "run_id": run_id,
-                "produced": len(arts),
-            })
+    if missing_rows:
+        logger.info("[Materializer] Auto-mask disabled (MVP). Skipping %d items without verified masks", len(missing_rows))
+
+    # Optional: inpaint/fill step after cutouts using provider-backed image generation
+    if inpaint_node is not None:
+        try:
+            # Resolve provider/model/prompt/options from node params and run_ctx (supports ${steps[...]})
+            prov, model, eff_prompt, options_val = _resolve_inpaint_params_from_node(inpaint_node, run_ctx)
+
+            def _format_filled_output_uri(media_id: str) -> str:
+                # Default filled output path parallel to cutout
+                return (
+                    "static://processed/" + (run_ctx.get("id") or run_id or "run") + f"/{media_id}/filled.png"
+                )
+
+            # Build payload from dataset assets and any available masks
+            payload_items: List[Dict[str, Any]] = []
+            for row in dataset_assets:
+                mid = str(row.get("media_id"))
+                image_uri = str(row.get("image_uri"))
+                mask_list = masks_by_media.get(mid, []) if isinstance(masks_by_media, dict) else []
+                if bool(keep_selection) and isinstance(mask_list, list) and mask_list:
+                    try:
+                        mask_list = [_invert_mask_uri(m) for m in mask_list if isinstance(m, str)]
+                    except Exception:
+                        pass
+                payload_items.append({
+                    "image_uri": image_uri,
+                    "mask_uris": [u for u in mask_list if isinstance(u, str)],
+                    "output_uri": _format_filled_output_uri(mid),
+                })
+
+            if payload_items:
+                if on_event:
+                    on_event({
+                        "type": "plan_node_start",
+                        "node_id": inpaint_node.id,
+                        "run_id": run_id,
+                        "batch_count": len(payload_items),
+                    })
+                res_ip = call_tool(
+                    "image.gen.inpaint_batch",
+                    {
+                        "provider_id": str(prov),
+                        "model_id": str(model),
+                        "prompt": eff_prompt,
+                        "options": options_val if isinstance(options_val, dict) else {},
+                        "items": payload_items,
+                        "owner_id": owner_id,
+                        "workflow_id": run_ctx.get("workflow_id"),
+                        "step_id": run_ctx.get("step_id"),
+                        "run_id": run_id,
+                    },
+                )
+                arts_ip = res_ip.get("artifacts", []) if isinstance(res_ip, dict) else []
+                # Attach media_id to artifacts by index order
+                try:
+                    for i, art in enumerate(arts_ip):
+                        if isinstance(art, dict):
+                            mid = str(dataset_assets[i].get("media_id")) if i < len(dataset_assets) else None
+                            meta = art.get("metadata") or {}
+                            if not isinstance(meta, dict):
+                                meta = {}
+                            if mid is not None:
+                                meta.setdefault("media_id", mid)
+                            art["metadata"] = meta
+                except Exception:
+                    pass
+                # Consume credits AFTER success: 2 per artifact (image generation)
+                try:
+                    n_ip = len(arts_ip)
+                    if n_ip:
+                        credit_iface.consume_credits(owner_id, 2 * n_ip)
+                        logger.info("[Materializer] inpaint_batch produced artifacts=%d credits_consumed=%d", n_ip, 2 * n_ip)
+                except Exception:
+                    pass
+                # Merge into final artifacts and node outputs
+                artifacts.extend(arts_ip)
+                try:
+                    node_outputs[inpaint_node.id] = arts_ip  # cache for potential selects
+                except Exception:
+                    pass
+                if on_event:
+                    on_event({
+                        "type": "plan_node_done",
+                        "node_id": inpaint_node.id,
+                        "run_id": run_id,
+                        "produced": len(arts_ip),
+                    })
+        except Exception:
+            # Do not fail the entire run if inpaint step encounters issues
+            logger.exception("[Materializer] inpaint step failed; continuing without it")
 
     # Process export nodes: produce ui/export artifacts that route outputs to UI step IDs
     for e in export_nodes or []:
@@ -444,6 +646,7 @@ def execute_plan_v2_dag(
     scatter: Optional[ScatterNode] = None
     auto_mask_node: Optional[ToolNode] = None
     cutout_node: Optional[ToolNode] = None
+    inpaint_node: Optional[ToolNode] = None
     export_nodes: List[ExportNode] = []
     for node in plan.graph.nodes:
         if isinstance(node, ScatterNode):
@@ -452,11 +655,12 @@ def execute_plan_v2_dag(
             auto_mask_node = node
         elif isinstance(node, ToolNode) and (node.tool.endswith("apply_cutouts_with_masks") or node.tool.endswith("apply_cutouts_with_masks_batch")):
             cutout_node = node
+        elif isinstance(node, ToolNode) and node.tool.endswith("image.gen.inpaint_batch"):
+            inpaint_node = node
         elif isinstance(node, ExportNode):
             export_nodes.append(node)
 
-    if cutout_node is None:
-        raise RuntimeError("Plan missing a cutout ToolNode (vision.apply_cutouts_with_masks)")
+    # Allow inpaint-only plans: cutout/auto-mask nodes are optional
 
     # Resolve key run-scoped parameters
     user_request = _resolve_param_value(
@@ -468,7 +672,10 @@ def execute_plan_v2_dag(
     exemplar_binary_mask_uri = _resolve_param_value(
         (auto_mask_node.params.get("exemplar_binary_mask_uri") if auto_mask_node else None) or "${run.exemplar_binary_mask_uri}", run_ctx
     )
-    output_uri_template = str(cutout_node.params.get("output_uri") or "static://processed/${run.id}/${iter.media_id}/cutout.png")
+    if cutout_node is not None:
+        output_uri_template = str(cutout_node.params.get("output_uri") or "static://processed/${run.id}/${iter.media_id}/cutout.png")
+    else:
+        output_uri_template = "static://processed/${run.id}/${iter.media_id}/cutout.png"
     output_uri_template = output_uri_template.replace("${run.id}", run_ctx.get("id") or run_id)
 
     ks_param = (cutout_node.params.get("keep_selection") if cutout_node else None)
@@ -718,7 +925,14 @@ def execute_plan_v2_dag(
             else:
                 missing_rows.append(row)
 
-        # First, apply cutouts for verified items directly
+        # MVP: disable auto-mask fallback entirely unless explicitly re-enabled
+        try:
+            if str(os.getenv("DISABLE_AUTO_MASK", "1")).strip().lower() in {"1", "true", "yes"}:
+                missing_rows = []
+        except Exception:
+            missing_rows = []
+
+        # First, apply cutouts for verified items directly (fallback even without explicit cutout node)
         if verified_rows:
             def _sanitize_uris(lst: Any) -> List[str]:
                 out: List[str] = []
@@ -780,7 +994,8 @@ def execute_plan_v2_dag(
                 on_event({"type": "batch_done", "run_id": run_id, "step_id": run_ctx.get("step_id"), "produced": n})
 
         # For remaining items, run auto_mask_and_select once, then cutouts.
-        # Allow fallback even if the plan lacks an explicit auto_mask node, as long as an exemplar exists.
+        # Fallback even if the plan lacks an explicit auto_mask node, as long as an exemplar exists.
+        auto_res = None  # ensure defined for downstream suggestion extraction
         if missing_rows and exemplar_image_uri and exemplar_binary_mask_uri:
             if on_event:
                 on_event({"type": "auto_mask_start", "run_id": run_id, "step_id": run_ctx.get("step_id")})
@@ -816,19 +1031,24 @@ def execute_plan_v2_dag(
             # (left here as reference, no-op due to continue)
             
         # Extract suggestions -> build dataset rows with masks (only when auto_mask ran)
-        if missing_rows and exemplar_image_uri and exemplar_binary_mask_uri:
+        if missing_rows and exemplar_image_uri and exemplar_binary_mask_uri and (auto_res is not None):
             suggestions: List[Dict[str, Any]] = []
             arts_auto = auto_res.get("artifacts", []) if isinstance(auto_res, dict) else []
+            logger.info("[Materializer] Extracting suggestions from auto_res. artifacts_count=%d", len(arts_auto))
             if arts_auto:
                 meta = arts_auto[0].get("metadata", {}) if isinstance(arts_auto[0], dict) else {}
                 inner = meta.get("result") if isinstance(meta, dict) else None
                 if isinstance(inner, dict):
                     suggestions = inner.get("suggestions", []) or []
+                    logger.info("[Materializer] Found %d suggestions from artifacts[0].metadata.result", len(suggestions))
             if not suggestions and isinstance(auto_res, dict):
                 suggestions = auto_res.get("suggestions", []) or []
+                if suggestions:
+                    logger.info("[Materializer] Found %d suggestions from auto_res directly", len(suggestions))
 
             dataset_rows: List[Dict[str, Any]] = []
             virt_arts: List[Dict[str, Any]] = []
+            preloaded: List[Dict[str, Any]] = []
             for sel in suggestions:
                 mid = _normalize_mid(sel.get("mediaId"))
                 masks = sel.get("masks", []) or []
@@ -836,7 +1056,7 @@ def execute_plan_v2_dag(
                 for m in masks:
                     p = m.get("binary_mask_path")
                     if isinstance(p, str) and p.startswith("/static/"):
-                        mask_uris.append("static://" + p[len("/static/"):])
+                        mask_uris.append("static://" + p[len("/static/" ):])
                     elif isinstance(p, str) and p.startswith("static/"):
                         mask_uris.append("static://" + p[len("static/"):])
                     elif isinstance(p, str):
@@ -854,6 +1074,30 @@ def execute_plan_v2_dag(
                             "producer": "vision.auto_mask_and_select",
                             "metadata": {"media_id": str(mid)},
                         })
+                        # Also prepare preloaded editor selections for verification UI
+                        try:
+                            sel_id = str(m.get("mask_id") or f"auto_{mid}_{len(preloaded)}")
+                        except Exception:
+                            sel_id = f"auto_{mid}_{len(preloaded)}"
+                        # Include bbox and mask_data when available to render precisely in the editor
+                        pre_item = {
+                            "id": sel_id,
+                            "mediaId": str(mid),
+                            "type": "object",
+                            "x": int(m.get("x") or 0) if isinstance(m, dict) else 0,
+                            "y": int(m.get("y") or 0) if isinstance(m, dict) else 0,
+                            "width": int(m.get("width") or 100) if isinstance(m, dict) else 100,
+                            "height": int(m.get("height") or 100) if isinstance(m, dict) else 100,
+                            "mask_data": m.get("mask_data") if isinstance(m, dict) else None,
+                            "binary_mask_path": uri,
+                            "selection_data": {
+                                "mask_id": m.get("mask_id") if isinstance(m, dict) else None,
+                                "binary_mask_path": uri,
+                                "mask_data": m.get("mask_data") if isinstance(m, dict) else None,
+                            },
+                            "source": "auto_mask",
+                        }
+                        preloaded.append(pre_item)
                 img_uri = next((t["image_uri"] for t in targets_list if _normalize_mid(t.get("media_id")) == mid), None)
                 if not img_uri:
                     continue
@@ -862,6 +1106,11 @@ def execute_plan_v2_dag(
 
             if auto_mask_node and virt_arts:
                 node_outputs[auto_mask_node.id] = virt_arts
+
+            # MVP: verification UI for auto masks disabled
+            if preloaded:
+                logger.info("[Materializer] Auto-mask verification disabled (MVP); ignoring %d preloaded selections", len(preloaded))
+                preloaded = []
 
             # Idempotency: drop rows with existing outputs
             filtered: List[Dict[str, Any]] = []
@@ -878,73 +1127,148 @@ def execute_plan_v2_dag(
                         continue
                     filtered.append(row)
 
+            # MVP: Skip applying cutouts for auto-masked items
             if filtered:
-                mask_uris_param = (cutout_node.params.get("mask_uris") if cutout_node else None)
+                logger.info("[Materializer] Auto-mask disabled (MVP). Skipping apply_cutouts_with_masks_batch for %d items", len(filtered))
+
+    # In optimized path, attempt inpaint whenever the plan includes an inpaint node,
+    # even if no cutout artifacts were produced (e.g., direct background replacement).
+    if inpaint_node is not None:
+        try:
+            prov_eff, model_eff, eff_prompt, options_val = _resolve_inpaint_params_from_node(inpaint_node, run_ctx)
+
+            # Skip inpaint when user intent indicates no fill/background generation
+            _neg = (str(run_ctx.get("intent") or "") + " " + str(run_ctx.get("inpaint_prompt") or "")).lower().strip()
+            _skip_inpaint = any(k in _neg for k in [
+                "no inpaint",
+                "no fill",
+                "no background fill",
+                "leave hole",
+                "leave holes",
+                "just the subject",
+                "subject only",
+                "transparent background",
+            ])
+            if _skip_inpaint:
+                pass
+            else:
+
+                def _format_filled_output_uri(media_id: str) -> str:
+                    return (
+                        "static://processed/" + (run_ctx.get("id") or run_id or "run") + f"/{media_id}/filled.png"
+                    )
+
                 payload_items: List[Dict[str, Any]] = []
-                for r in filtered:
-                    iter_ctx = {"media_id": r["media_id"], "asset_id": r["media_id"], "asset_uri": r["image_uri"]}
-                    if isinstance(mask_uris_param, str) and _SELECT_RE.match(mask_uris_param):
-                        mus = _resolve_value(mask_uris_param, iter_ctx)
-                        if not isinstance(mus, list):
-                            mus = []
-                    else:
-                        mus = r.get("mask_uris", [])
-                    # Drop unresolved placeholders like '${auto_mask...}'
-                    if isinstance(mus, list):
-                        mus = [m for m in mus if isinstance(m, str) and "${" not in m]
-                    else:
-                        mus = []
+                for row in (dataset_assets or []):
+                    mid = str(row.get("media_id"))
+                    img_uri = str(row.get("image_uri"))
+                    mask_list = masks_by_media.get(mid, []) if isinstance(masks_by_media, dict) else []
+                    if bool(keep_selection) and isinstance(mask_list, list) and mask_list:
+                        try:
+                            mask_list = [_invert_mask_uri(m) for m in mask_list if isinstance(m, str)]
+                        except Exception:
+                            pass
                     payload_items.append({
-                        "image_uri": r["image_uri"],
-                        "mask_uris": mus,
-                        "output_uri": _format_output_uri(r["media_id"]),
+                        "image_uri": img_uri,
+                        "mask_uris": [u for u in mask_list if isinstance(u, str)],
+                        "output_uri": _format_filled_output_uri(mid),
                     })
-                if on_event:
-                    on_event({"type": "batch_start", "run_id": run_id, "step_id": run_ctx.get("step_id"), "count": len(payload_items)})
-                res2 = call_tool(
-                    "apply_cutouts_with_masks_batch",
-                    {
-                        "items": payload_items,
-                        "keep_selection": bool(keep_selection),
-                        "owner_id": owner_id,
-                        "workflow_id": run_ctx.get("workflow_id"),
-                        "step_id": run_ctx.get("step_id"),
-                        "run_id": run_id,
-                    },
-                )
-                arts2 = res2.get("artifacts", []) if isinstance(res2, dict) else []
-                # Annotate artifacts with media_id in-order
-                try:
-                    for i, art in enumerate(arts2):
-                        if isinstance(art, dict):
-                            mid = filtered[i].get("media_id") if i < len(filtered) else None
-                            if mid is not None:
+
+                if payload_items:
+                    if on_event:
+                        on_event({
+                            "type": "plan_node_start",
+                            "node_id": inpaint_node.id,
+                            "run_id": run_id,
+                            "batch_count": len(payload_items),
+                        })
+                    res_ip = call_tool(
+                        "image.gen.inpaint_batch",
+                        {
+                            "provider_id": str(prov_eff),
+                            "model_id": str(model_eff),
+                            "prompt": eff_prompt,
+                            "options": options_val if isinstance(options_val, dict) else {},
+                            "items": payload_items,
+                            "owner_id": owner_id,
+                            "workflow_id": run_ctx.get("workflow_id"),
+                            "step_id": run_ctx.get("step_id"),
+                            "run_id": run_id,
+                        },
+                    )
+                    arts_ip = res_ip.get("artifacts", []) if isinstance(res_ip, dict) else []
+                    try:
+                        for i, art in enumerate(arts_ip):
+                            if isinstance(art, dict):
+                                mid = str(dataset_assets[i].get("media_id")) if i < len(dataset_assets) else None
                                 meta = art.get("metadata") or {}
                                 if not isinstance(meta, dict):
                                     meta = {}
-                                meta.setdefault("media_id", str(mid))
+                                if mid is not None:
+                                    meta.setdefault("media_id", mid)
                                 art["metadata"] = meta
-                                art.setdefault("type", "cutout")
-                except Exception:
-                    pass
-                n2 = len(arts2)
-                total_credits2 = int(cutout_credits_per_call or 0) + int(cutout_credits_per_artifact or 0) * n2
-                if total_credits2:
-                    credit_iface.consume_credits(owner_id, total_credits2)
-                artifacts.extend(arts2)
-                if cutout_node and isinstance(node_outputs.get(cutout_node.id), list):
-                    try:
-                        node_outputs[cutout_node.id].extend([a for a in arts2 if isinstance(a, dict)])
                     except Exception:
                         pass
-                if on_event:
-                    on_event({"type": "batch_done", "run_id": run_id, "step_id": run_ctx.get("step_id"), "produced": n2})
+                    try:
+                        reg_ip = get_registry().get("image.gen.inpaint_batch")
+                        per_art_ip = int(reg_ip.credits.per_artifact or 2) if reg_ip else 2
+                        n_ip = len(arts_ip)
+                        if n_ip and per_art_ip:
+                            credit_iface.consume_credits(owner_id, per_art_ip * n_ip)
+                    except Exception:
+                        pass
+                    artifacts.extend(arts_ip)
+                    try:
+                        node_outputs[inpaint_node.id] = arts_ip
+                    except Exception:
+                        pass
+                    if on_event:
+                        on_event({
+                            "type": "plan_node_done",
+                            "node_id": inpaint_node.id,
+                            "run_id": run_id,
+                            "produced": len(arts_ip),
+                        })
+        except Exception:
+            logger.exception("[Materializer] inpaint step failed in optimized path; continuing without it")
 
-    # If the optimized canonical path produced artifacts, return them now.
-    if artifacts:
-        if on_event:
-            on_event({"type": "plan_complete", "run_id": run_id, "count": len(artifacts)})
-        return artifacts
+    # Route explicit export nodes to UI steps
+    for e in export_nodes or []:
+        try:
+            params = e.params or {}
+            resolved = _resolve_params(params)
+            uris: List[str] = []
+            if isinstance(resolved, dict):
+                arts = resolved.get("artifacts")
+                if isinstance(arts, list):
+                    for u in arts:
+                        if isinstance(u, str) and u:
+                            uris.append(u)
+            elif isinstance(resolved, list):
+                for u in resolved:
+                    if isinstance(u, str) and u:
+                        uris.append(u)
+            target_step_id = None
+            if isinstance(resolved, dict):
+                tsi = resolved.get("to_step_id") or resolved.get("target_step_id")
+                if isinstance(tsi, str) and tsi:
+                    target_step_id = tsi
+            if uris and target_step_id:
+                artifacts.append({
+                    "type": "ui/export",
+                    "uri": "",
+                    "metadata": {
+                        "target_step_id": target_step_id,
+                        "media": uris,
+                        "from_node": e.id,
+                    },
+                })
+        except Exception:
+            pass
+
+    if on_event:
+        on_event({"type": "plan_complete", "run_id": run_id, "count": len(artifacts)})
+    return artifacts
 
     # Default: execute nodes in topological order with basic scatter semantics
     # Recompute topo with condition filtering
@@ -1008,6 +1332,39 @@ def execute_plan_v2_dag(
             artifacts_total.extend(combined)
             if on_event:
                 on_event({"type": "plan_node_done", "node_id": node.id, "run_id": run_id, "produced": len(combined)})
+            continue
+        if isinstance(node, ExportNode):
+            try:
+                resolved = _resolve_params(node.params or {})
+                uris: List[str] = []
+                if isinstance(resolved, dict):
+                    arts = resolved.get("artifacts")
+                    if isinstance(arts, list):
+                        uris = [u for u in arts if isinstance(u, str) and u]
+                elif isinstance(resolved, list):
+                    uris = [u for u in resolved if isinstance(u, str) and u]
+                target_step_id = None
+                if isinstance(resolved, dict):
+                    tsi = resolved.get("to_step_id") or resolved.get("target_step_id")
+                    if isinstance(tsi, str) and tsi:
+                        target_step_id = tsi
+                if uris and target_step_id:
+                    art = {
+                        "type": "ui/export",
+                        "uri": "",
+                        "metadata": {
+                            "target_step_id": target_step_id,
+                            "media": uris,
+                            "from_node": node.id,
+                        },
+                    }
+                    node_outputs[node.id] = [art]
+                    artifacts_total.append(art)
+                if on_event:
+                    on_event({"type": "plan_node_done", "node_id": node.id, "run_id": run_id, "produced": 1 if (uris and target_step_id) else 0})
+            except Exception:
+                # Do not fail the run if an export node cannot be resolved
+                pass
             continue
         if isinstance(node, ToolNode):
             tool_name = _normalize_tool_name(node.tool)
@@ -1107,6 +1464,13 @@ def execute_plan_v2_dag(
                         "step_id": run_ctx.get("step_id"),
                         "run_id": run_id,
                     })
+                    # Do not pass masks to image models (inpaint)
+                    if isinstance(tool_name, str) and tool_name.endswith("inpaint_batch"):
+                        try:
+                            # Keep mask_uris intact so compatible models can use them
+                            pass
+                        except Exception:
+                            pass
                 # Idempotency on declared outputs
                 uris: List[str] = []
                 if isinstance(args_base, dict) and isinstance(args_base.get("output_uri"), str):

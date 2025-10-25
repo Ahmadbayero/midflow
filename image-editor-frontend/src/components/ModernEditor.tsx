@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSelectionStore, useMediaStore, useWorkflowStore } from '@/stores';
-import MediaLibraryPanel from './MediaLibraryPanel';
 import { ProcessingResult, MediaFile, SelectionArea, MaskData, UploadedMediaFile } from '@/types/media';
 import { Step, EditorMode } from '@/types/workflow';
 
@@ -45,7 +44,6 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
   editorPrompt,
 }) => {
   const [currentActiveTool, setCurrentActiveTool] = useState(activeToolProp || 'select');
-  const [isMediaPanelOpen, setIsMediaPanelOpen] = useState(false);
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const [canvasStyle, setCanvasStyle] = useState<React.CSSProperties>({
     position: 'absolute',
@@ -86,8 +84,6 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
   });
 
   const { workflowId, steps, stepUploadedMediaFiles, stepNodeMap, graphSpec } = useWorkflowStore();
-
-  const toggleMediaPanel = useCallback(() => setIsMediaPanelOpen(prev => !prev), []);
 
 
 
@@ -181,12 +177,18 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
   // Strict rules: step.show_masks, editor_mode === 'preview', or graphSpec node.metadata.preview_only
   const showOverlays = useMemo(() => {
     try {
+      // Force overlays/interactions when the user explicitly chose a drawing tool
+      if (activeToolProp && activeToolProp !== 'select') return true;
+
       // 1) Editor mode override
       const mode = (editorMode || '').toString();
       if (mode === 'preview') return false;
 
-      // 2) Step-level toggle if present
+      // If the step requires editor input, default to allowing overlays
       const step = steps?.find(s => s.id === currentStepId);
+      if (step?.requires_editor_input) return true;
+
+      // 2) Step-level toggle if present
       if (typeof (step as any)?.show_masks === 'boolean') {
         return (step as any).show_masks === true;
       }
@@ -219,7 +221,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     } catch {
       return true;
     }
-  }, [editorMode, steps, currentStepId, graphSpec, stepNodeMap, currentMedia?.serverFilePath, currentMedia?.file_path, currentMedia?.url]);
+  }, [activeToolProp, editorMode, steps, currentStepId, graphSpec, stepNodeMap, currentMedia?.serverFilePath, currentMedia?.file_path, currentMedia?.url]);
 
   // Helper: find the step id that owns the current media
   const currentMediaStepId = useMemo(() => {
@@ -329,7 +331,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
         clearTimeout(timer2);
       };
     }
-  }, [currentMedia?.id, isMediaPanelOpen]);
+  }, [currentMedia?.id]);
 
   // Fallback: also listen on window in case focus is lost
   useEffect(() => {
@@ -486,31 +488,10 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
           <Toolbar 
             activeTool={currentActiveTool} 
             onToolChange={handleToolChange} 
-            onToggleMediaPanel={toggleMediaPanel} 
+            onToggleMediaPanel={() => {}} 
             disabled={false} 
           />
         </div>
-        {isMediaPanelOpen && (
-          <div className="absolute top-0 left-20 w-72 h-full bg-gray-800 dark:bg-gray-900 border-r border-gray-700 dark:border-gray-800 flex-shrink-0 overflow-y-auto z-10">
-            <MediaLibraryPanel 
-              steps={steps}
-              stepUploadedMediaFiles={stepUploadedMediaFiles}
-              currentEditorStepId={currentStepId} 
-              activeMedia={(() => {
-                if (!currentMedia?.id) return null;
-                // Find the step that contains the current media id
-                const map = stepUploadedMediaFiles || {};
-                for (const sid of Object.keys(map)) {
-                  if (map[sid]?.[currentMedia.id]) {
-                    return { stepId: sid, mediaId: currentMedia.id };
-                  }
-                }
-                // Fallback to the editor step
-                return { stepId: currentStepId, mediaId: currentMedia.id };
-              })()}
-            />
-          </div>
-        )}
         <div
           ref={editorContainerRef}
           className="flex-1 bg-gray-100 dark:bg-gray-900 flex"

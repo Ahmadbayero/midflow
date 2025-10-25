@@ -23,23 +23,23 @@ const HomePage = () => {
   };
   
   return (
-    <main className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
+    <main className="min-h-screen flex flex-col bg-gray-900">
       <Header onReset={handleReset} />
       
       <div className="flex-1 flex flex-col justify-center py-12">
         <div className="container mx-auto px-4 max-w-5xl">
           {/* Hero Section - Minimal and Centered */}
           <div className="text-center mb-12">
-            <div className="inline-flex items-center justify-center w-16 h-16 mb-6 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-2xl shadow-lg">
-              <Sparkles className="w-8 h-8 text-white" />
+            <div className="inline-flex items-center justify-center w-16 h-16 mb-6 bg-gray-800 rounded-2xl shadow-lg">
+              <Sparkles className="w-8 h-8 text-gray-200" />
             </div>
             
-            <h1 className="text-4xl md:text-5xl font-bold text-gray-900 dark:text-white mb-4">
-              AI Media Editor
+            <h1 className="text-4xl md:text-5xl font-bold text-white mb-4">
+              Build AI Media Workflows
             </h1>
             
-            <p className="text-lg md:text-xl text-gray-600 dark:text-gray-400 max-w-2xl mx-auto">
-              Describe any media editing task in plain English. We'll create and execute the perfect workflow.
+            <p className="text-lg md:text-xl text-gray-400 max-w-2xl mx-auto">
+              Create image and video editing pipelines with AI. Combine models, automate steps, and bring your ideas to life with mediaFlow.
             </p>
           </div>
           
@@ -49,32 +49,32 @@ const HomePage = () => {
           {/* Simple feature grid */}
           <div className="mt-20 grid md:grid-cols-3 gap-6 max-w-4xl mx-auto">
             <div className="text-center p-6">
-              <div className="inline-flex items-center justify-center w-12 h-12 mb-4 bg-indigo-100 dark:bg-indigo-900/50 rounded-xl">
-                <Wand2 className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
+              <div className="inline-flex items-center justify-center w-12 h-12 mb-4 bg-gray-800 rounded-xl">
+                <Wand2 className="w-6 h-6 text-gray-300" />
               </div>
-              <h3 className="font-semibold text-gray-900 dark:text-white mb-2">AI-Powered</h3>
-              <p className="text-sm text-gray-600 dark:text-gray-400">
-                Natural language understanding creates custom workflows instantly
+              <h3 className="font-semibold text-white mb-2">Visual Workflow Builder</h3>
+              <p className="text-sm text-gray-400">
+                Describe your goal or drag steps. mediaFlow plans and wires the right tools.
               </p>
             </div>
             
             <div className="text-center p-6">
-              <div className="inline-flex items-center justify-center w-12 h-12 mb-4 bg-purple-100 dark:bg-purple-900/50 rounded-xl">
-                <Image className="w-6 h-6 text-purple-600 dark:text-purple-400" />
+              <div className="inline-flex items-center justify-center w-12 h-12 mb-4 bg-gray-800 rounded-xl">
+                <Image className="w-6 h-6 text-gray-300" />
               </div>
-              <h3 className="font-semibold text-gray-900 dark:text-white mb-2">Any Media Type</h3>
-              <p className="text-sm text-gray-600 dark:text-gray-400">
-                Works with images and videos, batch processing supported
+              <h3 className="font-semibold text-white mb-2">Images and Video</h3>
+              <p className="text-sm text-gray-400">
+                Mix image and video models in one pipeline. Batch-ready and scalable.
               </p>
             </div>
             
             <div className="text-center p-6">
-              <div className="inline-flex items-center justify-center w-12 h-12 mb-4 bg-green-100 dark:bg-green-900/50 rounded-xl">
-                <Scissors className="w-6 h-6 text-green-600 dark:text-green-400" />
+              <div className="inline-flex items-center justify-center w-12 h-12 mb-4 bg-gray-800 rounded-xl">
+                <Scissors className="w-6 h-6 text-gray-300" />
               </div>
-              <h3 className="font-semibold text-gray-900 dark:text-white mb-2">Smart Editing</h3>
-              <p className="text-sm text-gray-600 dark:text-gray-400">
-                Advanced segmentation, detection, and automated processing
+              <h3 className="font-semibold text-white mb-2">Composable AI Models</h3>
+              <p className="text-sm text-gray-400">
+                Choose providers and models per step with previews and fine-grained controls.
               </p>
             </div>
           </div>

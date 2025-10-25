@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthProvider';
 import { createWorkflowFromTask } from '@/services/workflowActions';
+import { QuotaModal } from '@/components/workflow/QuotaModal';
 import {
   Sparkles,
   ArrowRight,
@@ -19,6 +20,7 @@ export const TaskInputForm = () => {
   const [userTask, setUserTask] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [guestTrialUsed, setGuestTrialUsed] = useState(false);
+  const [quotaModal, setQuotaModal] = useState<{ visible: boolean; title: string; message: string; showSignIn: boolean; showBuy: boolean }>({ visible: false, title: '', message: '', showSignIn: false, showBuy: false });
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -61,13 +63,23 @@ export const TaskInputForm = () => {
       const saved = await createWorkflowFromTask(task);
       router.push(`/workflows/${saved.id}`);
     } catch (error) {
-      console.error('Error creating workflow:', error);
       const msg = (error as Error)?.message || 'Could not create a new workflow.';
-      // Redirect to auth page when saving requires login
-      if (/Authentication required/i.test(msg) || /401/.test(msg)) {
+      const isCredits = /insufficient credits/i.test(msg) || /forbidden/i.test(msg) || /403/.test(msg);
+      if (isCredits) {
+        // Avoid noisy stack trace: show modal and do not log the Error object
+        setQuotaModal({
+          visible: true,
+          title: 'Out of credits',
+          message: msg || 'Insufficient credits. Upgrade to continue.',
+          showSignIn: !session,
+          showBuy: !!session,
+        });
+      } else if (/Authentication required/i.test(msg) || /401/.test(msg)) {
         const next = encodeURIComponent('/');
         router.push(`/auth?next=${next}`);
       } else {
+        // Log concise message only to avoid full stack trace in console
+        console.error('Error creating workflow:', msg);
         alert(msg);
       }
       setIsSubmitting(false);
@@ -99,6 +111,7 @@ export const TaskInputForm = () => {
   ];
 
   return (
+    <>
     <div className="w-full max-w-3xl mx-auto">
       <form onSubmit={handleSubmit} className="relative">
         <div className="relative bg-white dark:bg-gray-800 rounded-2xl shadow-xl border border-gray-200 dark:border-gray-700">
@@ -162,5 +175,23 @@ export const TaskInputForm = () => {
         ))}
       </div>
     </div>
+    <QuotaModal
+      visible={quotaModal.visible}
+      title={quotaModal.title}
+      message={quotaModal.message}
+      showSignIn={quotaModal.showSignIn}
+      showBuy={quotaModal.showBuy}
+      onClose={() => setQuotaModal(m => ({ ...m, visible: false }))}
+      onSignIn={quotaModal.showSignIn ? () => {
+        setQuotaModal(m => ({ ...m, visible: false }));
+        const next = encodeURIComponent('/');
+        router.push(`/auth?next=${next}`);
+      } : undefined}
+      onBuy={quotaModal.showBuy ? () => {
+        setQuotaModal(m => ({ ...m, visible: false }));
+        router.push('/dashboard?purchase=credits');
+      } : undefined}
+    />
+    </>
   );
 };

@@ -56,9 +56,24 @@ export const useWorkflowEditor = ({
 
     // Resolve the most up-to-date step from the global store by id to avoid using a stale step object
     const storeSteps = useWorkflowStore.getState().steps;
-    const latestStep = (storeSteps && storeSteps.length > 0
+    const storedStep = (storeSteps && storeSteps.length > 0
       ? storeSteps.find(s => s.id === step.id)
-      : undefined) || steps.find(s => s.id === step.id) || step;
+      : undefined) || steps.find(s => s.id === step.id);
+
+    // Prefer the stored step to preserve id and other fields, but merge editor overrides
+    // If the incoming step requests editor input (manual override) while the stored step does not,
+    // merge requires_editor_input/editor_mode/editor_prompt so the editor tools activate.
+    let latestStep: Step = storedStep || step;
+    const incomingWantsEditor = !!step.requires_editor_input || !!step.editor_mode;
+    const storedAllowsEditor = !!(latestStep.requires_editor_input) || !!(latestStep.editor_mode);
+    if (incomingWantsEditor && !storedAllowsEditor) {
+      latestStep = {
+        ...latestStep,
+        requires_editor_input: true,
+        editor_mode: step.editor_mode || 'multi_area_selection',
+        editor_prompt: step.editor_prompt || latestStep.editor_prompt,
+      } as Step;
+    }
 
     console.log(`[useWorkflowEditor] Opening editor for step: "${latestStep.title}", media: "${mediaToEdit.name}" (ID: ${mediaToEdit.id})`);
     console.log('[useWorkflowEditor] Step selections/preloaded snapshot:', {

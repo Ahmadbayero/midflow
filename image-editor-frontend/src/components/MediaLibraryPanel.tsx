@@ -94,28 +94,27 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
   };
 
   return (
-    <div className="h-full overflow-y-auto scrollbar-thin scrollbar-thumb-gray-600 scrollbar-track-gray-800">
+    <div className="h-full overflow-y-auto scrollbar-thin scrollbar-thumb-gray-600 scrollbar-track-gray-800 p-3 md:p-4 space-y-4">
       {stepsWithMedia.map((step, stepIndex) => {
         const mediaInStep = Object.values(stepUploadedMediaFiles[step.id] || {});
         if (mediaInStep.length === 0) return null;
 
         return (
-          <div key={step.id} className="mb-6">
-            <h4 className="text-sm font-semibold text-gray-300 mb-2 px-1 sticky top-0 bg-gray-800 dark:bg-gray-900 py-2 z-10">
+          <div key={step.id} className="mb-4">
+            <h4 className="text-sm font-semibold text-gray-200 mb-2 px-3 sticky top-0 bg-gray-900 py-2 z-10 border-b border-gray-700">
               {step.title || `Step ${steps.findIndex(s => s.id === step.id) + 1}`}
             </h4>
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-3 gap-2 px-1">
+            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-3 gap-3 px-3">
               {mediaInStep.map((media) => {
                 // 'media' here is an UploadedMediaFile object
                 const isCurrentlyActive = activeMedia?.stepId === step.id && activeMedia?.mediaId === media.id;
                 return (
                   <div
                     key={media.id} // media.id is UploadedMediaFile.id
-                    className={`aspect-square rounded-md border-2 overflow-hidden cursor-pointer 
-                                bg-gray-700 hover:opacity-80 transition-opacity
+                    className={`aspect-square rounded-md border-2 overflow-hidden cursor-pointer bg-gray-800 shadow-sm transition-all
                                 ${isCurrentlyActive
-                                  ? 'border-blue-500 shadow-lg ring-2 ring-blue-500 ring-offset-2 ring-offset-gray-800'
-                                  : 'border-transparent hover:border-gray-500'}`}
+                                  ? 'border-emerald-500 ring-2 ring-emerald-500 ring-offset-2 ring-offset-gray-900'
+                                  : 'border-gray-700 hover:border-gray-500 hover:shadow-md'}`}
                     onClick={(e) => {
                       e.preventDefault();
                       const selectedFile = stepUploadedMediaFiles[step.id]?.[media.id];

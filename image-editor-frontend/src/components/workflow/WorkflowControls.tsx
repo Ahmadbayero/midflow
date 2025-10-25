@@ -51,7 +51,7 @@ export default function WorkflowControls(props: Props) {
   return (
     <div className="mb-8">
       <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 mb-3">Your Workflow Plan</h2>
-      <div className="flex items-center gap-2 p-1.5 bg-white/5 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 rounded-xl shadow-sm" ref={dropdownRef}>
+      <div className="flex items-center gap-2 p-1.5 bg-gray-900/60 border border-gray-800 rounded-xl shadow-sm" ref={dropdownRef}>
         <input
           type="text"
           value={currentRequest}
@@ -61,7 +61,7 @@ export default function WorkflowControls(props: Props) {
           className="flex-grow py-3 px-4 bg-transparent text-md text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-0 border-0 placeholder:text-gray-400 dark:placeholder:text-gray-500 placeholder:italic"
           disabled={isLoading}
         />
-        <div className="relative flex items-center rounded-lg shadow-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-70 transition-colors duration-150">
+        <div className="relative flex items-center rounded-lg shadow-md bg-gray-700 hover:bg-gray-600 disabled:opacity-70 transition-colors duration-150">
           <Button
             onClick={onPrimaryAction}
             disabled={primaryDisabled}
@@ -79,7 +79,7 @@ export default function WorkflowControls(props: Props) {
             size="icon"
             disabled={isLoading}
             onClick={onToggleDropdown}
-            className="p-3 text-white rounded-r-md rounded-l-none border-l border-indigo-500 hover:bg-indigo-700/80 bg-transparent hover:bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 h-full"
+            className="p-3 text-white rounded-r-md rounded-l-none border-l border-gray-600 hover:bg-gray-600/80 bg-transparent hover:bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 h-full"
             aria-label="Select workflow action"
           >
             <ChevronDownIcon size={20} />

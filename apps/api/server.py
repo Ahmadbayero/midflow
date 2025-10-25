@@ -5,9 +5,10 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import STATIC_DIR
 from app.routers import core, ai, vision, auth, workflows, admin
+from app.routers import image_gen
 from app.routers import uploads
 
-app = FastAPI(title="SelectionTool API", version="0.2.0")
+app = FastAPI(title="mediaFlow API", version="0.2.0")
 
 # CORS for local dev; tighten in production
 app.add_middleware(
@@ -26,6 +27,7 @@ app.include_router(core.router)
 app.include_router(auth.router)
 app.include_router(ai.router)
 app.include_router(vision.router)
+app.include_router(image_gen.router)
 app.include_router(uploads.router)
 app.include_router(workflows.router)
 app.include_router(admin.router)
@@ -44,7 +46,7 @@ def custom_openapi():
     openapi_schema = get_openapi(
         title=app.title,
         version=app.version,
-        description="SelectionTool API",
+        description="mediaFlow API",
         routes=app.routes,
     )
     components = openapi_schema.setdefault("components", {})

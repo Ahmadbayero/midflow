@@ -1,0 +1,74 @@
+import { NextRequest, NextResponse } from 'next/server'
+
+export const maxDuration = 600 // 10 minutes
+export const dynamic = 'force-dynamic'
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = await request.json()
+
+    // Acquire token from Supabase cookie or Authorization header
+    let token =
+      request.cookies.get('sb-access-token')?.value ||
+      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '')
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    const guestRef = request.cookies.get('guest_ref')?.value || ''
+    if (guestRef) headers['Cookie'] = `guest_ref=${guestRef}`
+
+    // Queue Celery cutouts batch task
+    const queueResp = await fetch(`${API_BASE}/v1/vision/apply-cutouts-with-masks-batch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        batch_data: body?.batch_data || [],
+        keep_selection: !!body?.keep_selection,
+        workflow_id: body?.workflow_id || null,
+        step_id: body?.step_id || null,
+      }),
+      signal: AbortSignal.timeout(20000),
+    })
+    const queueText = await queueResp.text()
+    let queued: any
+    try { queued = JSON.parse(queueText) } catch { queued = { message: queueText } }
+    if (!queueResp.ok || !queued?.task_id) {
+      const errMsg = queued?.detail || queued?.error || 'Failed to queue cutouts task'
+      return NextResponse.json({ success: false, message: errMsg, error: errMsg }, { status: queueResp.status || 500 })
+    }
+
+    // Poll task status until completion
+    const taskId = queued.task_id as string
+    const start = Date.now()
+    const timeoutMs = 9 * 60 * 1000 // 9 minutes
+    let statusPayload: any = null
+    while (Date.now() - start < timeoutMs) {
+      const s = await fetch(`${API_BASE}/v1/tasks/${taskId}`, { signal: AbortSignal.timeout(15000), headers })
+      statusPayload = await s.json()
+      if (statusPayload.state === 'SUCCESS' && statusPayload.result) break
+      if (statusPayload.state === 'FAILURE') break
+      await new Promise(r => setTimeout(r, 1200))
+    }
+
+    if (!statusPayload) {
+      return NextResponse.json({ success: false, message: 'Cutouts timed out' }, { status: 504 })
+    }
+
+    let resultPayload: any = statusPayload
+    if (statusPayload?.state === 'SUCCESS' && statusPayload?.result) {
+      resultPayload = statusPayload.result
+    }
+
+    if (resultPayload?.success) {
+      return NextResponse.json({ success: true, ...resultPayload }, { status: 200 })
+    }
+
+    const errMsg = resultPayload?.error || resultPayload?.detail || 'Failed to process cutouts'
+    return NextResponse.json({ success: false, message: errMsg, error: errMsg, ...(resultPayload || {}) }, { status: 500 })
+  } catch (error: any) {
+    console.error('[API Route] Error in vision/apply-cutouts-with-masks-batch route:', error)
+    return NextResponse.json({ success: false, error: error?.message || 'Invalid request' }, { status: 400 })
+  }
+}

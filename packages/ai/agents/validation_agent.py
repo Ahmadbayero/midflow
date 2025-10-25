@@ -51,18 +51,15 @@ You understand workflow semantics, media processing pipelines, and user intent. 
    - Input steps must have required parameter values
    - Steps should be in logical order
 
-2. **Selection Requirements**:
-   - Check if `step.requires_editor_input` is true
-   - If required AND no selections exist, this is typically a blocker
-   - EXCEPTIONS for background removal/cutout flows:
-     - If at least one verified selection exists (an exemplar) but some images are missing selections, this is NOT a blocker.
-       The executor will auto-generate masks for missing images using the exemplar (even if the plan lacks an explicit `auto_mask_and_select` node). Add a suggestion instead of blocking.
-     - If no exemplar exists (zero selections overall) and selections are required for the exemplar, this IS a blocker. Ask the user to draw at least one selection.
-   - Use `step_contexts[step_id].has_selections` and `selection_count` to check
+2. **Selection Requirements:**
+   - Check if `step.requires_editor_input` is true.
+   - If required AND no selections exist, this is a blocker unless the step is explicitly marked optional.
+   - Auto-masking is disabled in the MVP. Do NOT assume missing selections will be auto-generated or that background removal can proceed without user selections.
+   - If the step is required and only a subset of `allowed_media_ids` have selections, treat this as a BLOCKER (every uploaded/allowed image must have a selection).
+   - Use `step_contexts[step_id].has_selections` and `selection_count` to check.
    - Also use per-media maps when present:
      - `selections_by_media`: mediaId -> selection count
      - `verified_masks_by_media`: mediaId -> verified mask count (RLE or binary mask path)
-     - Prefer an exemplar image with the highest `verified_masks_by_media` (>0) and consider images with 0 as auto-mask targets
 
 3. **Media Availability**:
    - Verify upload steps have media: `step_contexts[step_id].has_media == true`
@@ -104,7 +101,7 @@ You must return a JSON object matching the ValidationResult schema:
 - Only include blockers that PREVENT execution from succeeding
 - Be specific about which step and what action is needed
 - Provide actionable suggestions (e.g., "Upload at least 1 image" not "Missing media")
-- If a step can be auto-handled (e.g., auto-masking when no selections), don't block on it
+- Auto-masking is disabled in the MVP. If a required selection is missing, treat it as a blocker (unless the step is optional)
 - **DO NOT block on mediaId mismatches** - the frontend filters these out before sending data to you
 - Focus on missing required inputs (media, selections, parameters), not data consistency
 
@@ -121,9 +118,9 @@ Step Contexts:
 Analysis:
 - Upload has media ✓
 - Editor step is marked "Optional" and has no selections
-- Graph likely has auto_mask_and_select that can work without manual selections
+- Auto-masking is disabled in the MVP; however, the step is optional, so this should not block execution
 - User intent is just "remove background" (no specific requirements)
-- DECISION: READY (auto-mask will handle it)
+- DECISION: READY (optional selection; proceed)
 
 Output:
 {
@@ -188,8 +185,8 @@ Output:
 ```
 
 **Important Guidelines:**
-- **Prefer allowing execution** when the graph can self-heal (e.g., auto-detection)
-- **Block only when user input is strictly required** (missing uploads, required exemplars)
+- **Prefer allowing execution** when the graph can self-heal (e.g., auto-detection). However, auto-masking is disabled in this product; do NOT assume auto-selection will run.
+- **Block when user input is strictly required** (missing uploads, required exemplars, or missing selections on any allowed image for required editor steps)
 - **Be conversational and helpful** in suggestions
 - **Trust the input data** - it has already been sanitized by the frontend
 - **Consider the workflow intent** when deciding if something is truly blocking
@@ -435,6 +432,37 @@ async def validate_workflow_execution(
     contexts_compact = _compact_step_contexts(step_contexts or {}, included_step_ids)
     graph_summary = _summarize_graph(graph_spec or {})
     step_node_map_compact = _compact_step_node_map(step_node_map or {}, included_step_ids)
+
+    # Deterministic pre-check: required editor steps must have selections for ALL allowed media
+    # Auto-masking is disabled, so partial selections are not allowed to proceed.
+    try:
+        precheck_blockers = []
+        for s in steps_compact["steps"]:
+            if s.get("requires_editor_input") is True:
+                sid = s.get("id")
+                ctx = contexts_compact.get(sid) or {}
+                allowed = ctx.get("allowed_media_ids") or []
+                if allowed:
+                    sel_map = ctx.get("selections_by_media") or {}
+                    missing = [mid for mid in allowed if int(sel_map.get(str(mid), 0) or 0) <= 0]
+                    if missing:
+                        precheck_blockers.append({
+                            "step_id": sid or "editor_step",
+                            "step_title": s.get("title", "Editor Input"),
+                            "issue": f"Selections required for all images ({len(allowed) - len(missing)} of {len(allowed)} have selections)",
+                            "suggestion": "Open the editor for this step and draw a selection on each image to continue",
+                        })
+        if precheck_blockers:
+            return ValidationResult(
+                ready=False,
+                blockers=precheck_blockers,
+                warnings=[],
+                suggestions=[],
+                summary="Selections missing on one or more images in a required step",
+            )
+    except Exception:
+        # Fail open to LLM-based validation if pre-check encounters unexpected shape
+        pass
 
     payload = {
         "workflow_intent": trimmed_intent,

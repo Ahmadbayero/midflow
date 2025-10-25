@@ -45,7 +45,7 @@ export function NewWorkflowDialog({
           type="text"
           value={newTask}
           onChange={(e) => onTaskChange(e.target.value)}
-          placeholder="e.g. Remove backgrounds from product photos"
+          placeholder="Describe your media editing task in details"
           className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
           disabled={creating}
           onKeyDown={(e) => {

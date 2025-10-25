@@ -124,6 +124,8 @@ def _register_celery_tool(spec: ToolSpec) -> None:
         for k, v in kwargs.items():
             dest = pm.get(k, k)
             celery_kwargs[dest] = v
+        # Drop unsupported top-level args broadly used by executor context but not by Celery tasks
+        celery_kwargs.pop("run_id", None)
         task = celery_app.send_task(task_name, kwargs=celery_kwargs)
         res = await await_celery(task.id)
         if not isinstance(res, dict) or not res.get("success", True):
@@ -180,7 +182,7 @@ def _register_celery_tool(spec: ToolSpec) -> None:
 def _register_registry_tools() -> None:
     """Register selected tools from the registry. For now, focus on new tools only to avoid name collisions."""
     reg = get_registry()
-    wanted = {"vision.model_edit"}
+    wanted = {"vision.model_edit", "image.gen.inpaint_batch"}
     for spec in reg.list():
         if spec.name in wanted:
             _register_celery_tool(spec)

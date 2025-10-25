@@ -138,25 +138,43 @@ async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
  * @param llmModel Optional LLM model to use
  * @returns A promise that resolves to a workflow response
  */
-export async function generateWorkflow(task: string, llmModel = 'gpt-4.1'): Promise<WorkflowResponse> {
+export async function generateWorkflow(task: string, llmModel?: string): Promise<WorkflowResponse> {
   try {
     const response = await authFetch('/api/workflow/generate', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        task,
-        llm_model: llmModel,
-        session_id: `session_${Date.now()}`, // Generate a unique session ID
-      }),
+      body: JSON.stringify((() => {
+        const payload: any = {
+          task,
+          session_id: `session_${Date.now()}`, // Generate a unique session ID
+        };
+        if (llmModel) payload.llm_model = llmModel;
+        return payload;
+      })()),
     });
 
+    const text = await response.text();
     if (!response.ok) {
+      let body: any = { message: text };
+      try { body = JSON.parse(text) } catch {}
+      if (response.status === 403) {
+        const msg = body?.message || body?.detail || 'Insufficient credits. Upgrade to continue.';
+        return {
+          success: false,
+          message: msg,
+          error: msg,
+          workflow_id: '',
+          workflow_name: '',
+          steps: [],
+        };
+      }
       throw new Error(`HTTP error! status: ${response.status}`);
     }
 
-    const data = await response.json();
+    let data: any;
+    try { data = JSON.parse(text) } catch { data = { success: false, message: 'Invalid JSON response' } }
     return data;
   } catch (error) {
     console.error('Error generating workflow:', error);
@@ -208,6 +226,10 @@ export async function manualSegment(req: ManualSegmentRequest, signal?: AbortSig
     if (!resp.ok) {
       let errData: any
       try { errData = JSON.parse(text) } catch { errData = { message: text } }
+      if (resp.status === 403) {
+        const msg = errData?.message || errData?.detail || 'Insufficient credits. Upgrade to continue.'
+        return { success: false, message: msg, error: msg }
+      }
       return {
         success: false,
         message: errData?.message || `HTTP ${resp.status}`,
@@ -320,12 +342,26 @@ export async function refineWorkflow(payload: WorkflowRefinementRequestPayload):
       }),
     });
 
+    const text = await response.text();
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({ message: `HTTP error! status: ${response.status}` }));
-      throw new Error(errorData.message || `HTTP error! status: ${response.status}`);
+      let body: any;
+      try { body = JSON.parse(text) } catch { body = { message: text } }
+      if (response.status === 403) {
+        const msg = body?.message || body?.detail || 'Insufficient credits. Upgrade to continue.';
+        return {
+          success: false,
+          message: msg,
+          error: msg,
+          workflow_id: '',
+          workflow_name: '',
+          steps: payload.current_workflow_steps || [],
+        };
+      }
+      throw new Error(body?.message || `HTTP error! status: ${response.status}`);
     }
 
-    const data = await response.json();
+    let data: any;
+    try { data = JSON.parse(text) } catch { data = { success: false, message: 'Invalid JSON response' } }
     return data;
   } catch (error) {
     console.error('Error refining workflow:', error);
@@ -357,7 +393,7 @@ export async function executeWorkflowStep(
   uploadedFiles: any[] = [],
   inputValues: Record<string, string> = {},
   previousResults: StepExecutionResult[] = [],
-  llmModel = 'gpt-4.1'
+  llmModel?: string
 ): Promise<WorkflowExecuteResponse> {
   try {
     const request: WorkflowExecuteRequest = {
@@ -366,8 +402,8 @@ export async function executeWorkflowStep(
       uploaded_files: uploadedFiles,
       input_values: inputValues,
       previous_results: previousResults,
-      llm_model: llmModel,
     };
+    if (llmModel) request.llm_model = llmModel;
 
     const response = await authFetch('/api/workflow/execute', {
       method: 'POST',
@@ -404,15 +440,15 @@ export async function executeWorkflowStep(
 export async function executeWorkflow(
   workflowId: string,
   workflowData: any[],
-  llmModel = 'gpt-4.1',
+  llmModel?: string,
   options?: { refinement_request?: string; previous_graph_spec?: any; graph_spec?: any }
 ): Promise<WorkflowFullExecuteResponse> {
   try {
     const request: any = {
       workflow_id: workflowId,
       workflow_data: workflowData,
-      llm_model: llmModel,
     };
+    if (llmModel) request.llm_model = llmModel;
     if (options?.refinement_request) request.refinement_request = options.refinement_request;
     if (options?.previous_graph_spec) request.previous_graph_spec = options.previous_graph_spec;
     if (options?.graph_spec) request.graph_spec = options.graph_spec;
@@ -429,7 +465,10 @@ export async function executeWorkflow(
     if (!response.ok) {
       let body: any;
       try { body = JSON.parse(text) } catch { body = { message: text } }
-      const msg = body?.message || body?.detail || `HTTP ${response.status}`;
+      const isCredits = response.status === 403;
+      const msg = isCredits
+        ? (body?.message || body?.detail || 'Insufficient credits. Upgrade to continue.')
+        : (body?.message || body?.detail || `HTTP ${response.status}`);
       console.error('[executeWorkflow] Proxy error:', { status: response.status, body });
       return {
         success: false,
@@ -576,33 +615,30 @@ export async function autoMaskAndSelect(request: AutoMaskAndSelectRequest): Prom
       },
       body: JSON.stringify(request),
     });
-
-    console.log('Response status:', response.status, 'ok:', response.ok);
-    console.log('Response headers:', Object.fromEntries(response.headers.entries()));
-    
-    // Get response text first to debug what we're actually receiving
     const responseText = await response.text();
-    console.log('Raw response text:', responseText.substring(0, 500)); // First 500 chars to avoid flooding console
-    
     if (!response.ok) {
-      // Try to parse error response
       let errorData;
       try {
         errorData = JSON.parse(responseText);
       } catch {
         errorData = { message: `HTTP error! status: ${response.status}`, detail: responseText };
       }
-      console.error('Error response data:', errorData);
+      if (response.status === 403) {
+        const msg = errorData?.message || errorData?.detail || 'Insufficient credits. Upgrade to continue.';
+        return {
+          success: false,
+          suggestions: [],
+          message: msg,
+          error: msg,
+        };
+      }
       throw new Error(errorData.message || errorData.detail || `HTTP error! status: ${response.status}`);
     }
 
-    // Parse successful response
     let data;
     try {
       data = JSON.parse(responseText);
-      console.log('Parsed response data:', data);
     } catch (e) {
-      console.error('Failed to parse response as JSON:', e);
       throw new Error('Invalid JSON response from server');
     }
     return data;

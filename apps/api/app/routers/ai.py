@@ -1,4 +1,4 @@
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 import os
 import logging
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -25,10 +25,9 @@ from ..db import db_enabled, db_insert, db_update, now_iso
 from ..redis_client import ensure_defaults, get_credits, consume_credits, publish_event, get_events, set_paused, is_paused
 from ai.executor.orchestrator import (
     execute_batch_cutouts_with_masks,
-    execute_auto_mask_and_cutout,
     CreditIface,
 )
-from ai.agents.planner_v2 import build_scatter_auto_mask_cutout_plan
+from ai.agents.planner_v2 import build_scatter_inpaint_plan
 from ai.agents.plan_v2_llm import build_plan_v2_with_llm, build_plan_v2_from_steps, PlanV2PlannerDeps
 from ai.executor.materializer import execute_plan_v2, execute_plan_v2_generic, execute_plan_v2_dag
 from ai.executor.tool_registry import get_registry
@@ -45,6 +44,29 @@ logger = logging.getLogger(__name__)
 
 # Feature flag: disable legacy workflow endpoints by default
 LEGACY_API_ENABLED = (os.getenv("ENABLE_LEGACY_API", "").strip().lower() in {"1", "true", "yes"})
+
+# MVP allowlist and plan validator
+MVP_ALLOWED_TOOLS = {
+    "vision.apply_cutouts_with_masks",
+    "vision.apply_cutouts_with_masks_batch",
+    "image.gen.inpaint_batch",
+}
+
+def _validate_mvp_plan(pv2: PlanV2) -> Tuple[bool, Optional[str]]:
+    try:
+        # Node type gate
+        for n in pv2.graph.nodes:
+            t = getattr(n, "type", None)
+            if t not in {"scatter", "tool", "gather", "export"}:
+                return False, f"Unsupported node type: {t}"
+            if t == "tool":
+                tool_name = getattr(n, "tool", None)
+                if not isinstance(tool_name, str) or tool_name not in MVP_ALLOWED_TOOLS:
+                    return False, f"Tool not allowed: {tool_name}"
+        # Allow any combination of inpaint and cutout tools. Some flows are inpaint-only; others may be cutout-only by request.
+        return True, None
+    except Exception as e:
+        return False, str(e)
 
 
 @router.get("/models")
@@ -427,68 +449,8 @@ def ai_orchestrate_batch_cutouts(payload: OrchestrateBatchCutoutsRequest, reques
 
 @router.post("/orchestrate/auto-mask-and-cutout")
 def ai_orchestrate_auto_mask_and_cutout(payload: OrchestrateAutoMaskAndCutoutRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    token = get_bearer_token(authorization)
-    if not token:
-        raise HTTPException(status_code=401, detail="Missing bearer token")
-    claims = verify_any_token(token)
-    sub = claims.get("sub") or None
-    if not sub:
-        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
-
-    # Ensure defaults and preflight credits, but orchestrator will handle exact consumption
-    plan = None
-    try:
-        plan = (
-            (claims.get("user_metadata") or {}).get("plan")
-            or (claims.get("app_metadata") or {}).get("plan")
-        )
-    except Exception:
-        plan = None
-    normalized_plan = (plan or "free").lower()
-    guest_ref = None
-    try:
-        guest_ref = request.cookies.get("guest_ref") if normalized_plan in {"free", "anon", "anonymous"} else None
-    except Exception:
-        guest_ref = None
-    ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
-    cur = get_credits(sub)
-    if cur <= 0:
-        raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
-
-    run_id = payload.run_id or str(uuid.uuid4())
-    iface = CreditIface(get_credits=get_credits, consume_credits=consume_credits)
-    targets = [{"media_id": t.media_id, "image_uri": t.image_uri} for t in payload.targets]
-
-    try:
-        artifacts = execute_auto_mask_and_cutout(
-            owner_id=sub,
-            user_request=payload.user_request,
-            exemplar_image_uri=payload.exemplar_image_uri,
-            exemplar_binary_mask_uri=payload.exemplar_binary_mask_uri,
-            targets=targets,
-            output_uri_template=payload.output_uri_template,
-            credit_iface=iface,
-            workflow_id=payload.workflow_id,
-            step_id=payload.step_id,
-            run_id=run_id,
-            batch_size=16,
-            on_event=_on_event,
-            should_pause=lambda _: is_paused(run_id),
-        )
-        if db_enabled():
-            try:
-                db_update("runs", run_id, {"status": "completed", "updated_at": now_iso()})
-            except Exception:
-                pass
-        return {"success": True, "run_id": run_id, "artifacts": artifacts}
-    except Exception as e:
-        _on_event({"type": "run_error", "message": str(e)})
-        if db_enabled():
-            try:
-                db_update("runs", run_id, {"status": "failed", "error": str(e), "updated_at": now_iso()})
-            except Exception:
-                pass
-        raise HTTPException(status_code=500, detail=str(e))
+    from fastapi import HTTPException
+    raise HTTPException(status_code=410, detail="Disabled in MVP")
 
 
 @router.get("/runs/{run_id}/events")
@@ -513,8 +475,7 @@ def ai_build_auto_mask_cutout_plan(payload: BuildAutoMaskCutoutPlanRequest, auth
     token = get_bearer_token(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
-    plan = build_scatter_auto_mask_cutout_plan(dataset_key=payload.dataset_key or "dataset.assets")
-    return {"plan": plan.model_dump(by_alias=True)}
+    raise HTTPException(status_code=410, detail="Disabled in MVP")
 
 
 @router.post("/planner/build-plan-v2-llm")
@@ -548,31 +509,28 @@ async def ai_build_plan_v2_llm(payload: BuildPlanV2LLMRequest, request: Request,
         raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
     consume_credits(sub, 1)
 
-    # Build deps with tool allowlist + rich tool catalog (from registry unless provided)
+    # Build deps with MVP tool allowlist + rich tool catalog
     tool_catalog = []
     if payload.allowed_tools is not None:
-        allowed_tools = payload.allowed_tools
+        allowed_tools = [t for t in payload.allowed_tools if t in MVP_ALLOWED_TOOLS] or list(MVP_ALLOWED_TOOLS)
     else:
+        allowed_tools = list(MVP_ALLOWED_TOOLS)
         try:
             reg = get_registry()
-            specs = [s for s in reg.list() if getattr(s, "allow_in_planner", True)]
-            allowed_tools = [s.name for s in specs]
-            # Serialize a compact catalog for the LLM
-            for s in specs:
-                tool_catalog.append({
-                    "name": s.name,
-                    "title": s.title,
-                    "description": s.description,
-                    "params_schema": s.params_schema,
-                    "outputs": [{"type": o.type, "description": o.description} for o in (s.outputs or [])],
-                    "tags": s.tags or [],
-                    "batchable": bool(getattr(s, "batchable", False)),
-                })
+            for name in allowed_tools:
+                spec = reg.get(name)
+                if spec:
+                    tool_catalog.append({
+                        "name": spec.name,
+                        "title": spec.title,
+                        "description": spec.description,
+                        "params_schema": spec.params_schema,
+                        "outputs": [{"type": o.type, "description": o.description} for o in (spec.outputs or [])],
+                        "tags": spec.tags or [],
+                        "batchable": bool(getattr(spec, "batchable", False)),
+                    })
         except Exception:
-            allowed_tools = [
-                "vision.auto_mask_and_select",
-                "vision.apply_cutouts_with_masks",
-            ]
+            pass
     deps = PlanV2PlannerDeps(allowed_tools=allowed_tools, dataset_summary=payload.dataset_summary, tool_catalog=tool_catalog)
 
     try:
@@ -583,13 +541,18 @@ async def ai_build_plan_v2_llm(payload: BuildPlanV2LLMRequest, request: Request,
             model=payload.llm_model,
         )
         if isinstance(result, PlanV2):
+            ok, reason = _validate_mvp_plan(result)
+            if not ok:
+                logger.warning("[API] build-plan-v2-llm rejected by MVP validator: %s", reason)
+                fb = build_scatter_inpaint_plan(dataset_key=payload.dataset_key or "dataset.assets")
+                return {"plan": fb.model_dump(by_alias=True), "warning": f"Plan rejected: {reason}"}
             return {"plan": result.model_dump(by_alias=True)}
         # Failed -> fallback to minimal deterministic plan
-        fallback = build_scatter_auto_mask_cutout_plan(dataset_key=payload.dataset_key or "dataset.assets")
+        fallback = build_scatter_inpaint_plan(dataset_key=payload.dataset_key or "dataset.assets")
         return {"plan": fallback.model_dump(by_alias=True), "warning": getattr(result, "reason", "LLM planning failed; returned fallback plan.")}
     except Exception as e:
         # Final fallback
-        fallback = build_scatter_auto_mask_cutout_plan(dataset_key=payload.dataset_key or "dataset.assets")
+        fallback = build_scatter_inpaint_plan(dataset_key=payload.dataset_key or "dataset.assets")
         return {"plan": fallback.model_dump(by_alias=True), "warning": f"LLM planner error: {str(e)}"}
 
 
@@ -627,27 +590,26 @@ async def ai_plan_from_steps(payload: BuildPlanFromStepsRequest, request: Reques
     # Build deps with tool allowlist + rich tool catalog (from registry unless provided)
     tool_catalog = []
     if payload.allowed_tools is not None:
-        allowed_tools = payload.allowed_tools
+        allowed_tools = [t for t in payload.allowed_tools if t in MVP_ALLOWED_TOOLS] or list(MVP_ALLOWED_TOOLS)
     else:
+        # Enforce MVP allowlist
+        allowed_tools = list(MVP_ALLOWED_TOOLS)
         try:
             reg = get_registry()
-            specs = [s for s in reg.list() if getattr(s, "allow_in_planner", True)]
-            allowed_tools = [s.name for s in specs]
-            for s in specs:
-                tool_catalog.append({
-                    "name": s.name,
-                    "title": s.title,
-                    "description": s.description,
-                    "params_schema": s.params_schema,
-                    "outputs": [{"type": o.type, "description": o.description} for o in (s.outputs or [])],
-                    "tags": s.tags or [],
-                    "batchable": bool(getattr(s, "batchable", False)),
-                })
+            for name in allowed_tools:
+                spec = reg.get(name)
+                if spec:
+                    tool_catalog.append({
+                        "name": spec.name,
+                        "title": spec.title,
+                        "description": spec.description,
+                        "params_schema": spec.params_schema,
+                        "outputs": [{"type": o.type, "description": o.description} for o in (spec.outputs or [])],
+                        "tags": spec.tags or [],
+                        "batchable": bool(getattr(spec, "batchable", False)),
+                    })
         except Exception:
-            allowed_tools = [
-                "vision.auto_mask_and_select",
-                "vision.apply_cutouts_with_masks",
-            ]
+            pass
     deps = PlanV2PlannerDeps(allowed_tools=allowed_tools, dataset_summary=payload.dataset_summary, tool_catalog=tool_catalog)
 
     try:
@@ -667,9 +629,14 @@ async def ai_plan_from_steps(payload: BuildPlanFromStepsRequest, request: Reques
                             len(result.graph.nodes), len(result.graph.edges))
             except Exception:
                 logger.info("[API] plan-from-steps success (graph stats unavailable)")
+            ok, reason = _validate_mvp_plan(result)
+            if not ok:
+                logger.warning("[API] plan-from-steps rejected by MVP validator: %s", reason)
+                fb = build_scatter_inpaint_plan(dataset_key=payload.dataset_key or "dataset.assets")
+                return {"plan": fb.model_dump(by_alias=True), "warning": f"Plan rejected: {reason}"}
             return {"plan": result.model_dump(by_alias=True)}
         # Fallback on failure
-        fallback = build_scatter_auto_mask_cutout_plan(dataset_key=payload.dataset_key or "dataset.assets")
+        fallback = build_scatter_inpaint_plan(dataset_key=payload.dataset_key or "dataset.assets")
         try:
             logger.info("[API] plan-from-steps fallback nodes=%d edges=%d",
                         len(fallback.graph.nodes), len(fallback.graph.edges))
@@ -678,7 +645,7 @@ async def ai_plan_from_steps(payload: BuildPlanFromStepsRequest, request: Reques
         return {"plan": fallback.model_dump(by_alias=True), "warning": getattr(result, "reason", "Step-first planner failed; returned fallback plan.")}
     except Exception as e:
         # Final fallback
-        fallback = build_scatter_auto_mask_cutout_plan(dataset_key=payload.dataset_key or "dataset.assets")
+        fallback = build_scatter_inpaint_plan(dataset_key=payload.dataset_key or "dataset.assets")
         logger.exception("[API] plan-from-steps error: %s", str(e))
         return {"plan": fallback.model_dump(by_alias=True), "warning": f"Step-first planner error: {str(e)}"}
 
@@ -762,23 +729,21 @@ async def ai_refine_steps(payload: RefineWorkflowRequest, request: Request, auth
             tool_catalog = []
             try:
                 reg = get_registry()
-                specs = [s for s in reg.list() if getattr(s, "allow_in_planner", True)]
-                allowed_tools = [s.name for s in specs]
-                for s in specs:
-                    tool_catalog.append({
-                        "name": s.name,
-                        "title": s.title,
-                        "description": s.description,
-                        "params_schema": s.params_schema,
-                        "outputs": [{"type": o.type, "description": o.description} for o in (s.outputs or [])],
-                        "tags": s.tags or [],
-                        "batchable": bool(getattr(s, "batchable", False)),
-                    })
+                allowed_tools = list(MVP_ALLOWED_TOOLS)
+                for name in allowed_tools:
+                    spec = reg.get(name)
+                    if spec:
+                        tool_catalog.append({
+                            "name": spec.name,
+                            "title": spec.title,
+                            "description": spec.description,
+                            "params_schema": spec.params_schema,
+                            "outputs": [{"type": o.type, "description": o.description} for o in (spec.outputs or [])],
+                            "tags": spec.tags or [],
+                            "batchable": bool(getattr(spec, "batchable", False)),
+                        })
             except Exception:
-                allowed_tools = [
-                    "vision.auto_mask_and_select",
-                    "vision.apply_cutouts_with_masks",
-                ]
+                allowed_tools = list(MVP_ALLOWED_TOOLS)
             deps_planner = PlanV2PlannerDeps(allowed_tools=allowed_tools, dataset_summary=None, tool_catalog=tool_catalog)
 
             try:
@@ -792,6 +757,11 @@ async def ai_refine_steps(payload: RefineWorkflowRequest, request: Request, auth
                 )
                 if isinstance(plan_result, PlanV2):
                     graph_spec = plan_result.model_dump(by_alias=True)
+                    ok, reason = _validate_mvp_plan(plan_result)
+                    if not ok:
+                        logger.warning("[API] refine-steps planner plan rejected: %s", reason)
+                        fb = build_scatter_inpaint_plan(dataset_key="dataset.assets")
+                        graph_spec = fb.model_dump(by_alias=True)
                     try:
                         logger.info(
                             "[API] refine-steps planner success nodes=%d edges=%d",
@@ -801,7 +771,7 @@ async def ai_refine_steps(payload: RefineWorkflowRequest, request: Request, auth
                     except Exception:
                         pass
                 else:
-                    fallback = build_scatter_auto_mask_cutout_plan(dataset_key="dataset.assets")
+                    fallback = build_scatter_inpaint_plan(dataset_key="dataset.assets")
                     graph_spec = fallback.model_dump(by_alias=True)
                     try:
                         logger.info(
@@ -812,7 +782,7 @@ async def ai_refine_steps(payload: RefineWorkflowRequest, request: Request, auth
                     except Exception:
                         pass
             except Exception as e:
-                fallback = build_scatter_auto_mask_cutout_plan(dataset_key="dataset.assets")
+                fallback = build_scatter_inpaint_plan(dataset_key="dataset.assets")
                 graph_spec = fallback.model_dump(by_alias=True)
                 try:
                     logger.exception("[API] refine-steps planner error: %s", str(e))
@@ -866,6 +836,9 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
 
     run_id = payload.run_id or payload.run_ctx.get("id") or str(uuid.uuid4())
     pv2 = PlanV2(**payload.plan)
+    ok, reason = _validate_mvp_plan(pv2)
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"Plan rejected by MVP validator: {reason}")
     dataset_assets = [
         {"media_id": a.media_id, "image_uri": a.image_uri}
         for a in payload.dataset_assets
@@ -926,7 +899,55 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
             except Exception:
                 pass
         logger.info("[API] execute-plan-v2 complete run_id=%s artifacts=%d", run_id, len(artifacts))
-        return {"success": True, "run_id": run_id, "artifacts": artifacts}
+        
+        # Log artifact types for debugging
+        for idx, art in enumerate(artifacts):
+            if isinstance(art, dict):
+                logger.info("[API] execute-plan-v2 artifact[%d]: type=%s", idx, art.get("type"))
+        
+        # Normalize static:// → /static/ for browser rendering in verification preloaded selections
+        def normalize_static_uri(u: str) -> str:
+            if not u or not isinstance(u, str):
+                return u
+            if u.startswith("static://"):
+                return "/static/" + u[len("static://"):].lstrip("/")
+            return u
+        
+        normalized_artifacts = []
+        for art in artifacts:
+            if isinstance(art, dict) and art.get("type") == "ui/verify_auto_masks":
+                meta = art.get("metadata") or {}
+                preloaded = meta.get("preloaded_selections") or []
+                norm_preloaded = []
+                for ps in preloaded:
+                    if not isinstance(ps, dict):
+                        norm_preloaded.append(ps)
+                        continue
+                    bin_path = ps.get("selection_data", {}).get("binary_mask_path") or ps.get("binary_mask_path") or ""
+                    web_path = normalize_static_uri(bin_path)
+                    norm_ps = {
+                        **ps,
+                        "binary_mask_path": web_path,
+                        "selection_data": {
+                            **(ps.get("selection_data") or {}),
+                            "binary_mask_path": web_path,
+                        },
+                    }
+                    norm_preloaded.append(norm_ps)
+                norm_art = {
+                    **art,
+                    "metadata": {**meta, "preloaded_selections": norm_preloaded},
+                }
+                normalized_artifacts.append(norm_art)
+                logger.info("[API] execute-plan-v2 normalized verification artifact with %d preloaded selections", len(norm_preloaded))
+                for idx, ps in enumerate(norm_preloaded[:3]):  # Log first 3
+                    logger.info("[API] execute-plan-v2 preloaded[%d]: mediaId=%s, binary_mask_path=%s", 
+                               idx, ps.get("mediaId"), ps.get("binary_mask_path"))
+            else:
+                normalized_artifacts.append(art)
+        
+        logger.info("[API] execute-plan-v2 returning %d artifacts to frontend", len(normalized_artifacts))
+        return {"success": True, "run_id": run_id, "artifacts": normalized_artifacts}
     except Exception as e:
         logger.exception("[API] execute-plan-v2 error run_id=%s: %s", run_id, str(e))
         _on_event({"type": "run_error", "message": str(e)})

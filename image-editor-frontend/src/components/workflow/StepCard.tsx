@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Step } from '../../types/workflow';
 import { UploadedMediaFile } from '../../types/media'; // Assuming path to UploadedMediaFile
+import { useInpaint } from '../../hooks/useInpaint';
 
 export interface StepCardProps {
   step: Step;
@@ -18,8 +19,10 @@ export interface StepCardProps {
   onSetActiveMediaForStep?: (mediaId: string) => void; // New: Action to set active media for this step
   onFilesChange: (files: File[]) => void; // For new uploads
   onFileDelete?: (fileId: string) => void; // To delete an uploaded file
+  onMediaToggleSelection?: (mediaId: string) => void; // Toggle selection state for Fill outputs
   onActionClick: () => void;
   onOpenEditor?: () => void;
+  onManualMaskCreation?: () => void; // New: For manual mask creation option
   validationError?: string; 
   isEditorOpen?: boolean;
   refiningStepId?: string | null;
@@ -46,8 +49,10 @@ export function StepCard({
   onSetActiveMediaForStep,
   onFilesChange,
   onFileDelete,
+  onMediaToggleSelection,
   onActionClick,
   onOpenEditor,
+  onManualMaskCreation,
   validationError,
   isEditorOpen,
   refiningStepId,
@@ -70,6 +75,68 @@ export function StepCard({
   const [description, setDescription] = useState(step.description);
   const [localType, setLocalType] = useState<Step["component_type"]>(step.component_type);
   // const [uploadedPreviews, setUploadedPreviews] = useState<string[]>([]); // Removed, will use allUploadedMediaFiles directly
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const [previewGroupKey, setPreviewGroupKey] = useState<string | null>(null);
+  // Group media by generation key for Fill step comparisons
+  const previewGroups = useMemo(() => {
+    const items = Array.isArray(mediaFilesForStep) ? mediaFilesForStep.filter((m: any) => !!(m as any)?.before_url) : [];
+    const groups: Record<string, any[]> = {};
+    for (const it of items) {
+      const key = String((it as any)?.gen_group ?? '0');
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(it);
+    }
+    // Order groups ascending by numeric value when possible
+    const entries = Object.entries(groups).sort((a, b) => {
+      const an = Number(a[0]);
+      const bn = Number(b[0]);
+      if (!Number.isNaN(an) && !Number.isNaN(bn)) return an - bn;
+      return String(a[0]).localeCompare(String(b[0]));
+    });
+    return entries;
+  }, [mediaFilesForStep]);
+  const previewMediaGroup = useMemo(() => {
+    const found = previewGroups.find(([k]) => k === previewGroupKey);
+    return found ? (found[1] || []) : [];
+  }, [previewGroups, previewGroupKey]);
+
+  const isFillStep = useMemo(() => {
+    const t = (step.title || '').toLowerCase();
+    const id = (step.id || '').toLowerCase();
+    const hasFillParams = Array.isArray(step.required_parameters) && step.required_parameters.some(p => ['provider_id','model_id','prompt'].includes((p.key || '').toString()));
+    return step.component_type === 'button_action' && (
+      hasFillParams ||
+      t.includes('fill or replace background') ||
+      t.includes('fill background') ||
+      id.includes('fill_background')
+    );
+  }, [step]);
+  const isModelConfigStep = useMemo(() => {
+    const t = (step.title || '').toLowerCase();
+    const hasModelParams = Array.isArray(step.required_parameters) && step.required_parameters.some(p => ['provider_id','model_id','prompt'].includes((p.key || '').toString()))
+    return step.component_type === 'input_text' && (t.includes('ai fill settings') || hasModelParams);
+  }, [step]);
+  const { providers, fetchProviders } = useInpaint();
+  useEffect(() => {
+    if (isFillStep || isModelConfigStep) {
+      fetchProviders().catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFillStep, isModelConfigStep]);
+  useEffect(() => {
+    if (!isFillStep && !isModelConfigStep) return;
+    const hasProvider = !!inputValues['provider_id'];
+    const hasModel = !!inputValues['model_id'];
+    if (!hasProvider && Array.isArray(providers) && providers.length > 0) {
+      const preferred = providers.find(p => p.id === 'replicate') || providers[0];
+      if (preferred) {
+        onInputChange('provider_id', preferred.id);
+        const firstModel = (preferred.models && preferred.models.length > 0) ? preferred.models.find(m => (m.default_for || []).includes('inpaint')) || preferred.models[0] : undefined;
+        if (firstModel && !hasModel) onInputChange('model_id', firstModel.id);
+      }
+    }
+  }, [providers, isFillStep, isModelConfigStep, inputValues, onInputChange]);
 
   const isStepDisabled = useMemo(() => {
     if (isEditorOpen || isStepDisabledByUpload) return true;
@@ -88,6 +155,16 @@ export function StepCard({
   const requiresEditor = step.requires_editor_input;
   const editorMode = step.editor_mode;
   const editorPrompt = step.editor_prompt;
+  // Heuristic: identify 'Generate Selections' type steps even if the planner didn't set supports_manual_mask_creation
+  const isGenerateSelectionsHeuristic = useMemo(() => {
+    const t = (step.title || '').toLowerCase();
+    const id = (step.id || '').toLowerCase();
+    return step.component_type === 'button_action' && (
+      id.includes('generate_selections') ||
+      id.includes('generate_masks') ||
+      (t.includes('generate') && (t.includes('selection') || t.includes('mask')))
+    );
+  }, [step]);
   if (step.component_type === 'button_action') {
     
   }
@@ -98,6 +175,23 @@ export function StepCard({
     setLocalType(step.component_type);
     // Logic for uploadedPreviews removed as we now use allUploadedMediaFiles directly for previews
   }, [step, isEditing]);
+
+  useEffect(() => {
+    if (!isPreviewOpen) return;
+    const onKey = (e: any) => {
+      const len = previewMediaGroup.length;
+      if (len === 0) return;
+      if (e.key === 'ArrowRight') {
+        setPreviewIndex((i) => (i + 1) % len);
+      } else if (e.key === 'ArrowLeft') {
+        setPreviewIndex((i) => (i - 1 + len) % len);
+      } else if (e.key === 'Escape') {
+        setIsPreviewOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isPreviewOpen, previewMediaGroup.length]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
@@ -165,7 +259,7 @@ export function StepCard({
                     {mediaFilesForStep.map((mediaFile) => (
                       <div 
                         key={mediaFile.id} 
-                        className={`relative group aspect-square w-24 h-24 rounded-md cursor-pointer border-2 hover:border-indigo-500 transition-all ${activeMediaFileForStep?.id === mediaFile.id ? 'border-indigo-600 ring-2 ring-indigo-500' : 'border-gray-300 dark:border-gray-600'}`}
+                        className={`relative group aspect-square w-24 h-24 rounded-md cursor-pointer border-2 transition-all ${activeMediaFileForStep?.id === mediaFile.id ? 'border-gray-600 ring-2 ring-gray-500' : 'border-gray-300 dark:border-gray-600 hover:border-gray-500'}`}
                         onClick={() => !isStepDisabled && onSetActiveMediaForStep && onSetActiveMediaForStep(mediaFile.id)}
                       >
                         {onFileDelete && (
@@ -203,7 +297,7 @@ export function StepCard({
                   {(!step.max_files || (mediaFilesForStep && mediaFilesForStep.length < step.max_files)) && (
                     <label 
                       htmlFor={`file-upload-input-${step.id}`}
-                      className={`inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-white bg-indigo-600 ${isStepDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 cursor-pointer'} transition-colors`}
+                      className={`inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-white bg-gray-700 ${isStepDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-500 cursor-pointer'} transition-colors`}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" className="-ml-0.5 mr-1.5 h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -232,7 +326,7 @@ export function StepCard({
                     download
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="relative aspect-square w-24 h-24 rounded-md border-2 border-gray-300 dark:border-gray-600 hover:border-indigo-500 transition-all"
+                    className="relative aspect-square w-24 h-24 rounded-md border-2 border-gray-300 dark:border-gray-600 hover:border-gray-500 transition-all"
                   >
                     <img
                       src={mediaFile.url}
@@ -241,7 +335,7 @@ export function StepCard({
                       className="w-full h-full object-cover rounded-md shadow-sm"
                     />
                     <div className="absolute bottom-0 right-0 m-1 bg-white/70 dark:bg-gray-800/70 rounded-full p-0.5">
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-indigo-600 dark:text-indigo-400" viewBox="0 0 20 20" fill="currentColor">
+                      <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-gray-400" viewBox="0 0 20 20" fill="currentColor">
                         <path fillRule="evenodd" d="M3 5a2 2 0 012-2h10a2 2 0 012 2v6a2 2 0 01-2 2h-3l-2 3-2-3H5a2 2 0 01-2-2V5z" clipRule="evenodd" />
                       </svg>
                     </div>
@@ -268,17 +362,86 @@ export function StepCard({
             </div>
           );
         }
+
+        if (onManualMaskCreation && (step.supports_manual_mask_creation || isGenerateSelectionsHeuristic)) {
+          return (
+            <div className="mt-4">
+              <button
+                onClick={onManualMaskCreation}
+                disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running'}
+                className="w-full px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white font-semibold rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Create Selections Manually
+              </button>
+            </div>
+          );
+        }
+
         // Otherwise, render the normal action button
         
         return (
           <div className="mt-4">
+            {isFillStep && (
+              <><div className="mb-3 grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor={`provider-${step.id}`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">Provider</label>
+                  <select
+                    id={`provider-${step.id}`}
+                    value={inputValues['provider_id'] || ''}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      onInputChange('provider_id', pid);
+                      try {
+                        const p = (providers || []).find((x: any) => x.id === pid);
+                        const m = p && p.models && p.models.length ? (p.models.find((mm: any) => (mm.default_for || []).includes('inpaint')) || p.models[0]) : null;
+                        if (m) onInputChange('model_id', m.id);
+                      } catch { }
+                    } }
+                    className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs"
+                  >
+                    <option value="" disabled>Select a provider</option>
+                    {(providers || []).map((p: any) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor={`model-${step.id}`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">Model</label>
+                  <select
+                    id={`model-${step.id}`}
+                    value={inputValues['model_id'] || ''}
+                    onChange={(e) => onInputChange('model_id', e.target.value)}
+                    className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs"
+                  >
+                    {(() => {
+                      const pid = inputValues['provider_id'];
+                      const p = (providers || []).find((x: any) => x.id === pid) || (providers || [])[0];
+                      const models = (p && Array.isArray(p.models)) ? p.models : [];
+                      return models.map((m: any) => (
+                        <option key={m.id} value={m.id}>{m.name || m.id}</option>
+                      ));
+                    })()}
+                  </select>
+                </div>
+              </div><div className="md:col-span-1">
+                  <label htmlFor={`prompt-${step.id}`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">Prompt</label>
+                  <textarea
+                    id={`prompt-${step.id}`}
+                    // type="text"
+                    value={inputValues['prompt'] || ''}
+                    onChange={(e) => onInputChange('prompt', e.target.value)}
+                    placeholder="Describe the new background"
+                    className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs" />
+                </div></>
+              
+            )}
             <button
               onClick={onActionClick}
-              disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || executionStatus === 'success'}
+              disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running'}
               className={`w-full px-4 py-2 text-white font-semibold rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-800 transition-colors duration-150 disabled:cursor-not-allowed 
-                ${executionStatus === 'success' ? 'bg-green-500' : ''}
+                ${executionStatus === 'success' ? 'bg-emerald-600 hover:bg-emerald-500 focus:ring-emerald-400' : ''}
                 ${executionStatus === 'error' ? 'bg-red-500 hover:bg-red-600 focus:ring-red-400' : ''}
-                ${!executionStatus || executionStatus === 'running' ? 'bg-blue-500 hover:bg-blue-600 focus:ring-blue-400' : ''}
+                ${!executionStatus || executionStatus === 'running' ? 'bg-gray-700 hover:bg-gray-600 focus:ring-gray-500' : ''}
                 ${executionStatus === 'running' || isActionLoading ? 'disabled:opacity-75' : 'disabled:opacity-50'}`
               }
             >
@@ -293,9 +456,9 @@ export function StepCard({
               ) : executionStatus === 'success' ? (
                  <span className="flex items-center justify-center gap-2">
                   <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                    <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                    <path fillRule="evenodd" d="M4 4a1 1 0 011 1v3a1 1 0 102 0V6.414l2.293 2.293a1 1 0 001.414-1.414L8.414 5H10a1 1 0 100-2H5a1 1 0 00-1 1zm12 12a1 1 0 01-1 1h-5a1 1 0 110-2h1.586l-2.293-2.293a1 1 0 011.414-1.414L14 13.586V12a1 1 0 112 0v4z" clipRule="evenodd" />
                   </svg>
-                  <span>Completed</span>
+                  <span>Generate Again</span>
                 </span>
               ) : executionStatus === 'error' ? (
                 <span className="flex items-center justify-center gap-2">
@@ -314,27 +477,268 @@ export function StepCard({
             {(actionError || executionStatus === 'error') && !isActionLoading && executionStatus !== 'running' && (
               <p className="mt-2 text-xs text-red-600 dark:text-red-400">{actionError || 'An error occurred during execution.'}</p>
             )}
+
+            {/* Before/After preview for AI Fill, grouped by generation rows */}
+            {previewGroups.length > 0 && (
+              <div className="mt-5">
+                <div className="flex items-center justify-between mb-2">
+                  <h4 className="text-sm font-medium text-gray-800 dark:text-gray-200">Before / After</h4>
+                  {(() => {
+                    const allItems = previewGroups.flatMap(([_, items]) => items);
+                    const selectedCount = allItems.filter((m: any) => (m as any)?.selected).length;
+                    const totalCount = allItems.length;
+                    return selectedCount > 0 ? (
+                      <span className="text-xs px-2 py-1 bg-gray-800 text-gray-300 rounded-full font-medium">
+                        {selectedCount} of {totalCount} selected
+                      </span>
+                    ) : totalCount > 0 ? (
+                      <span className="text-xs px-2 py-1 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-full">
+                        Select images to continue
+                      </span>
+                    ) : null;
+                  })()}
+                </div>
+                <div className="space-y-4">
+                  {previewGroups.map(([gkey, items], gi) => {
+                    const firstItem = items[0];
+                    const meta = (firstItem as any)?.metadata;
+                    return (
+                    <div key={gkey} className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs text-gray-500 dark:text-gray-400">Generation {gi + 1}</div>
+                        {meta && (
+                          <div className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-2">
+                            <span className="font-medium">{meta.model_id?.split('/').pop() || meta.model_id}</span>
+                            
+                          </div>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {items.map((m: any, i: number) => (
+                          <div key={m.id} className="relative border border-gray-200 dark:border-gray-700 rounded-md overflow-hidden group">
+                            {(m as any)?.selected && (
+                              <div className="absolute top-2 right-2 z-20 bg-gray-700 text-white rounded-full p-1">
+                                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                                  <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                                </svg>
+                              </div>
+                            )}
+                            <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity z-10 flex items-center justify-center gap-3">
+                              <button
+                                onClick={() => { setPreviewGroupKey(String(gkey)); setPreviewIndex(i); setIsPreviewOpen(true); }}
+                                className="px-3 py-2 bg-white/90 hover:bg-white text-gray-900 rounded-md text-sm font-medium flex items-center gap-1"
+                              >
+                                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                                  <path d="M10 12a2 2 0 100-4 2 2 0 000 4z" />
+                                  <path fillRule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" clipRule="evenodd" />
+                                </svg>
+                                Preview
+                              </button>
+                              {onMediaToggleSelection && (
+                                <button
+                                  onClick={() => onMediaToggleSelection(m.id)}
+                                  className={`px-3 py-2 rounded-md text-sm font-medium flex items-center gap-1 ${
+                                    (m as any)?.selected 
+                                      ? 'bg-gray-700 hover:bg-gray-600 text-white' 
+                                      : 'bg-white/90 hover:bg-white text-gray-900'
+                                  }`}
+                                >
+                                  {(m as any)?.selected ? (
+                                    <>
+                                      <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                                        <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                                      </svg>
+                                      Selected
+                                    </>
+                                  ) : (
+                                    <>
+                                      <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                                        <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-11a1 1 0 10-2 0v3.586L7.707 9.293a1 1 0 00-1.414 1.414l3 3a1 1 0 001.414 0l3-3a1 1 0 00-1.414-1.414L11 10.586V7z" clipRule="evenodd" />
+                                      </svg>
+                                      Select
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-2 cursor-pointer" onClick={() => { setPreviewGroupKey(String(gkey)); setPreviewIndex(i); setIsPreviewOpen(true); }}>
+                              <div className="p-2 bg-gray-50 dark:bg-gray-800">
+                                <div className="text-xs text-gray-500 dark:text-gray-400 mb-1">Before</div>
+                                <img src={m.before_url} alt="Before" className="w-full h-40 object-cover rounded" />
+                              </div>
+                              <div className="p-2 bg-gray-50 dark:bg-gray-800">
+                                <div className="text-xs text-gray-500 dark:text-gray-400 mb-1">After</div>
+                                <img src={m.url} alt="After" className="w-full h-40 object-cover rounded" />
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );})}
+                </div>
+                {isPreviewOpen && previewMediaGroup.length > 0 && (
+                  <div className="fixed inset-0 z-50">
+                    <div className="absolute inset-0 bg-black/80" onClick={() => setIsPreviewOpen(false)} />
+                    <div className="absolute inset-0 flex items-center justify-center p-4">
+                      <div className="relative max-w-5xl w-full">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-gray-900 p-3 rounded-lg">
+                          <div>
+                            <div className="text-xs text-gray-300 mb-1">Before</div>
+                            <img src={(previewMediaGroup[previewIndex] as any)?.before_url} alt="Before" className="w-full max-h-[70vh] object-contain rounded" />
+                          </div>
+                          <div>
+                            <div className="text-xs text-gray-300 mb-1">After</div>
+                            <img src={(previewMediaGroup[previewIndex] as any)?.url} alt="After" className="w-full max-h-[70vh] object-contain rounded" />
+                          </div>
+                        </div>
+                        <button
+                          className="absolute left-0 top-1/2 -translate-y-1/2 p-3 bg-white/20 hover:bg-white/30 text-white rounded-full"
+                          onClick={(e) => { e.stopPropagation(); const len = previewMediaGroup.length; if (len) setPreviewIndex((i) => (i - 1 + len) % len); }}
+                          aria-label="Previous"
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
+                        </button>
+                        <button
+                          className="absolute right-0 top-1/2 -translate-y-1/2 p-3 bg-white/20 hover:bg-white/30 text-white rounded-full"
+                          onClick={(e) => { e.stopPropagation(); const len = previewMediaGroup.length; if (len) setPreviewIndex((i) => (i + 1) % len); }}
+                          aria-label="Next"
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
+                        </button>
+                        <button
+                          className="absolute top-0 right-0 mt-2 mr-2 p-2 bg-white/20 hover:bg-white/30 text-white rounded"
+                          onClick={() => setIsPreviewOpen(false)}
+                          aria-label="Close"
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" /></svg>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         );
       case 'input_text':
+        if (isModelConfigStep) {
+          const remainingParams = (step.required_parameters || []).filter(p => !['provider_id','model_id','prompt'].includes((p.key || '').toString()));
+          return (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                <div>
+                  <label htmlFor={`provider-${step.id}`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">Provider</label>
+                  <select
+                    id={`provider-${step.id}`}
+                    value={inputValues['provider_id'] || ''}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      onInputChange('provider_id', pid);
+                      try {
+                        const p = (providers || []).find((x: any) => x.id === pid);
+                        const m = p && p.models && p.models.length ? (p.models.find((mm: any) => (mm.default_for || []).includes('inpaint')) || p.models[0]) : null;
+                        if (m) onInputChange('model_id', m.id);
+                      } catch {}
+                    }}
+                    className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs"
+                  >
+                    <option value="" disabled>Select a provider</option>
+                    {(providers || []).map((p: any) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor={`model-${step.id}`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">Model</label>
+                  <select
+                    id={`model-${step.id}`}
+                    value={inputValues['model_id'] || ''}
+                    onChange={(e) => onInputChange('model_id', e.target.value)}
+                    className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs"
+                  >
+                    {(() => {
+                      const pid = inputValues['provider_id'];
+                      const p = (providers || []).find((x: any) => x.id === pid) || (providers || [])[0];
+                      const models = (p && Array.isArray(p.models)) ? p.models : [];
+                      return models.map((m: any) => (
+                        <option key={m.id} value={m.id}>{m.name || m.id}</option>
+                      ));
+                    })()}
+                  </select>
+                </div>
+                <div className="md:col-span-1">
+                  <label htmlFor={`prompt-${step.id}`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">Prompt</label>
+                  <input
+                    id={`prompt-${step.id}`}
+                    type="text"
+                    value={inputValues['prompt'] || ''}
+                    onChange={(e) => onInputChange('prompt', e.target.value)}
+                    placeholder="Describe the new background"
+                    className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs"
+                  />
+                </div>
+              </div>
+              {remainingParams.map((parameter) => (
+                <div key={parameter.key}>
+                  <label htmlFor={parameter.key} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    {parameter.label}
+                  </label>
+                  <input
+                    type="text"
+                    id={parameter.key}
+                    name={parameter.key}
+                    value={inputValues[parameter.key] || ''}
+                    onChange={(e) => onInputChange(parameter.key, e.target.value)}
+                    placeholder={`Enter ${parameter.label.toLowerCase()}`}
+                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-gray-500 focus:border-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white sm:text-sm"
+                  />
+                </div>
+              ))}
+            </div>
+          );
+        }
         return (
           <div className="space-y-3">
-            {step.required_parameters.map((parameter) => (
-              <div key={parameter.key}>
-                <label htmlFor={parameter.key} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  {parameter.label}
-                </label>
-                <input
-                  type="text"
-                  id={parameter.key}
-                  name={parameter.key}
-                  value={inputValues[parameter.key] || ''}
-                  onChange={(e) => onInputChange(parameter.key, e.target.value)}
-                  placeholder={`Enter ${parameter.label.toLowerCase()}`}
-                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white sm:text-sm"
-                />
-              </div>
-            ))}
+            {step.required_parameters.map((parameter) => {
+              // Use textarea for prompt fields that mention multiple images/prompts
+              const isMultiLinePrompt = (
+                (parameter.key === 'prompt' || parameter.key === 'prompt_per_image') &&
+                (parameter.label.toLowerCase().includes('each image') || 
+                 parameter.label.toLowerCase().includes('separate prompt') ||
+                 parameter.label.toLowerCase().includes('per image') ||
+                 parameter.label.toLowerCase().includes('line break'))
+              );
+              
+              return (
+                <div key={parameter.key}>
+                  <label htmlFor={parameter.key} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    {parameter.label}
+                  </label>
+                  {isMultiLinePrompt ? (
+                    <textarea
+                      id={parameter.key}
+                      name={parameter.key}
+                      value={inputValues[parameter.key] || ''}
+                      onChange={(e) => onInputChange(parameter.key, e.target.value)}
+                      placeholder="Enter one prompt per line for each image"
+                      rows={3}
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-gray-500 focus:border-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white sm:text-sm"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      id={parameter.key}
+                      name={parameter.key}
+                      value={inputValues[parameter.key] || ''}
+                      onChange={(e) => onInputChange(parameter.key, e.target.value)}
+                      placeholder={`Enter ${parameter.label.toLowerCase()}`}
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-gray-500 focus:border-gray-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white sm:text-sm"
+                    />
+                  )}
+                </div>
+              );
+            })}
           </div>
         );
       case 'display_info':
@@ -356,8 +760,8 @@ export function StepCard({
   return (
         <div className={`bg-white dark:bg-gray-800 rounded-lg shadow border border-gray-100 dark:border-gray-700 overflow-hidden ${isStepDisabled ? 'opacity-50' : ''}`}>
       <div className="flex items-start p-4">
-        <div className="h-8 w-8 rounded-full bg-indigo-100 dark:bg-indigo-900 flex items-center justify-center mr-4 mt-1 flex-shrink-0">
-          <span className="text-indigo-600 dark:text-indigo-400 font-bold">{stepNumber}</span>
+        <div className="h-8 w-8 rounded-full bg-gray-800 flex items-center justify-center mr-4 mt-1 flex-shrink-0">
+          <span className="text-gray-200 font-bold">{stepNumber}</span>
         </div>
         <div className="flex-1">
           {isEditing ? (
@@ -388,7 +792,7 @@ export function StepCard({
                 </button>
                 <button
                   onClick={handleSave}
-                  className="px-3 py-1 text-sm bg-indigo-600 hover:bg-indigo-700 text-white rounded-md"
+                  className="px-3 py-1 text-sm bg-gray-700 hover:bg-gray-600 text-white rounded-md"
                 >
                   Save
                 </button>
@@ -421,7 +825,7 @@ export function StepCard({
                   )}
                   <button 
                     onClick={onEdit} 
-                    className="text-gray-500 hover:text-indigo-600 dark:text-gray-400 dark:hover:text-indigo-400 text-sm"
+                    className="text-gray-500 hover:text-gray-300 dark:text-gray-400 dark:hover:text-gray-200 text-sm"
                   >
                     Edit
                   </button>

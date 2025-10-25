@@ -25,6 +25,7 @@ export interface Step {
   description: string;
   component_type: string; // e.g., 'upload', 'input_text', 'button_action', 'display_info'
   required_parameters: WorkflowParameter[]; // Changed from string[]
+  optional?: boolean; // If true, step may be skipped (e.g., optional upload)
   requires_editor_input?: boolean; // If true, this step needs manual input via the editor
   editor_mode?: EditorMode;       // Specifies the mode for the editor (e.g., what tools to activate)
   editor_prompt?: string;       // A prompt or instruction to display in the editor UI
@@ -35,6 +36,7 @@ export interface Step {
   max_files?: number; // Specifies the maximum number of files allowed for an upload step
   media?: any[]; // Optional list of media objects returned after execution
   show_masks?: boolean; // If false, UI will hide masks/overlays for this step
+  supports_manual_mask_creation?: boolean; // If true, this step supports both auto-generation and manual mask creation
 }
 
 // Structured request payload that differentiates the original user request

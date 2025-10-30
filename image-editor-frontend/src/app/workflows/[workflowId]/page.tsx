@@ -6,7 +6,7 @@ import Header from '@/components/Header';
 import { useAuth } from '@/context/AuthProvider';
 import { useSelectionStore, useMediaStore } from '@/stores';
 import { useWorkflowStore } from '@/stores/workflowStore';
-import { PlusIcon, AlertCircleIcon, LoaderIcon, ArrowRightIcon, PlayIcon, AlertOctagonIcon, CheckCircleIcon, ChevronDownIcon, Layers } from 'lucide-react'; 
+import { PlusIcon, AlertCircleIcon, LoaderIcon, ArrowRightIcon, PlayIcon, AlertOctagonIcon, CheckCircleIcon, ChevronDownIcon } from 'lucide-react'; 
 import {
   generateWorkflow,
   executeWorkflow, 
@@ -274,8 +274,8 @@ export default function WorkflowPage() {
 
   // Autosave logic is now provided by useWorkflowAutosave()
 
-  // Inpaint hook
-  const { runInpaint } = useInpaint();
+  // Inpaint/ Upscale hooks
+  const { runInpaint, runUpscale } = useInpaint();
 
   // Selected step state for stepper sidebar layout
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
@@ -320,17 +320,27 @@ export default function WorkflowPage() {
     }
     
     if (step.component_type === 'button_action') {
-      // Button action steps that have been clicked/executed are considered complete
-      // This includes auto mask steps that generate selections
+      try {
+        const hasBeforeAfterOutputs = Array.isArray((step as any).media) && ((step as any).media as any[]).some((m: any) => !!m?.before_url);
+        if (hasBeforeAfterOutputs) {
+          const currentIdx = steps.findIndex(s => s.id === step.id);
+          const nextConsumer = steps.slice(currentIdx + 1).find(s => (
+            s.component_type === 'button_action' || s.component_type === 'download' || !!s.requires_editor_input
+          ));
+          if (nextConsumer) {
+            const selectedCount = ((step as any).media as any[]).filter((m: any) => !!m?.selected).length;
+            if (selectedCount === 0) {
+              return false;
+            }
+          }
+        }
+      } catch {}
       if (completedSteps.has(step.id)) {
         return true;
       }
-      // For button actions that require editor input and generate selections,
-      // also check if selections exist (for auto-generated mask steps)
       if (step.requires_editor_input && step.selections && step.selections.length > 0) {
         return true;
       }
-      // Special case: download/review button actions with media should be complete
       if (step.title?.toLowerCase().includes('download') || step.title?.toLowerCase().includes('review')) {
         const hasStepMedia = Array.isArray((step as any).media) && (step as any).media.length > 0;
         const storeMediaCount = stepUploadedMediaFiles[step.id] ? Object.keys(stepUploadedMediaFiles[step.id]).length : 0;
@@ -367,7 +377,6 @@ export default function WorkflowPage() {
     
     for (let i = 0; i < steps.length; i++) {
       const step = steps[i];
-      if (step.id === 'step_0_placeholder') continue;
       
       const isCompleted = isStepCompleted(step);
       
@@ -433,7 +442,6 @@ export default function WorkflowPage() {
 
   // Visible steps exclude the placeholder and execute-type steps (execution is handled by the bottom UI section)
   const visibleSteps = useMemo(() => steps.filter(s => {
-    if (s.id === 'step_0_placeholder') return false;
     // Filter out execute workflow steps since we have a dedicated execution UI at the bottom
     const title = (s.title || '').toLowerCase();
     if (title.includes('execute workflow') || title === 'execute') return false;
@@ -495,25 +503,20 @@ export default function WorkflowPage() {
     return null;
   }, [activeMedia, selectedStepId, stepUploadedMediaFiles]);
 
-  // Validate Fill step selections: ensure user selects outputs before download
   useEffect(() => {
     const errors: Record<string, string> = {};
     for (let i = 0; i < steps.length; i++) {
       const step = steps[i];
-      const isFillStep = step.component_type === 'button_action' && (
-        (step.title || '').toLowerCase().includes('fill') || 
-        (step.id || '').toLowerCase().includes('fill')
-      );
-      if (isFillStep) {
+      const isBeforeAfterStep = step.component_type === 'button_action' && Array.isArray((step as any).media) && ((step as any).media as any[]).some((m: any) => !!m?.before_url);
+      if (isBeforeAfterStep) {
         const media = Array.isArray((step as any).media) ? ((step as any).media as any[]) : [];
         const hasOutputs = media.some((m: any) => !!(m as any)?.before_url);
         const hasSelections = media.some((m: any) => (m as any)?.selected === true);
-        const nextStepIdx = i + 1;
-        const nextStep = nextStepIdx < steps.length ? steps[nextStepIdx] : null;
-        const isNextDownload = nextStep && nextStep.component_type === 'download';
-        
-        if (hasOutputs && !hasSelections && isNextDownload) {
-          errors[step.id] = 'Please select at least one generated image to proceed to download.';
+        const nextConsumer = steps.slice(i + 1).find(s => (
+          s.component_type === 'button_action' || s.component_type === 'download' || !!s.requires_editor_input
+        ));
+        if (hasOutputs && !hasSelections && nextConsumer) {
+          errors[step.id] = 'Please select at least one generated image to continue.';
         }
       }
     }
@@ -716,7 +719,6 @@ export default function WorkflowPage() {
       });
     });
     const minimalSteps = steps
-      .filter((s) => s.id !== 'step_0_placeholder')
       .map((s) => ({
         id: s.id,
         title: s.title,
@@ -733,14 +735,14 @@ export default function WorkflowPage() {
       const rr = 'For this large batch removal, after upload insert: Make Selection on Exemplar (editor foreground_selection), then Remove subject/object (button_action with preview), then AI Fill Settings, Fill or Replace Background (AI), and Download. Keep existing steps and order logical.';
       try {
         const refinedWorkflow = await refineWorkflow({
-          original_task: initialRequest || 'Custom step-by-step workflow',
+          original_task: initialRequest || currentRequest || '',
           refinement_request: rr,
           current_workflow_steps: minimalSteps as any,
           media_contexts: mediaContexts,
           previous_graph_spec: graphSpec || undefined,
         } as any);
         if (refinedWorkflow && refinedWorkflow.steps) {
-          setWorkflowStoreSteps((refinedWorkflow.steps || []).filter(s => s.id !== 'step_0_placeholder'));
+          setWorkflowStoreSteps(refinedWorkflow.steps || []);
           if ((refinedWorkflow as any).graph_spec) {
             setGraphSpec((refinedWorkflow as any).graph_spec);
             try { mergeGraphSpec((refinedWorkflow as any).graph_spec); } catch {}
@@ -775,11 +777,11 @@ export default function WorkflowPage() {
     // Consolidate media contexts from all upload steps
     const mediaContexts: UploadedMediaContext[] = [];
     Object.values(stepUploadedMediaFiles).forEach(stepMedia => {
-      Object.values(stepMedia).forEach(uploadedFile => {
-        if (uploadedFile.serverFilePath && uploadedFile.metadata) { // Ensure essential data is present, using serverFilePath
+      Object.values(stepMedia).forEach((uploadedFile: any) => {
+        if (uploadedFile.serverFilePath && uploadedFile.metadata) {
           mediaContexts.push({
-            source_step_id: steps.find(s => s.component_type === 'upload' && stepUploadedMediaFiles[s.id]?.[uploadedFile.id])?.id || '', // Attempt to find the correct source_step_id
-            file_path_on_server: uploadedFile.serverFilePath, // Corrected field name and value
+            source_step_id: steps.find((s: Step) => s.component_type === 'upload' && (stepUploadedMediaFiles as any)[s.id]?.[uploadedFile.id])?.id || '',
+            file_path_on_server: uploadedFile.serverFilePath,
             original_file_name: uploadedFile.name,
             media_type: uploadedFile.type,
             width: uploadedFile.metadata.width,
@@ -790,79 +792,73 @@ export default function WorkflowPage() {
     });
 
     try {
-    // Build a minimal steps payload to keep request size small (exclude placeholder)
-    const minimalSteps = steps
-      .filter((s) => s.id !== 'step_0_placeholder')
-      .map((s) => ({
-      id: s.id,
-      title: s.title,
-      description: s.description,
-      component_type: s.component_type,
-      required_parameters: Array.isArray(s.required_parameters) ? s.required_parameters : [],
-      requires_editor_input: s.requires_editor_input ?? undefined,
-      editor_mode: s.editor_mode ?? undefined,
-      editor_prompt: s.editor_prompt ?? undefined,
-      preloaded_editor_selections: s.preloaded_editor_selections ?? undefined,
-      supports_manual_mask_creation: s.supports_manual_mask_creation ?? undefined,
-      // intentionally omit heavy fields like selections.mask_data, media, uploaded_media
-    }));
+      const minimalSteps = steps
+        .map((s) => ({
+          id: s.id,
+          title: s.title,
+          description: s.description,
+          component_type: s.component_type,
+          required_parameters: Array.isArray(s.required_parameters) ? s.required_parameters : [],
+          requires_editor_input: s.requires_editor_input ?? undefined,
+          editor_mode: s.editor_mode ?? undefined,
+          editor_prompt: s.editor_prompt ?? undefined,
+          preloaded_editor_selections: (s as any).preloaded_editor_selections ?? undefined,
+          supports_manual_mask_creation: (s as any).supports_manual_mask_creation ?? undefined,
+        }));
 
-    addRefinementRequest(currentRequest);
-    const refinedWorkflow = await refineWorkflow({
-      original_task: initialRequest || 'Custom step-by-step workflow', // fallback for blank builder
-      refinement_request: currentRequest,
-      current_workflow_steps: minimalSteps as any,
-      media_contexts: mediaContexts,
-      // Optionally, include previous graph_spec if available
-      // @ts-ignore ensure backend route accepts it
-      previous_graph_spec: graphSpec || undefined,
-    } as any);
+      addRefinementRequest(currentRequest);
+      const refinedWorkflow = await refineWorkflow({
+        original_task: initialRequest || currentRequest || '',
+        refinement_request: currentRequest,
+        current_workflow_steps: minimalSteps as any,
+        media_contexts: mediaContexts,
+        previous_graph_spec: graphSpec || undefined,
+      } as any);
 
-    if (refinedWorkflow && (refinedWorkflow as any).graph_spec) {
-      setGraphSpec((refinedWorkflow as any).graph_spec);
-      try { mergeGraphSpec((refinedWorkflow as any).graph_spec); } catch {}
-      try {
-        const g = (refinedWorkflow as any).graph_spec;
-        const n = Array.isArray(g?.graph?.nodes) ? g.graph.nodes.length : 0;
-        const e = Array.isArray(g?.graph?.edges) ? g.graph.edges.length : 0;
-        console.log(`[WorkflowPage] Refine returned graph_spec with ${n} node(s).`);
-      } catch {}
-    }
+      if (refinedWorkflow && (refinedWorkflow as any).graph_spec) {
+        setGraphSpec((refinedWorkflow as any).graph_spec);
+        try { mergeGraphSpec((refinedWorkflow as any).graph_spec); } catch {}
+        try {
+          const g = (refinedWorkflow as any).graph_spec;
+          const n = Array.isArray(g?.graph?.nodes) ? g.graph.nodes.length : 0;
+          const e = Array.isArray(g?.graph?.edges) ? g.graph.edges.length : 0;
+          console.log(`[WorkflowPage] Refine returned graph_spec with ${n} node(s).`);
+        } catch {}
+      }
 
-    if (refinedWorkflow && refinedWorkflow.steps) {
-      // For now keep steps as returned, but drop any placeholder if present.
-      setWorkflowStoreSteps((refinedWorkflow.steps || []).filter(s => s.id !== 'step_0_placeholder'));
-      useWorkflowStore.setState({ isLoading: false });
-      // Persist refined steps + graph to DB immediately to avoid empty graph_spec rows
-      try {
-        const wfId = useWorkflowStore.getState().workflowId;
-        if (wfId) {
-          const desiredName = (useWorkflowStore.getState().workflowName || 'Untitled Workflow');
-          await updateWorkflow(wfId, {
-            name: desiredName,
-            request: {
-              user_request: initialRequest || '',
-              refinement_requests: useWorkflowStore.getState().refinementRequests || [],
-            },
-            steps: refinedWorkflow.steps,
-            graph_spec: (refinedWorkflow as any).graph_spec || graphSpec || {},
-            perform_uploads: false,
-          } as any);
+      if (refinedWorkflow && refinedWorkflow.steps) {
+        setWorkflowStoreSteps(refinedWorkflow.steps || []);
+        useWorkflowStore.setState({ isLoading: false });
+        // Persist refined steps + graph to DB immediately to avoid empty graph_spec rows
+        try {
+          const wfId = useWorkflowStore.getState().workflowId;
+          if (wfId) {
+            const desiredName = (useWorkflowStore.getState().workflowName || 'Untitled Workflow');
+            await updateWorkflow(wfId, {
+              name: desiredName,
+              request: {
+                user_request: initialRequest || '',
+                refinement_requests: useWorkflowStore.getState().refinementRequests || [],
+              },
+              steps: refinedWorkflow.steps,
+              graph_spec: (refinedWorkflow as any).graph_spec || graphSpec || {},
+              perform_uploads: false,
+            } as any);
+          }
+        } catch (e) {
+          console.warn('[WorkflowPage] Autosave after refine failed:', e);
         }
-      } catch (e) {
-        console.warn('[WorkflowPage] Autosave after refine failed:', e);
+      } else if ((refinedWorkflow as any)?.success === true) {
+        // Success but no steps provided, keep current steps and just store graph
+        useWorkflowStore.setState({ isLoading: false });
+      } else if (refinedWorkflow && (refinedWorkflow as any).reason) { // WorkflowGenerationFailed
+        useWorkflowStore.setState({ error: (refinedWorkflow as any).reason, isLoading: false });
+        if ((refinedWorkflow as any).suggestions) {
+          setErrorSuggestions((refinedWorkflow as any).suggestions);
+        }
+      } else {
+        throw new Error('Invalid response from workflow refinement');
       }
-    } else if ((refinedWorkflow as any)?.success === true) {
-      // Success but no steps provided, keep current steps and just store graph
-      useWorkflowStore.setState({ isLoading: false });
-    } else if (refinedWorkflow && (refinedWorkflow as any).reason) { // WorkflowGenerationFailed
-      useWorkflowStore.setState({ error: (refinedWorkflow as any).reason, isLoading: false });
-      if ((refinedWorkflow as any).suggestions) {
-        setErrorSuggestions((refinedWorkflow as any).suggestions);
-      }
-    } else {
-      throw new Error('Invalid response from workflow refinement');
-    }
     } catch (error: any) {
       console.error("Error refining workflow:", error);
       useWorkflowStore.setState({ error: error.message || 'Failed to refine workflow.', isLoading: false });
@@ -969,15 +965,40 @@ export default function WorkflowPage() {
     const nextSteps = [...steps];
     nextSteps[stepIdx] = { ...step, media: updated } as Step;
     
-    // Find and sync selected media to download step
+    const currentIdx = stepIdx;
+    const nextConsumerIdx = nextSteps.slice(currentIdx + 1).findIndex((s: Step) => (
+      s.component_type === 'button_action' || s.component_type === 'download' || !!s.requires_editor_input
+    ));
+    const absoluteNextConsumerIdx = nextConsumerIdx >= 0 ? (currentIdx + 1 + nextConsumerIdx) : -1;
+    const selectedMedia = updated.filter((m: any) => (m as any)?.selected);
+
     const downloadStepIdx = nextSteps.findIndex((s: Step) => s.component_type === 'download');
     if (downloadStepIdx !== -1) {
-      const selectedMedia = updated.filter((m: any) => (m as any)?.selected);
-      nextSteps[downloadStepIdx] = { 
-        ...nextSteps[downloadStepIdx], 
-        media: selectedMedia 
+      nextSteps[downloadStepIdx] = {
+        ...nextSteps[downloadStepIdx],
+        media: selectedMedia,
       } as Step;
     }
+
+    try {
+      if (absoluteNextConsumerIdx !== -1) {
+        const nextConsumer = nextSteps[absoluteNextConsumerIdx];
+        const files = selectedMedia.map((m: any) => ({
+          id: m.id || m.name,
+          file: new File([], m.name || (m.id || 'image.png'), { type: m.type || 'image/png' }),
+          url: m.url,
+          name: m.name || (m.id || 'image.png'),
+          type: m.type || 'image/png',
+          serverFilePath: m.serverFilePath || m.url,
+          gen_group: m.gen_group,
+          selected: true,
+          metadata: { ...(m.metadata || {}), source_before_url: m.before_url },
+        }));
+        if (files.length > 0) {
+          try { addUploadedMediaFiles(nextConsumer.id, files as any); } catch {}
+        }
+      }
+    } catch {}
     
     setWorkflowStoreSteps(nextSteps);
   };
@@ -1004,6 +1025,12 @@ export default function WorkflowPage() {
       titleLower.includes('fill or replace background') ||
       titleLower.includes('fill background') ||
       stepId.includes('fill_background')
+    );
+    const isUpscaleAI = step.component_type === 'button_action' && (
+      titleLower.includes('upscale') ||
+      titleLower.includes('super resolution') ||
+      titleLower.includes('super-resolution') ||
+      stepId.toLowerCase().includes('upscale')
     );
     
     if (isRemoveBackgrounds) {
@@ -1081,7 +1108,8 @@ export default function WorkflowPage() {
         const batch = Array.from(allowedMediaIds).map((mid) => {
           const m = findMediaById(mid);
           const image_path = toServerWebPath((m as any)?.serverFilePath || (m as any)?.url || '');
-          const mask_paths = (verifiedByMedia[mid] || []).map(u => toServerWebPath(u));
+          const srcId = (m as any)?.metadata?.source_media_id || mid;
+          const mask_paths = (verifiedByMedia[srcId] || verifiedByMedia[mid] || []).map(u => toServerWebPath(u));
           if (!image_path) return null as any;
           return { image_path, mask_paths, output_path: `/static/processed/${workflowId}/${mid}/cutout.png` };
         }).filter(Boolean) as Array<{ image_path: string; mask_paths: string[]; output_path: string }>;
@@ -1091,7 +1119,7 @@ export default function WorkflowPage() {
         const resp = await fetch('/api/vision/apply-cutouts-with-masks-batch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ batch_data: batch, workflow_id: workflowId, step_id: stepId }),
+          body: JSON.stringify({ batch_data: batch, workflow_id: workflowId, step_id: stepId, keep_selection: true }),
         });
         const data = await resp.json();
         if (!resp.ok || !data?.success) throw new Error(data?.error || 'Remove backgrounds failed');
@@ -1114,17 +1142,22 @@ export default function WorkflowPage() {
         };
         await Promise.all(afterUrls.map((u) => waitUntilAvailable(u).catch(() => false)));
 
+        const stamp = Date.now();
         const pairs = Array.from(allowedMediaIds).map((mid, i) => {
           const m = findMediaById(mid);
           const beforeUrl = (m as any)?.url ? (m as any).url : toWebUrl(toServerWebPath((m as any)?.serverFilePath || ''));
           const raw = outPaths[Math.min(i, outPaths.length - 1)] as string;
-          const afterUrl = toWebUrl(toStaticServerPath(raw)) + `?v=${Date.now()}`; // cache-buster
+          const afterUrl = toWebUrl(toStaticServerPath(raw)) + `?v=${stamp}`; // cache-buster
+          const srcId = (m as any)?.metadata?.source_media_id || mid;
           return {
-            id: `removed_${mid}`,
-            name: `removed_${mid}.png`,
+            id: `removed_${mid}_${stamp}`,
+            name: `removed_${mid}_${stamp}.png`,
             type: 'image/png',
             url: afterUrl,
             before_url: beforeUrl,
+            gen_group: String(stamp),
+            selected: false,
+            metadata: { op: 'cutout', source_media_id: srcId },
           } as any;
         });
 
@@ -1351,6 +1384,118 @@ export default function WorkflowPage() {
         setNodeStatusForStep(stepId, 'success');
       } catch (e: any) {
         console.error('Error in Fill/Replace Background (AI):', e);
+        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+        setNodeStatusForStep(stepId, 'error');
+      }
+    } else if (isUpscaleAI) {
+      try {
+        if (!workflowId) throw new Error('Workflow ID is missing.');
+
+        const toServerWebPath = (p?: string): string => {
+          if (!p) return '';
+          try {
+            if (p.startsWith('http')) return new URL(p).pathname;
+            if (typeof window !== 'undefined' && p.startsWith(window.location.origin)) {
+              return p.replace(window.location.origin, '');
+            }
+          } catch {}
+          return p;
+        };
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+        const toWebUrl = (p: string): string => {
+          if (!p) return p;
+          try {
+            if (p.startsWith('http://') || p.startsWith('https://')) return p;
+            const idx = p.indexOf('/static/');
+            if (idx >= 0) return `${apiBase}${p.slice(idx)}`;
+            if (p.startsWith('/')) return `${apiBase}${p}`;
+            return `${apiBase}/static/${p}`;
+          } catch { return p; }
+        };
+
+        // Find original upload media before this step
+        const currentStepIdx = steps.findIndex(s => s.id === stepId);
+        let uploadStepMedia: Record<string, UploadedMediaFile> = {};
+        for (let i = currentStepIdx - 1; i >= 0; i--) {
+          if (steps[i].component_type === 'upload') {
+            uploadStepMedia = stepUploadedMediaFiles[steps[i].id] || {};
+            if (Object.keys(uploadStepMedia).length > 0) break;
+          }
+        }
+        const allowedMediaIdsArr = Object.keys(uploadStepMedia);
+        if (allowedMediaIdsArr.length === 0) throw new Error('No input images found. Please upload images first.');
+
+        const localVals = stepInputValues[stepId] || {};
+        const provider_id = String((localVals.provider_id || 'replicate')).trim();
+        const model_id = String((localVals.model_id || 'philz1337x/clarity-upscaler')).trim();
+        const mergedOptions: any = { ...(localVals.options || {}) };
+        // Include scale from step settings if present
+        if (localVals.scale && !isNaN(Number(localVals.scale))) {
+          mergedOptions.scale = Number(localVals.scale);
+        }
+
+        const stamp = Date.now();
+        const items = allowedMediaIdsArr.map((mid) => {
+          const m = uploadStepMedia[mid];
+          if (!m) return null as any;
+          const image_uri = toServerWebPath(m?.serverFilePath || m?.url || '');
+          if (!image_uri) return null as any;
+          const output_uri = `static://processed/${workflowId}/${mid}/upscaled_${stamp}.png`;
+          return { image_uri, output_uri } as any;
+        }).filter(Boolean) as Array<{ image_uri: string; output_uri: string }>;
+
+        const resp = await runUpscale({
+          provider_id,
+          model_id,
+          items,
+          workflow_id: workflowId,
+          step_id: stepId,
+          options: mergedOptions,
+        });
+        if (!resp?.success) throw new Error('Upscale failed');
+
+        const outPaths: string[] = (resp as any).output_paths || [];
+        if (!Array.isArray(outPaths) || outPaths.length === 0) {
+          throw new Error('No outputs produced');
+        }
+
+        // Build before/after pairs for UI
+        const pairs = allowedMediaIdsArr.map((mid: string, i: number) => {
+          const m = uploadStepMedia[mid];
+          const beforeUrl = toWebUrl(toServerWebPath(m?.serverFilePath || m?.url || ''));
+          const raw = outPaths[Math.min(i, outPaths.length - 1)] as string;
+          const afterUrl = toWebUrl(raw);
+          return {
+            id: `upscaled_${mid}_${stamp}`,
+            name: `upscaled_${mid}_${stamp}.png`,
+            type: 'image/png',
+            url: afterUrl,
+            before_url: beforeUrl,
+            gen_group: String(stamp),
+            selected: false,
+            metadata: { provider_id, model_id, source_media_id: mid },
+          } as any;
+        });
+
+        const nextSteps = (steps || []).map((s: Step) => {
+          if (s.id !== stepId) return s;
+          const existing = Array.isArray((s as any).media) ? ((s as any).media as any[]) : [];
+          const merged = [...existing, ...pairs];
+          const seen = new Set<string>();
+          const deduped = merged.filter((m: any) => {
+            const key = String(m?.url || m?.serverFilePath || m?.id || '');
+            if (!key) return false;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+          return { ...s, media: deduped as any[] } as Step;
+        });
+        setWorkflowStoreSteps(nextSteps);
+        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
+        setNodeStatusForStep(stepId, 'success');
+      } catch (e: any) {
+        console.error('Error in Upscale Images (AI):', e);
         setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
         setNodeStatusForStep(stepId, 'error');
       }
@@ -2435,66 +2580,7 @@ export default function WorkflowPage() {
           </div>
         ) : null}
         
-        {/* Empty Workflow UI - Step-by-Step Builder */}
-        {(steps.length === 0 || (steps.length === 1 && steps[0]?.id === 'step_0_placeholder')) && !isLoading && !workflowError ? (
-          <div className="text-center py-5 px-4">
-            <div className="max-w-2xl mx-auto">
-              <Layers className="w-16 h-16 mx-auto text-gray-400 dark:text-gray-600 mb-6" />
-              <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">
-                Build Your Workflow Step by Step
-              </h2>
-              <p className="text-gray-600 dark:text-gray-400 mb-8 text-lg">
-                Tell me what you want to add, one step at a time. I'll help you build the perfect workflow.
-              </p>
-              
-              <div className="bg-white dark:bg-gray-800 rounded-lg p-6 shadow-lg border border-gray-200 dark:border-gray-700">
-                <div className="flex gap-2 mb-4">
-                  <input
-                    type="text"
-                    placeholder='e.g., "add an upload component" or "add an editor for selections"'
-                    className="flex-1 px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white placeholder-gray-500 dark:placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    value={currentRequest}
-                    onChange={(e) => setCurrentRequest(e.target.value)}
-                    onKeyPress={(e) => {
-                      if (e.key === 'Enter' && currentRequest.trim() && !refiningRef.current) {
-                        handleRefineWorkflowRequest();
-                      }
-                    }}
-                    disabled={refiningRef.current}
-                  />
-                  <Button 
-                    onClick={handleRefineWorkflowRequest} 
-                    disabled={!currentRequest.trim() || refiningRef.current}
-                    className="px-6"
-                  >
-                    {refiningRef.current ? (
-                      <>
-                        <LoaderIcon className="animate-spin mr-2" size={18} />
-                        Adding...
-                      </>
-                    ) : (
-                      <>
-                        <PlusIcon className="mr-2" size={18} />
-                        Add Step
-                      </>
-                    )}
-                  </Button>
-                </div>
-                
-                </div>
-              
-              <div className="mt-5 text-left bg-blue-50 dark:bg-blue-900/20 rounded-lg p-4 border border-blue-200 dark:border-blue-800">
-                <h3 className="text-sm font-semibold text-blue-900 dark:text-blue-300 mb-2">💡 Examples:</h3>
-                <ul className="text-sm text-blue-800 dark:text-blue-400 space-y-1">
-                  <li>• "add an upload component"</li>
-                  <li>• "add an editor for selections"</li>
-                  <li>• "add a step to remove backgrounds"</li>
-                  <li>• "add a download button"</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        ) : null}
+        
             
             <div className="space-y-4 mb-8">
               {visibleSteps.length > 0 && isEditorOpen ? (

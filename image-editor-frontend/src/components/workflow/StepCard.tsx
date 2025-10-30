@@ -78,9 +78,13 @@ export function StepCard({
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [previewGroupKey, setPreviewGroupKey] = useState<string | null>(null);
+  const [showAllModels, setShowAllModels] = useState(false);
   // Group media by generation key for Fill step comparisons
   const previewGroups = useMemo(() => {
-    const items = Array.isArray(mediaFilesForStep) ? mediaFilesForStep.filter((m: any) => !!(m as any)?.before_url) : [];
+    const previewSourceRaw = (Array.isArray((step as any)?.media) && ((step as any).media as any[]).length > 0)
+      ? ((step as any).media as any[])
+      : (Array.isArray(mediaFilesForStep) ? mediaFilesForStep : []);
+    const items = previewSourceRaw.filter((m: any) => !!(m as any)?.before_url);
     const groups: Record<string, any[]> = {};
     for (const it of items) {
       const key = String((it as any)?.gen_group ?? '0');
@@ -117,26 +121,41 @@ export function StepCard({
     const hasModelParams = Array.isArray(step.required_parameters) && step.required_parameters.some(p => ['provider_id','model_id','prompt'].includes((p.key || '').toString()))
     return step.component_type === 'input_text' && (t.includes('ai fill settings') || hasModelParams);
   }, [step]);
+  const isUpscaleStep = useMemo(() => {
+    const t = (step.title || '').toLowerCase();
+    const id = (step.id || '').toLowerCase();
+    return (
+      t.includes('upscale') || t.includes('super resolution') || t.includes('super-resolution') ||
+      id.includes('upscale') || id.includes('super_res')
+    );
+  }, [step]);
+  const isGenerateImagesStep = useMemo(() => {
+    const t = (step.title || '').toLowerCase();
+    const id = (step.id || '').toLowerCase();
+    return step.component_type === 'button_action' && (t.includes('generate images') || id.includes('generate_images'));
+  }, [step]);
+  const showModelPicker = useMemo(() => (isFillStep || isModelConfigStep || isUpscaleStep || isGenerateImagesStep), [isFillStep, isModelConfigStep, isUpscaleStep, isGenerateImagesStep]);
   const { providers, fetchProviders } = useInpaint();
   useEffect(() => {
-    if (isFillStep || isModelConfigStep) {
+    if (isFillStep || isModelConfigStep || isUpscaleStep || isGenerateImagesStep) {
       fetchProviders().catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFillStep, isModelConfigStep]);
+  }, [isFillStep, isModelConfigStep, isUpscaleStep, isGenerateImagesStep]);
   useEffect(() => {
-    if (!isFillStep && !isModelConfigStep) return;
+    if (!isFillStep && !isModelConfigStep && !isUpscaleStep && !isGenerateImagesStep) return;
     const hasProvider = !!inputValues['provider_id'];
     const hasModel = !!inputValues['model_id'];
     if (!hasProvider && Array.isArray(providers) && providers.length > 0) {
       const preferred = providers.find(p => p.id === 'replicate') || providers[0];
       if (preferred) {
         onInputChange('provider_id', preferred.id);
-        const firstModel = (preferred.models && preferred.models.length > 0) ? preferred.models.find(m => (m.default_for || []).includes('inpaint')) || preferred.models[0] : undefined;
+        const desired = isUpscaleStep ? 'upscale' : (isGenerateImagesStep ? 'generate' : 'inpaint');
+        const firstModel = (preferred.models && preferred.models.length > 0) ? preferred.models.find((mm: any) => (mm.default_for || []).includes(desired)) || preferred.models[0] : undefined;
         if (firstModel && !hasModel) onInputChange('model_id', firstModel.id);
       }
     }
-  }, [providers, isFillStep, isModelConfigStep, inputValues, onInputChange]);
+  }, [providers, isFillStep, isModelConfigStep, isUpscaleStep, isGenerateImagesStep, inputValues, onInputChange]);
 
   const isStepDisabled = useMemo(() => {
     if (isEditorOpen || isStepDisabledByUpload) return true;
@@ -381,7 +400,7 @@ export function StepCard({
         
         return (
           <div className="mt-4">
-            {isFillStep && (
+            {showModelPicker && (
               <><div className="mb-3 grid grid-cols-1 md:grid-cols-2 gap-2">
                 <div>
                   <label htmlFor={`provider-${step.id}`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">Provider</label>
@@ -393,7 +412,8 @@ export function StepCard({
                       onInputChange('provider_id', pid);
                       try {
                         const p = (providers || []).find((x: any) => x.id === pid);
-                        const m = p && p.models && p.models.length ? (p.models.find((mm: any) => (mm.default_for || []).includes('inpaint')) || p.models[0]) : null;
+                        const desired = isUpscaleStep ? 'upscale' : 'inpaint';
+                        const m = p && p.models && p.models.length ? (p.models.find((mm: any) => (mm.default_for || []).includes(desired)) || p.models[0]) : null;
                         if (m) onInputChange('model_id', m.id);
                       } catch { }
                     } }
@@ -416,24 +436,37 @@ export function StepCard({
                     {(() => {
                       const pid = inputValues['provider_id'];
                       const p = (providers || []).find((x: any) => x.id === pid) || (providers || [])[0];
-                      const models = (p && Array.isArray(p.models)) ? p.models : [];
+                      const allModels = (p && Array.isArray(p.models)) ? p.models : [];
+                      const desiredModes: string[] = isUpscaleStep ? ['upscale'] : (isGenerateImagesStep ? ['generate','txt2img','text','text-to-image'] : ['inpaint','edit']);
+                      const models = showAllModels || isGenerateImagesStep ? allModels : allModels.filter((m: any) => Array.isArray(m?.modes) && m.modes.some((mm: string) => desiredModes.includes(mm)));
                       return models.map((m: any) => (
                         <option key={m.id} value={m.id}>{m.name || m.id}</option>
                       ));
                     })()}
                   </select>
                 </div>
-              </div><div className="md:col-span-1">
-                  <label htmlFor={`prompt-${step.id}`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">Prompt</label>
+              </div>{!isUpscaleStep && (<div className="md:col-span-1">
+                  <label htmlFor={`${isGenerateImagesStep ? `prompts-${step.id}` : `prompt-${step.id}`}`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">{isGenerateImagesStep ? 'Prompts (one per line)' : 'Prompt'}</label>
                   <textarea
-                    id={`prompt-${step.id}`}
-                    // type="text"
-                    value={inputValues['prompt'] || ''}
-                    onChange={(e) => onInputChange('prompt', e.target.value)}
-                    placeholder="Describe the new background"
+                    id={`${isGenerateImagesStep ? `prompts-${step.id}` : `prompt-${step.id}`}`}
+                    value={isGenerateImagesStep ? (inputValues['prompts'] || '') : (inputValues['prompt'] || '')}
+                    onChange={(e) => onInputChange(isGenerateImagesStep ? 'prompts' : 'prompt', e.target.value)}
+                    placeholder={isGenerateImagesStep ? 'Write each prompt on a new line' : 'Describe the new background'}
                     className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs" />
-                </div></>
+                </div>)}</>
               
+            )}
+            {showModelPicker && (
+              <div className="mt-2 flex items-center gap-2">
+                <input
+                  id={`show-all-models-${step.id}`}
+                  type="checkbox"
+                  checked={showAllModels}
+                  onChange={(e) => setShowAllModels(e.target.checked)}
+                  className="h-3 w-3 text-gray-600 border-gray-300 rounded"
+                />
+                <label htmlFor={`show-all-models-${step.id}`} className="text-xs text-gray-500 dark:text-gray-400">Show all models</label>
+              </div>
             )}
             <button
               onClick={onActionClick}

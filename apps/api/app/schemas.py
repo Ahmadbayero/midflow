@@ -207,3 +207,20 @@ class ImageGenerateRequest(BaseModel):
     # Context
     workflow_id: Optional[str] = None
     step_id: Optional[str] = None
+
+
+class ImageUpscaleItem(BaseModel):
+    media_id: Optional[str] = None
+    image_path: str
+    output_path: str
+    options: Optional[Dict[str, Any]] = None
+
+
+class ImageUpscaleRequest(BaseModel):
+    provider_id: str
+    model_id: str
+    options: Optional[Dict[str, Any]] = None
+    items: List[ImageUpscaleItem]
+    # Context
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None

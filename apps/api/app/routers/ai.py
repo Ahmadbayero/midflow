@@ -50,6 +50,9 @@ MVP_ALLOWED_TOOLS = {
     "vision.apply_cutouts_with_masks",
     "vision.apply_cutouts_with_masks_batch",
     "image.gen.inpaint_batch",
+    "image.gen.upscale_batch",
+    "image.gen.text_to_image_batch",
+    "image.gen.text_to_image_sequential",
 }
 
 def _validate_mvp_plan(pv2: PlanV2) -> Tuple[bool, Optional[str]]:

@@ -130,11 +130,12 @@ Edge objects MUST use key "from" (not from_) and "to".
 Allowed tools:
 Use only the tools listed under "Whitelisted tools" in the user message.
 
-Guidance for background change/replacement and subject/background removal (images only):
-- Default to an inpaint-only pipeline: `scatter` -> `tool(image.gen.inpaint_batch)` -> `gather`.
-- Include `vision.apply_cutouts_with_masks` only when the request explicitly asks for hole-only cutouts or manual/explicit mask-based removals.
+Guidance for background removal vs change/replacement (images only):
+- If the user requests to "remove background" or "cut out" and does NOT mention replacement (no phrases like "replace background", "change background", "composite", "fill", or "inpaint"), use a cutout-only pipeline that preserves transparency: `scatter` -> `tool(vision.apply_cutouts_with_masks)` -> `gather`. Do NOT add inpaint in this case.
+- For background change or replacement requests, use an inpaint pipeline: `scatter` -> `tool(image.gen.inpaint_batch)` -> `gather`.
 - Do NOT include `vision.auto_mask_and_select` in the MVP. Auto-masking is disabled.
 - For inpaint, recommend provider `replicate` and default model `bytedance/seededit-3.0`.
+- For cutout tools (`vision.apply_cutouts_with_masks` or its batch variant), you MUST include `keep_selection: ${run.keep_selection}` so that subject selections are KEPT (background removed) when the user asks to "remove background".
 - Bind inpaint params to the Fill action UI step inputs using step-scoped resolvers:
   - `provider_id: ${steps[<fill_step_id>].provider_id}`
   - `model_id: ${steps[<fill_step_id>].model_id}`
@@ -147,9 +148,38 @@ Guidance for background change/replacement and subject/background removal (image
    2) the final Download step (for batch download).
    When a preview after removal/cutout is required, insert `tool(vision.apply_cutouts_with_masks)` before inpaint and export its outputs to the designated review/preview UI step as well.
 
+  Guidance for image upscaling (super-resolution):
+  - Use `scatter` -> `tool(image.gen.upscale_batch)` -> `gather`.
+  - Bind provider/model to the Upscale UI step inputs (if present):
+    - `provider_id: ${steps[<upscale_step_id>].provider_id}`
+    - `model_id: ${steps[<upscale_step_id>].model_id}`
+  - If no model is specified in the UI, default to provider `replicate` and model `philz1337x/clarity-upscaler`.
+  - If the Upscale step exposes a `scale` parameter, pass it under `options: { "scale": ${steps[<upscale_step_id>].scale} }`.
+  - Output path: `static://processed/${run.id}/${iter.media_id}/upscaled.png`.
+  - Export artifacts to the final Download step (and optionally to a preview step if present).
+
+  Ordering rule (IMPORTANT):
+  - When a workflow includes both upscaling and mask-based cutouts/removals (e.g., `vision.apply_cutouts_with_masks`), you MUST place upscaling BEFORE cutouts. This preserves transparent backgrounds and avoids regenerating backgrounds during super-resolution.
+
+Tool usage constraints (CRITICAL):
+  - For upscaling, you MUST use `tool(image.gen.upscale_batch)`. Do NOT attempt to emulate upscaling with `image.gen.inpaint_batch` or any other tool.
+
+  Text-to-Image (no uploads) rules:
+  - When the UI contains a "Generate Images (AI)" step and there are no uploads, build a text-to-image plan.
+  - Choose one of:
+    - `tool(image.gen.text_to_image_sequential)` when the user's intent requests multiple variations in a series (e.g., "different poses", "sequence", "variety of poses") or when multiple prompts should be applied in order where each image conditions on the previous output.
+    - `tool(image.gen.text_to_image_batch)` when the user provides multiple prompts (one per line) that should be generated independently.
+  - Resolve parameters from the Generate step inputs:
+    - `provider_id: ${steps[<generate_step_id>].provider_id}`
+    - `model_id: ${steps[<generate_step_id>].model_id}`
+    - `prompts: ${steps[<generate_step_id>].prompts}` (multi-line; each line is a separate prompt)
+    - Optional: If `num_images` is provided and prompts has fewer lines, duplicate the last prompt to match `num_images`.
+  - Insert an `export` node to the Download step so the client can display/download the results.
+  - Prefer also exporting to the Generate step id for on-step preview.
+
 Parameter resolvers (SUPPORTED):
 - Run-scoped: `${run.intent}`, `${run.keep_selection}`, `${run.id}`.
-- Step-scoped inputs: `${steps[<step_id>].provider_id}`, `${steps[<step_id>].model_id}`, `${steps[<step_id>].prompt}` (use the Fill action step id for inpaint params).
+- Step-scoped inputs: `${steps[<step_id>].provider_id}`, `${steps[<step_id>].model_id}`, `${steps[<step_id>].prompt}` (use the Fill action step id for inpaint params). For upscaling, use the Upscale action step id, and include `${steps[<step_id>].scale}` when present.
 - Per-item: `${iter.media_id}` and `${iter.asset.uri}` for tools that require an input image parameter.
 - Selection: `${select.artifacts(type='mask/binary', media_id=iter.media_id, from='node_id')}` to reference upstream artifacts.
 - Utilities: `${uuid()}`, `${now()}`, `${hash(<string>)}`.
@@ -219,12 +249,24 @@ Parameter resolvers and runtime context (SUPPORTED):
 - If the UI has verified selections, they will be provided at runtime via `run.verified_masks_by_media`.
 - Use `${select.artifacts(...)}` to route outputs from previous nodes to `export` nodes as needed by downstream UI steps.
 
-  Background change/removal template:
-  - Canonical default: scatter -> tool(image.gen.inpaint_batch) -> gather.
-  - Optionally, when the user explicitly asks for cutouts/masks, you may add:
-    - tool(apply_cutouts_with_masks) before inpaint for hole creation.
-    - Do NOT add auto-masking nodes; `vision.auto_mask_and_select` is disabled in the MVP.
-    - If cutout is included, you may still follow with inpaint unless the user explicitly wants hole-only outputs.
+  Background removal vs change/replacement template:
+  - If the request is to remove background or cut out to transparent (and does NOT ask to replace/change/composite/fill), use a cutout-only pipeline that preserves transparency:
+    scatter -> tool(vision.apply_cutouts_with_masks) -> gather. Do NOT add inpaint in this case.
+  - If the request asks to change or replace the background, use an inpaint pipeline:
+    scatter -> tool(image.gen.inpaint_batch) -> gather.
+  - Do NOT add auto-masking nodes; `vision.auto_mask_and_select` is disabled in the MVP.
+  - For inpaint, default to provider `replicate` and model `bytedance/seededit-3.0`.
+  - If the workflow also includes an Upscale step, and both upscaling and cutouts are required, ensure the upscaling happens BEFORE the cutout node.
+
+  Text-to-Image (no uploads) mapping:
+  - When the steps include a "Generate Images (AI)" action and no upload steps provide inputs, map it to a text-to-image tool node:
+    - Use `tool(image.gen.text_to_image_sequential)` when the refinement/request implies a series (e.g., "different poses", "sequence", "set of N images of the same subject"), so each new image can optionally condition on the previous.
+    - Otherwise use `tool(image.gen.text_to_image_batch)` for independent prompts.
+  - Bind parameters from the Generate step id:
+    - `provider_id: ${steps[<generate_step_id>].provider_id}`
+    - `model_id: ${steps[<generate_step_id>].model_id}`
+    - `prompts: ${steps[<generate_step_id>].prompts}`
+  - Add an `export` node to the Download step id. Prefer also an `export` to the Generate step id so the UI can show on-step preview.
 
   Removal preview mapping (when requested by UI steps):
   - If there is a removal step that implies "preview after cutout" or a review/editor step following removal, insert `tool(vision.apply_cutouts_with_masks)` BEFORE inpaint.
@@ -238,12 +280,17 @@ UI export guidance (MUSTS):
   3) whose title contains one of: "verify", "review", "edited", "refine" (case-insensitive).
 - If such a review/editor step exists, you MUST insert an `export` node that routes the produced artifacts (e.g., cutouts) to that step id via `params.to_step_id = "<review_step_id>"`.
 - You MUST also insert an `export` to the download step from the inpaint node so the client can display/download the final filled images without heuristics. Detect the download UI step by `component_type === 'download'` or title containing "download".
-- Keep `params.to_step_id` stable for these export nodes across refinements unless the target UI step was removed or renamed.
+  - For text-to-image nodes, you MUST export to the Download step and SHOULD export to the Generate step for preview.
+  - Keep `params.to_step_id` stable for these export nodes across refinements unless the target UI step was removed or renamed.
+  - When a workflow includes both upscaling and mask-based cutouts/removals, place Upscale BEFORE cutouts to preserve transparency and avoid background regeneration.
 - Ensure the visible numbering in step titles (e.g., "1.", "2.") is consecutive starting from 1 with no gaps after your changes.
 
 Retries and budgets:
 - Set retry policy `{retries: 2, backoff: "exponential", base_ms: 500}` on tool nodes.
 - Set budgets with reasonable defaults (e.g., `max_parallel: 8`, `timeout_sec: 1800`).
+
+Tool usage constraints (CRITICAL):
+- For upscaling, you MUST use `tool(image.gen.upscale_batch)` and never emulate upscaling with `image.gen.inpaint_batch`.
 
 Output format REQUIREMENTS:
 - Output ONLY the JSON for the PlanV2 object. Do NOT include markdown or comments.
@@ -319,6 +366,62 @@ Please produce a valid PlanV2 JSON using the schema and rules from the system pr
                                         md = {}
                                     md.setdefault("ui_step_id", tsi)
                                     n.metadata = md
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                # Enforce correct tool for Upscale nodes (never use inpaint for upscaling)
+                try:
+                    for n in output.graph.nodes:
+                        try:
+                            if getattr(n, "type", None) != "tool":
+                                continue
+                            tool_name = str(getattr(n, "tool", ""))
+                            md = getattr(n, "metadata", {}) or {}
+                            ui_sid = None
+                            if isinstance(md, dict):
+                                ui_sid = md.get("ui_step_id")
+                            # Heuristic: if node id or ui_step_id suggests 'upscale' OR title contains 'Upscale' in resolvers
+                            is_upscale = False
+                            nid = str(getattr(n, "id", "")).lower()
+                            if "upscale" in nid:
+                                is_upscale = True
+                            if isinstance(ui_sid, str) and "upscale" in ui_sid.lower():
+                                is_upscale = True
+                            if is_upscale and tool_name.endswith("inpaint_batch"):
+                                # Rewrite to upscale tool and sanitize params
+                                n.tool = "image.gen.upscale_batch"  # type: ignore
+                                params = getattr(n, "params", {}) or {}
+                                if isinstance(params, dict):
+                                    # Remove inpaint-specific keys
+                                    for k in ["prompt", "prompt_per_image"]:
+                                        if k in params:
+                                            try:
+                                                del params[k]
+                                            except Exception:
+                                                pass
+                                    # Ensure provider/model are present; keep existing resolvers if set
+                                    if "provider_id" not in params:
+                                        params["provider_id"] = "${steps[" + (ui_sid or "<upscale_step_id>") + "].provider_id}"
+                                    if "model_id" not in params:
+                                        params["model_id"] = "${steps[" + (ui_sid or "<upscale_step_id>") + "].model_id}"
+                                    n.params = params  # type: ignore
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                # Ensure cutout tools keep_selection follows run context
+                try:
+                    for n in output.graph.nodes:
+                        try:
+                            if getattr(n, "type", None) != "tool":
+                                continue
+                            tool_name = str(getattr(n, "tool", ""))
+                            if tool_name in {"vision.apply_cutouts_with_masks", "vision.apply_cutouts_with_masks_batch"}:
+                                params = getattr(n, "params", {}) or {}
+                                if isinstance(params, dict) and "keep_selection" not in params:
+                                    params["keep_selection"] = "${run.keep_selection}"
+                                    n.params = params  # type: ignore
                         except Exception:
                             pass
                 except Exception:
@@ -490,6 +593,143 @@ Please produce a valid PlanV2 JSON using the schema and rules from the system pr
                             n.metadata = md
                         except Exception:
                             pass
+                except Exception:
+                    pass
+                # Enforce correct tool for Upscale nodes based on UI step id/title
+                try:
+                    # Build map from step id to title for detection
+                    step_titles = {}
+                    try:
+                        s_list2 = json.loads(steps_json)
+                        if isinstance(s_list2, list):
+                            for s in s_list2:
+                                if isinstance(s, dict) and s.get("id"):
+                                    step_titles[str(s["id"])]= (s.get("title") or "")
+                    except Exception:
+                        step_titles = {}
+                    for n in output.graph.nodes:
+                        try:
+                            if getattr(n, "type", None) != "tool":
+                                continue
+                            tool_name = str(getattr(n, "tool", ""))
+                            md = getattr(n, "metadata", {}) or {}
+                            ui_sid = md.get("ui_step_id") if isinstance(md, dict) else None
+                            title = step_titles.get(str(ui_sid), "")
+                            is_upscale = False
+                            nid = str(getattr(n, "id", "")).lower()
+                            if "upscale" in nid:
+                                is_upscale = True
+                            if isinstance(title, str) and "upscale" in title.lower():
+                                is_upscale = True
+                            if isinstance(ui_sid, str) and "upscale" in ui_sid.lower():
+                                is_upscale = True
+                            if is_upscale and tool_name.endswith("inpaint_batch"):
+                                n.tool = "image.gen.upscale_batch"  # type: ignore
+                                params = getattr(n, "params", {}) or {}
+                                if isinstance(params, dict):
+                                    for k in ["prompt", "prompt_per_image"]:
+                                        if k in params:
+                                            try:
+                                                del params[k]
+                                            except Exception:
+                                                pass
+                                    if "provider_id" not in params:
+                                        params["provider_id"] = "${steps[" + (ui_sid or "<upscale_step_id>") + "].provider_id}"
+                                    if "model_id" not in params:
+                                        params["model_id"] = "${steps[" + (ui_sid or "<upscale_step_id>") + "].model_id}"
+                                    n.params = params  # type: ignore
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                # Ensure cutout tools keep_selection follows run context
+                try:
+                    for n in output.graph.nodes:
+                        try:
+                            if getattr(n, "type", None) != "tool":
+                                continue
+                            tool_name = str(getattr(n, "tool", ""))
+                            if tool_name in {"vision.apply_cutouts_with_masks", "vision.apply_cutouts_with_masks_batch"}:
+                                params = getattr(n, "params", {}) or {}
+                                if isinstance(params, dict) and "keep_selection" not in params:
+                                    params["keep_selection"] = "${run.keep_selection}"
+                                    n.params = params  # type: ignore
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                # Guard: if steps include a Generate Images action but the graph lacks any text-to-image tool,
+                # synthesize a minimal txt2img plan so execution produces artifacts.
+                try:
+                    has_txt2img = False
+                    for nn in output.graph.nodes:
+                        try:
+                            if getattr(nn, "type", None) == "tool":
+                                tn = str(getattr(nn, "tool", ""))
+                                if tn in {"image.gen.text_to_image_batch", "image.gen.text_to_image_sequential"}:
+                                    has_txt2img = True
+                                    break
+                        except Exception:
+                            pass
+                    if not has_txt2img:
+                        gen_sid = None
+                        dl_sid = None
+                        try:
+                            s_list3 = json.loads(steps_json)
+                            if isinstance(s_list3, list):
+                                for s in s_list3:
+                                    if not isinstance(s, dict) or not s.get("id"):
+                                        continue
+                                    title = (s.get("title") or "").lower()
+                                    comp = (s.get("component_type") or "").lower()
+                                    rks = s.get("required_parameter_keys") or []
+                                    if gen_sid is None and (("generate images" in title) or (comp == "button_action" and ("prompts" in rks))):
+                                        gen_sid = str(s["id"])
+                                    if dl_sid is None and (comp == "download" or "download" in title):
+                                        dl_sid = str(s["id"])
+                        except Exception:
+                            pass
+                        if gen_sid:
+                            tool_id = f"node.{gen_sid}.txt2img"
+                            new_nodes = [
+                                {
+                                    "id": tool_id,
+                                    "type": "tool",
+                                    "tool": "image.gen.text_to_image_batch",
+                                    "params": {
+                                        "provider_id": "${steps[" + gen_sid + "].provider_id}",
+                                        "model_id": "${steps[" + gen_sid + "].model_id}",
+                                        "prompts": "${steps[" + gen_sid + "].prompts}",
+                                        "options": {},
+                                    },
+                                    "retry": {"retries": 2, "backoff": "exponential", "base_ms": 500},
+                                    "metadata": {"ui_step_id": gen_sid},
+                                },
+                                {
+                                    "id": f"node.{gen_sid}.export.preview",
+                                    "type": "export",
+                                    "params": {"artifacts": "${select.artifacts(from='" + tool_id + "')}", "to_step_id": gen_sid},
+                                    "metadata": {"ui_step_id": gen_sid},
+                                },
+                            ]
+                            if dl_sid:
+                                new_nodes.append(
+                                    {
+                                        "id": f"node.{dl_sid}.export",
+                                        "type": "export",
+                                        "params": {"artifacts": "${select.artifacts(from='" + tool_id + "')}", "to_step_id": dl_sid},
+                                        "metadata": {"ui_step_id": dl_sid},
+                                    }
+                                )
+                            try:
+                                return PlanV2(
+                                    version="2",
+                                    graph={"nodes": new_nodes, "edges": []},
+                                    budgets={"max_parallel": 8, "timeout_sec": 1800},
+                                    validation={},
+                                )
+                            except Exception:
+                                pass
                 except Exception:
                     pass
                 return output

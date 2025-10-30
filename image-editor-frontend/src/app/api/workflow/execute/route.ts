@@ -86,13 +86,19 @@ export async function POST(request: NextRequest) {
       return sp; // allow web path or full URL for remote
     };
 
-    // Collect dataset assets: unique media across steps
+    // Collect dataset assets: prefer mapping by source_media_id so verified masks match upscaled inputs
     const mediaMap: Record<string, string> = {};
     for (const st of steps as any[]) {
       const uploaded = Array.isArray(st?.uploaded_media) ? st.uploaded_media : [];
       for (const m of uploaded) {
-        if (m?.id && (m?.serverFilePath || m?.url)) {
-          mediaMap[m.id] = toStaticUri(m.serverFilePath || m.url);
+        const hasUri = !!(m?.serverFilePath || m?.url);
+        if (!hasUri) continue;
+        const uri = toStaticUri(m.serverFilePath || m.url);
+        const srcId = (m?.metadata && (m.metadata.source_media_id || m.metadata["source_media_id"])) || null;
+        const key = (typeof srcId === 'string' && srcId.trim()) ? srcId.trim() : (m?.id || '').toString();
+        if (key) {
+          // Overwrite so later steps (e.g., Upscale) can replace originals for the same logical media
+          mediaMap[key] = uri;
         }
       }
     }

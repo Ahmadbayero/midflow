@@ -226,6 +226,98 @@ def _resolve_inpaint_params_from_node(node: Optional[ToolNode], run_ctx: Dict[st
     opts_eff = options_raw if isinstance(options_raw, dict) else {}
     return prov_eff, model_eff, eff_prompt, opts_eff
 
+
+def _resolve_txt2img_params(
+    node: Optional[ToolNode], run_ctx: Dict[str, Any]
+) -> tuple[str, str, List[str], Dict[str, Any], Optional[str]]:
+    """Resolve provider_id, model_id, prompts(list), options, and associated ui_step_id.
+
+    Prompts resolution rules:
+    - Prefer node.params.prompts when a list.
+    - If a string or a ${steps[...].prompts} placeholder, look up the step input value and split by newlines.
+    - If no prompts found, fall back to run.intent.
+    - If num_images is present (via ${steps[...].num_images}) and > len(prompts), duplicate the last prompt to match.
+    """
+    params = (getattr(node, "params", None) or {}) if node is not None else {}
+    md = getattr(node, "metadata", {}) or {}
+    ui_sid = md.get("ui_step_id") if isinstance(md, dict) else None
+
+    def _split_prompts(s: str) -> List[str]:
+        # Split on newlines; trim empties
+        try:
+            raw = (s or "").replace("\r", "\n")
+            lines = [p.strip() for p in raw.split("\n")]
+            return [p for p in lines if p]
+        except Exception:
+            return [s] if s else []
+
+    prov_raw = _resolve_param_value(params.get("provider_id"), run_ctx)
+    model_raw = _resolve_param_value(params.get("model_id"), run_ctx)
+    prompts_raw = params.get("prompts") or params.get("prompt")
+    options_raw = _resolve_param_value(params.get("options"), run_ctx)
+
+    # Resolve prompts from step-scoped placeholder if needed
+    prompts_list: List[str] = []
+    if isinstance(prompts_raw, list):
+        prompts_list = [str(x) for x in prompts_raw if isinstance(x, (str, int, float))]
+    elif isinstance(prompts_raw, str):
+        p_ref = _extract_step_param(prompts_raw)
+        if p_ref:
+            v = _lookup_step_input(run_ctx, p_ref[0], p_ref[1])
+            if isinstance(v, str):
+                prompts_list = _split_prompts(v)
+            elif isinstance(v, list):
+                prompts_list = [str(x) for x in v if isinstance(x, (str, int, float))]
+        else:
+            prompts_list = _split_prompts(prompts_raw)
+    else:
+        # Try to pull prompts from the Generate step inputs
+        if isinstance(ui_sid, str):
+            v = _lookup_step_input(run_ctx, ui_sid, "prompts")
+            if isinstance(v, str):
+                prompts_list = _split_prompts(v)
+            elif isinstance(v, list):
+                prompts_list = [str(x) for x in v if isinstance(x, (str, int, float))]
+            if not prompts_list:
+                v2 = _lookup_step_input(run_ctx, ui_sid, "prompt")
+                if isinstance(v2, str):
+                    prompts_list = _split_prompts(v2)
+                elif isinstance(v2, list):
+                    prompts_list = [str(x) for x in v2 if isinstance(x, (str, int, float))]
+
+    # Fallback to intent when empty
+    if not prompts_list:
+        intent = run_ctx.get("intent")
+        if isinstance(intent, str) and intent.strip():
+            prompts_list = [intent.strip()]
+
+    # Determine num_images (optional)
+    num_images_val = None
+    try:
+        if isinstance(ui_sid, str):
+            nv = _lookup_step_input(run_ctx, ui_sid, "num_images")
+            if isinstance(nv, (int, float)):
+                num_images_val = int(nv)
+            elif isinstance(nv, str) and nv.strip().isdigit():
+                num_images_val = int(nv.strip())
+    except Exception:
+        num_images_val = None
+
+    if isinstance(num_images_val, int) and num_images_val > 0 and len(prompts_list) < num_images_val:
+        base = prompts_list[-1] if prompts_list else (run_ctx.get("intent") or "")
+        prompts_list = (prompts_list or [str(base)])
+        while len(prompts_list) < num_images_val:
+            prompts_list.append(str(base))
+
+    prov_eff = str(prov_raw).strip().lower() if isinstance(prov_raw, str) else ""
+    if not prov_eff or prov_eff.startswith("${"):
+        prov_eff = "replicate"
+    model_eff = str(model_raw).strip() if isinstance(model_raw, str) else ""
+    if not model_eff or model_eff.startswith("${"):
+        model_eff = "bytedance/seedream-4"
+    opts_eff = options_raw if isinstance(options_raw, dict) else {}
+    return prov_eff, model_eff, prompts_list, opts_eff, (ui_sid if isinstance(ui_sid, str) else None)
+
 def execute_plan_v2(
     *,
     owner_id: str,
@@ -581,6 +673,60 @@ def execute_plan_v2(
             # Do not fail the entire run if inpaint step encounters issues
             logger.exception("[Materializer] inpaint step failed; continuing without it")
 
+    # Text-to-Image generation (batch and sequential)
+    for tnode in text2img_nodes:
+        try:
+            prov, model, prompts_list, options_val, ui_sid = _resolve_txt2img_params(tnode, run_ctx)
+            if not prompts_list:
+                continue
+            # Build output URIs (static) per prompt
+            base_dir = f"static://processed/{run_id}/" + (ui_sid or "txt2img")
+            output_uris = [f"{base_dir}/gen_{i+1}.png" for i in range(len(prompts_list))]
+            # Event: node start
+            if on_event:
+                on_event({
+                    "type": "plan_node_start",
+                    "node_id": tnode.id,
+                    "run_id": run_id,
+                    "count": len(prompts_list),
+                })
+            tool_name = str(getattr(tnode, "tool", ""))
+            payload = {
+                "provider_id": str(prov),
+                "model_id": str(model),
+                "prompts": prompts_list,
+                "options": options_val if isinstance(options_val, dict) else {},
+                "output_uris": output_uris,
+                "owner_id": owner_id,
+                "workflow_id": run_ctx.get("workflow_id"),
+                "step_id": run_ctx.get("step_id"),
+                "run_id": run_id,
+            }
+            res_txt = call_tool(tool_name, payload)
+            arts_txt = res_txt.get("artifacts", []) if isinstance(res_txt, dict) else []
+            # Consume credits AFTER success: 2 per artifact
+            try:
+                n_txt = len(arts_txt)
+                if n_txt:
+                    credit_iface.consume_credits(owner_id, 2 * n_txt)
+                    logger.info("[Materializer] %s produced artifacts=%d credits_consumed=%d", tool_name, n_txt, 2 * n_txt)
+            except Exception:
+                pass
+            artifacts.extend(arts_txt)
+            try:
+                node_outputs[tnode.id] = arts_txt
+            except Exception:
+                pass
+            if on_event:
+                on_event({
+                    "type": "plan_node_done",
+                    "node_id": tnode.id,
+                    "run_id": run_id,
+                    "produced": len(arts_txt),
+                })
+        except Exception:
+            logger.exception("[Materializer] text-to-image node failed; continuing without it")
+
     # Process export nodes: produce ui/export artifacts that route outputs to UI step IDs
     for e in export_nodes or []:
         try:
@@ -648,6 +794,7 @@ def execute_plan_v2_dag(
     cutout_node: Optional[ToolNode] = None
     inpaint_node: Optional[ToolNode] = None
     export_nodes: List[ExportNode] = []
+    text2img_nodes: List[ToolNode] = []
     for node in plan.graph.nodes:
         if isinstance(node, ScatterNode):
             scatter = node
@@ -657,6 +804,8 @@ def execute_plan_v2_dag(
             cutout_node = node
         elif isinstance(node, ToolNode) and node.tool.endswith("image.gen.inpaint_batch"):
             inpaint_node = node
+        elif isinstance(node, ToolNode) and (str(getattr(node, "tool", "")).endswith("image.gen.text_to_image_batch") or str(getattr(node, "tool", "")).endswith("image.gen.text_to_image_sequential")):
+            text2img_nodes.append(node)
         elif isinstance(node, ExportNode):
             export_nodes.append(node)
 
@@ -1231,6 +1380,60 @@ def execute_plan_v2_dag(
                         })
         except Exception:
             logger.exception("[Materializer] inpaint step failed in optimized path; continuing without it")
+
+    # Text-to-Image generation (batch and sequential)
+    for tnode in text2img_nodes:
+        try:
+            prov_eff, model_eff, prompts_list, options_val, ui_sid = _resolve_txt2img_params(tnode, run_ctx)
+            if not prompts_list:
+                continue
+            # Build output URIs per prompt
+            base_dir = f"static://processed/{run_id}/" + (ui_sid or "txt2img")
+            output_uris = [f"{base_dir}/gen_{i+1}.png" for i in range(len(prompts_list))]
+            # Event: node start
+            if on_event:
+                on_event({
+                    "type": "plan_node_start",
+                    "node_id": tnode.id,
+                    "run_id": run_id,
+                    "count": len(prompts_list),
+                })
+            tool_name = str(getattr(tnode, "tool", "image.gen.text_to_image_batch"))
+            payload = {
+                "provider_id": str(prov_eff),
+                "model_id": str(model_eff),
+                "prompts": prompts_list,
+                "options": options_val if isinstance(options_val, dict) else {},
+                "output_uris": output_uris,
+                "owner_id": owner_id,
+                "workflow_id": run_ctx.get("workflow_id"),
+                "step_id": run_ctx.get("step_id"),
+                "run_id": run_id,
+            }
+            res_txt = call_tool(tool_name, payload)
+            arts_txt = res_txt.get("artifacts", []) if isinstance(res_txt, dict) else []
+            # Consume credits AFTER success: 2 per artifact (image generation)
+            try:
+                n_txt = len(arts_txt)
+                if n_txt:
+                    credit_iface.consume_credits(owner_id, 2 * n_txt)
+                    logger.info("[Materializer] %s produced artifacts=%d credits_consumed=%d", tool_name, n_txt, 2 * n_txt)
+            except Exception:
+                pass
+            artifacts.extend(arts_txt)
+            try:
+                node_outputs[tnode.id] = arts_txt
+            except Exception:
+                pass
+            if on_event:
+                on_event({
+                    "type": "plan_node_done",
+                    "node_id": tnode.id,
+                    "run_id": run_id,
+                    "produced": len(arts_txt),
+                })
+        except Exception:
+            logger.exception("[Materializer] text-to-image node failed in optimized path; continuing without it")
 
     # Route explicit export nodes to UI steps
     for e in export_nodes or []:

@@ -5,10 +5,9 @@ import { useRouter } from 'next/navigation'
 import Header from '@/components/Header'
 import { QuotaModal } from '@/components/workflow/QuotaModal'
 import { Button } from '@/components/ui/button'
-import { Loader2, PlusCircle, RefreshCcw, Layers } from 'lucide-react'
+import { Loader2, PlusCircle, RefreshCcw } from 'lucide-react'
 import { useAuth } from '@/context/AuthProvider'
 import { createWorkflowFromTask } from '@/services/workflowActions'
-import { saveWorkflow } from '@/services/workflowService'
 import { resetAppState } from '@/utils/stateReset'
 import { CreditsCard } from '@/components/dashboard/CreditsCard'
 import { SavedWorkflowsCard } from '@/components/dashboard/SavedWorkflowsCard'
@@ -185,52 +184,7 @@ export default function DashboardPage() {
     try { resetAppState(); } catch {}
   }, [])
 
-  // Create a blank workflow for step-by-step building
-  const createBlankWorkflow = React.useCallback(async () => {
-    try {
-      if (creatingRef.current) return
-      creatingRef.current = true
-      setCreating(true)
-      setError(null)
-
-      resetAllStateAndStorage()
-      
-      // Create a workflow with a minimal placeholder step so backend accepts it
-      const saved = await saveWorkflow({
-        name: 'Untitled Workflow',
-        request: {
-          user_request: 'Custom step-by-step workflow',
-          refinement_requests: []
-        },
-        steps: [
-          {
-            id: 'step_0_placeholder',
-            title: 'Start building your workflow',
-            description: 'Use the builder to add your first real step (e.g., Upload, Editor, Remove Background, Download).',
-            component_type: 'display_info',
-            required_parameters: []
-          }
-        ],
-        graph_spec: {},
-        perform_uploads: false,
-      })
-
-      if (!saved?.id) throw new Error('Failed to save blank workflow')
-      router.push(`/workflows/${saved.id}`)
-    } catch (e: any) {
-      const msg = e?.message || 'Could not create blank workflow.'
-      if (/Authentication required/i.test(msg) || /401/.test(msg)) {
-        const next = encodeURIComponent('/dashboard')
-        router.push(`/auth?next=${next}`)
-      } else {
-        setError(msg)
-        alert(msg)
-      }
-    } finally {
-      creatingRef.current = false
-      setCreating(false)
-    }
-  }, [router, resetAllStateAndStorage])
+  
 
   // Create a new workflow given a task string
   const createWorkflowForTask = React.useCallback(async (task: string) => {
@@ -290,14 +244,6 @@ export default function DashboardPage() {
           <div className="flex items-center gap-2">
             <Button onClick={() => setDialogOpen(true)} disabled={creating}>
               <PlusCircle className="mr-2" /> New workflow
-            </Button>
-            <Button 
-              onClick={createBlankWorkflow} 
-              disabled={creating}
-              variant="secondary"
-              title="Build a workflow step by step"
-            >
-              <Layers className="mr-2" /> Build from scratch
             </Button>
             <Button variant="outline" onClick={fetchRuns} disabled={loading}>
               {loading ? <Loader2 className="animate-spin mr-2" /> : <RefreshCcw className="mr-2" />} Refresh

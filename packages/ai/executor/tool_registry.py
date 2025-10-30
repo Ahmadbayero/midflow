@@ -137,6 +137,115 @@ def _register_default_tools() -> None:
 
 
 
+    # image.gen.text_to_image_batch (Replicate-backed txt2img)
+    _registry.register(
+        ToolSpec(
+            name="image.gen.text_to_image_batch",
+            title="Image Generation: Text-to-Image (Batch)",
+            description="Generate images from text prompts using Replicate models. One output per prompt.",
+            kind="edit",
+            params_schema={
+                "type": "object",
+                "properties": {
+                    "provider_id": string_param("Provider id (e.g., replicate)", required=True),
+                    "model_id": string_param("Model id on provider (e.g., bytedance/seedream-4)", required=True),
+                    "prompts": array_param("Text prompts (one per image)", items={"type": "string"}, required=True),
+                    "options": object_param("Model-specific options", properties={}),
+                    "output_uris": array_param("Output URIs (static:// preferred), one per prompt", items={"type": "string"}, required=True),
+                },
+                "required": ["provider_id", "model_id", "prompts", "output_uris"],
+            },
+            outputs=[ToolOutputSpec(type="image/png", description="One artifact per prompt")],
+            adapter=ToolAdapterSpec(
+                kind="celery",
+                celery_task="tasks.image_gen_text_to_image_batch",
+                param_mapping={},
+                uri_params=["output_uris[]"],
+                passthrough_params=["owner_id", "workflow_id", "step_id"],
+            ),
+            batchable=True,
+            tags=["image-gen", "txt2img", "replicate"],
+            allow_in_planner=True,
+            credits=ToolCreditSpec(per_call=0, per_artifact=2),
+        )
+    )
+
+    # image.gen.text_to_image_sequential (Replicate-backed txt2img with sequential conditioning)
+    _registry.register(
+        ToolSpec(
+            name="image.gen.text_to_image_sequential",
+            title="Image Generation: Text-to-Image (Sequential)",
+            description="Generate a sequence of images where each subsequent image optionally conditions on the previous output.",
+            kind="edit",
+            params_schema={
+                "type": "object",
+                "properties": {
+                    "provider_id": string_param("Provider id (e.g., replicate)", required=True),
+                    "model_id": string_param("Model id on provider (e.g., bytedance/seedream-4)", required=True),
+                    "prompts": array_param("Text prompts in order (one per image)", items={"type": "string"}, required=True),
+                    "options": object_param("Model-specific options", properties={}),
+                    "output_uris": array_param("Output URIs (static:// preferred), one per prompt", items={"type": "string"}, required=True),
+                },
+                "required": ["provider_id", "model_id", "prompts", "output_uris"],
+            },
+            outputs=[ToolOutputSpec(type="image/png", description="One artifact per prompt (in sequence)")],
+            adapter=ToolAdapterSpec(
+                kind="celery",
+                celery_task="tasks.image_gen_text_to_image_sequential",
+                param_mapping={},
+                uri_params=["output_uris[]"],
+                passthrough_params=["owner_id", "workflow_id", "step_id"],
+            ),
+            batchable=False,
+            tags=["image-gen", "txt2img", "sequential", "replicate"],
+            allow_in_planner=True,
+            credits=ToolCreditSpec(per_call=0, per_artifact=2),
+        )
+    )
+
+    # image.gen.upscale_batch (Replicate-backed super-resolution)
+    _registry.register(
+        ToolSpec(
+            name="image.gen.upscale_batch",
+            title="Image Generation: Upscale (Batch)",
+            description="Provider-agnostic image upscaling over a batch of images using Replicate models (e.g., Real-ESRGAN).",
+            kind="edit",
+            params_schema={
+                "type": "object",
+                "properties": {
+                    "provider_id": string_param("Provider id (e.g., replicate)", required=True),
+                    "model_id": string_param("Model id on provider (e.g., nightmareai/real-esrgan)", required=True),
+                    "options": object_param("Model-specific options (e.g., scale, face_enhance)", properties={}),
+                    "items": array_param(
+                        "Items to process",
+                        items=object_param(
+                            "Batch item",
+                            properties={
+                                "image_uri": {"type": "string"},
+                                "output_uri": {"type": "string"},
+                            },
+                            required_keys=["image_uri", "output_uri"],
+                        ),
+                        required=True,
+                    ),
+                },
+                "required": ["provider_id", "model_id", "items"],
+            },
+            outputs=[ToolOutputSpec(type="image/png", description="One artifact per item")],
+            adapter=ToolAdapterSpec(
+                kind="celery",
+                celery_task="tasks.image_gen_upscale_batch",
+                param_mapping={},
+                uri_params=["items[].image_uri", "items[].output_uri"],
+                passthrough_params=["owner_id", "workflow_id", "step_id"],
+            ),
+            batchable=True,
+            tags=["image-gen", "upscale", "replicate"],
+            allow_in_planner=True,
+            credits=ToolCreditSpec(per_call=0, per_artifact=2),
+        )
+    )
+
     # vision.apply_cutouts_with_masks
     _registry.register(
         ToolSpec(

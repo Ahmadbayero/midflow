@@ -64,5 +64,34 @@ export function useInpaint() {
     }
   }, [])
 
-  return { providers, fetchProviders, runInpaint, loading, error }
+  type UpscaleItem = { image_uri: string; output_uri: string; options?: Record<string, any> }
+
+  const runUpscale = useCallback(async (args: {
+    provider_id: string
+    model_id: string
+    items: UpscaleItem[]
+    workflow_id?: string
+    step_id?: string
+    options?: Record<string, any>
+  }) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const resp = await fetch('/api/image/upscale', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      })
+      const data = await resp.json()
+      if (!resp.ok || !data?.success) throw new Error(data?.error || 'Upscale failed')
+      return data as { success: boolean; output_paths: string[] }
+    } catch (e: any) {
+      setError(e?.message || 'Upscale failed')
+      return { success: false, output_paths: [] }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  return { providers, fetchProviders, runInpaint, runUpscale, loading, error }
 }

@@ -182,7 +182,13 @@ def _register_celery_tool(spec: ToolSpec) -> None:
 def _register_registry_tools() -> None:
     """Register selected tools from the registry. For now, focus on new tools only to avoid name collisions."""
     reg = get_registry()
-    wanted = {"vision.model_edit", "image.gen.inpaint_batch"}
+    wanted = {
+        "vision.model_edit",
+        "image.gen.inpaint_batch",
+        "image.gen.upscale_batch",
+        "image.gen.text_to_image_batch",
+        "image.gen.text_to_image_sequential",
+    }
     for spec in reg.list():
         if spec.name in wanted:
             _register_celery_tool(spec)

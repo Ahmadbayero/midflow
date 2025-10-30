@@ -20,7 +20,7 @@ def list_providers() -> List[Dict[str, Any]]:
             {
                 "id": "replicate",
                 "name": "Replicate",
-                "capabilities": ["edit", "inpaint", "text_to_image"],
+                "capabilities": ["edit", "inpaint", "text_to_image", "upscale"],
                 "models": [
                     # Default for inpaint/edit
                     {
@@ -77,6 +77,24 @@ def list_providers() -> List[Dict[str, Any]]:
                         "modes": ["text_to_image"],
                         "default_for": [],
                     },
+                    {
+                        "id": "nightmareai/real-esrgan",
+                        "name": "Real-ESRGAN",
+                        "modes": ["upscale"],
+                        "default_for": [],
+                    },
+                    {
+                        "id": "philz1337x/clarity-upscaler",
+                        "name": "Clarity Upscaler",
+                        "modes": ["upscale"],
+                        "default_for": ["upscale"],
+                    },
+                    {
+                        "id": "recraft-ai/recraft-crisp-upscale",
+                        "name": "Recraft Crisp Upscale",
+                        "modes": ["upscale"],
+                        "default_for": [],
+                    },
                 ],
             }
         )
@@ -88,6 +106,9 @@ def default_model_for_mode(mode: str) -> Dict[str, str] | None:
 
     Per product requirement: default inpaint model is SeedEdit 3.0 via Replicate.
     """
-    if mode.lower() == "inpaint" and _replicate_available():
+    m = mode.lower()
+    if m == "inpaint" and _replicate_available():
         return {"provider_id": "replicate", "model_id": "bytedance/seededit-3.0"}
+    if m in {"upscale", "super_res", "super-resolution"} and _replicate_available():
+        return {"provider_id": "replicate", "model_id": "philz1337x/clarity-upscaler"}
     return None

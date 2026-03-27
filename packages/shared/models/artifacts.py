@@ -51,8 +51,8 @@ def resolve_uri_to_path(uri: str, static_root: Optional[str] = None) -> str:
     static_root = static_root or os.getenv("STATIC_ROOT") or os.getcwd()
 
     # static:// scheme
-    if uri.startswith(STATIC_SCHEME):
-        rel = uri[len(STATIC_SCHEME) :]
+    if uri.startswith("static://"):
+        rel = uri[len("static://") :].lstrip("/")
         return os.path.join(static_root, rel)
 
     # file:// scheme

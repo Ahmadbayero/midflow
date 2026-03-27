@@ -4,6 +4,24 @@ import { SelectionArea, MaskData } from '@/types/media'; // mediaId is now in Se
 import { v4 as uuidv4 } from 'uuid';
 import { clearMaskFromCache, clearMaskCacheForMedia } from '@/components/canvas/CanvasSelections';
 
+function relabelObjectSelectionsSequential(selections: SelectionArea[]): void {
+  const grouped: Record<string, SelectionArea[]> = {};
+  for (const s of selections) {
+    if (!s || s.type !== 'object') continue;
+    const key = String((s as any).mediaVersionKey || '');
+    if (!grouped[key]) grouped[key] = [];
+    grouped[key].push(s);
+  }
+
+  for (const key of Object.keys(grouped)) {
+    let n = 1;
+    for (const s of grouped[key]) {
+      s.label = `Object ${n}`;
+      n += 1;
+    }
+  }
+}
+
 interface SelectionState {
   activeTool: string;
   selectionsByMediaId: Record<string, SelectionArea[]>; // Changed
@@ -46,11 +64,13 @@ export const useSelectionStore = create<SelectionState & SelectionActions>()(
 
     addSelection: (selection, mediaId) => {
       const currentSelectionsForMedia = get().selectionsByMediaId[mediaId] || [];
+      const incomingVersionKey = String((selection as any)?.mediaVersionKey || '');
+      const objectCount = currentSelectionsForMedia.filter(s => s.type === 'object' && String((s as any)?.mediaVersionKey || '') === incomingVersionKey).length;
       const newSelection: SelectionArea = {
         ...selection,
         id: uuidv4(),
         mediaId: mediaId, // Assign mediaId
-        label: selection.label || `Box ${currentSelectionsForMedia.length + 1}`,
+        label: selection.type === 'object' ? `Object ${objectCount + 1}` : (selection.label || `Box ${currentSelectionsForMedia.length + 1}`),
         maskStale: selection.type === 'object' ? true : undefined,
       };
       
@@ -59,6 +79,7 @@ export const useSelectionStore = create<SelectionState & SelectionActions>()(
           state.selectionsByMediaId[mediaId] = [];
         }
         state.selectionsByMediaId[mediaId].push(newSelection);
+        relabelObjectSelectionsSequential(state.selectionsByMediaId[mediaId]);
         state.dirtyByMediaId[mediaId] = true;
       });
       
@@ -74,8 +95,12 @@ export const useSelectionStore = create<SelectionState & SelectionActions>()(
         if (index !== -1) {
           const originalSelection = mediaSelections[index];
           // Ensure mediaId is not accidentally changed by updatedSelection
-          const { mediaId: _, ...restOfUpdate } = updatedSelection;
-          const newSelectionData = { ...originalSelection, ...restOfUpdate };
+          const { mediaId: _ignoredMediaId, mediaVersionKey: _ignoredMediaVersionKey, ...restOfUpdate } = updatedSelection as any;
+          const newSelectionData: any = { ...originalSelection, ...restOfUpdate };
+          const mvk = (updatedSelection as any)?.mediaVersionKey;
+          if (typeof mvk === 'string' && mvk.trim().length > 0) {
+            newSelectionData.mediaVersionKey = mvk;
+          }
 
           if (
             originalSelection.type === 'object' &&
@@ -105,6 +130,7 @@ export const useSelectionStore = create<SelectionState & SelectionActions>()(
         // Clear any cached masks for this media before replacing its selections
         clearMaskCacheForMedia(mediaId);
         state.selectionsByMediaId[mediaId] = taggedSelections;
+        relabelObjectSelectionsSequential(state.selectionsByMediaId[mediaId]);
         // Do not mark dirty here; this function is used to load from steps or initial state
       });
       // Potentially clear activeSelection or set it to one of the new selections if logic requires
@@ -121,6 +147,7 @@ export const useSelectionStore = create<SelectionState & SelectionActions>()(
         const mediaSelections = state.selectionsByMediaId[mediaId];
         if (mediaSelections) {
           state.selectionsByMediaId[mediaId] = mediaSelections.filter(s => s.id !== selectionId);
+          relabelObjectSelectionsSequential(state.selectionsByMediaId[mediaId]);
         }
         
         if (state.activeSelection && state.activeSelection.id === selectionId && state.activeSelection.mediaId === mediaId) {

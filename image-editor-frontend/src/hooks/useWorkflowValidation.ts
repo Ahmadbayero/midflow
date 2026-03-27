@@ -341,6 +341,9 @@ export function useWorkflowValidation({
         }
 
         // Call LLM validation endpoint for semantic analysis
+        // NOTE: LLM-backed validation is disabled for now. We keep local fast checks
+        // above (uploads, inputs, auto-mask verification) and then optimistically
+        // assume the workflow is ready to execute without calling the backend.
         const stepContexts = buildStepContexts();
 
         // Fast-check: if any requires_editor_input step has unverified preloaded suggestions, block execution
@@ -371,74 +374,14 @@ export function useWorkflowValidation({
           }
         } catch {}
 
-        // Build set of valid mediaIds for filtering
-        const allUploadedIds = new Set(
-          Object.values(stepUploadedMediaFiles).flatMap(m => Object.keys(m || {}))
-        );
-
-        const response = await fetch('/api/workflow/validate-execution', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            workflow_intent: workflowIntent,
-            steps: steps.map(s => ({
-              id: s.id,
-              title: s.title,
-              description: s.description,
-              component_type: s.component_type,
-              requires_editor_input: s.requires_editor_input,
-              editor_mode: s.editor_mode,
-              selections: (s.selections || []).filter((sel: any) => {
-                const mid = sel?.mediaId;
-                return !mid || allUploadedIds.has(mid);
-              }),
-              media_source_step_id: s.media_source_step_id,
-            })),
-            graph_spec: graphSpec,
-            step_node_map: stepNodeMap,
-            step_contexts: stepContexts,
-          }),
-        });
-
-        if (!response.ok) {
-          // Special-case insufficient credits (403): show QuotaModal and BLOCK execution
-          if (response.status === 403) {
-            const text = await response.text();
-            let data: any = {};
-            try { data = JSON.parse(text); } catch {}
-            const msg = data?.detail || data?.error || data?.message || 'Insufficient credits. Upgrade to continue.';
-            // Surface modal to user
-            try {
-              if (onShowQuotaModal) {
-                onShowQuotaModal({
-                  visible: true,
-                  title: 'Out of credits',
-                  message: msg,
-                  showSignIn: !!isAnonymous,
-                  showBuy: !isAnonymous,
-                });
-              }
-            } catch {}
-            // Block execution via validation result
-            const denied: ValidationResult = {
-              ready: false,
-              blockers: [{
-                step_id: 'credits',
-                step_title: 'Credits',
-                issue: 'Insufficient credits',
-                suggestion: 'Purchase credits to continue',
-              }],
-              warnings: [],
-              suggestions: [],
-              summary: 'Cannot execute: Insufficient credits',
-            };
-            setValidationResult(denied);
-            return denied;
-          }
-          throw new Error(`Validation failed: ${response.status} ${response.statusText}`);
-        }
-
-        const result: ValidationResult = await response.json();
+        // LLM validation disabled: assume ready when local checks pass.
+        const result: ValidationResult = {
+          ready: true,
+          blockers: [],
+          warnings: [],
+          suggestions: [],
+          summary: 'Ready to execute',
+        };
         setValidationResult(result);
         return result;
       } catch (error: any) {

@@ -2,14 +2,15 @@ import { NextRequest, NextResponse } from 'next/server'
 
 export const dynamic = 'force-dynamic'
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
 
 export async function GET(request: NextRequest) {
   try {
-    // Try Supabase cookie first, then Authorization header
+    // Prefer explicit Authorization header, then Supabase cookie.
+    // This avoids stale cookie values overriding a fresh in-memory token.
     let token =
-      request.cookies.get('sb-access-token')?.value ||
-      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '')
+      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '') ||
+      request.cookies.get('sb-access-token')?.value
 
     const headers: Record<string, string> = {}
     if (token) headers['Authorization'] = `Bearer ${token}`

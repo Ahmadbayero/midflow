@@ -4,17 +4,18 @@ import { NextRequest, NextResponse } from 'next/server';
 export const maxDuration = 600; // 10 minutes timeout
 export const dynamic = 'force-dynamic';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
 export async function POST(request: NextRequest) {
   try {
     // Get the request body
     const body = await request.json();
 
-    // Acquire token from Supabase cookie or Authorization header
+    // Prefer explicit Authorization header, then Supabase cookie.
+    // This avoids stale cookies overriding fresher client tokens.
     let token =
-      request.cookies.get('sb-access-token')?.value ||
-      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '');
+      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '') ||
+      request.cookies.get('sb-access-token')?.value;
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -224,6 +225,16 @@ export async function POST(request: NextRequest) {
         const sid = typeof st?.step_id === 'string' ? st.step_id : (typeof st?.id === 'string' ? st.id : '');
         if (!sid) continue;
         const params = (st && typeof st.parameters === 'object' && st.parameters) ? st.parameters as Record<string, string> : {} as Record<string, string>;
+        const defs = Array.isArray(st?.required_parameters) ? st.required_parameters : [];
+        if (Array.isArray(defs)) {
+          for (const d of defs) {
+            const k = (d && typeof d.key === 'string') ? d.key : '';
+            const v = (d && typeof d.default_value === 'string') ? d.default_value : undefined;
+            if (k && (params[k] === undefined || params[k] === null || params[k] === '')) {
+              if (typeof v === 'string' && v) params[k] = v;
+            }
+          }
+        }
         if (Object.keys(params).length > 0) {
           step_input_values[sid] = params;
         }
@@ -378,14 +389,9 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        // Fallback heuristics only if there is no explicit export for that step
-        let dlIndex = finalSteps.findIndex((s: any) =>
-          (typeof s?.id === 'string' && s.id === 'step_7_download_images') ||
-          (typeof s?.step_id === 'string' && s.step_id === 'step_7_download_images') ||
-          (typeof s?.title === 'string' && s.title.toLowerCase().includes('download')) ||
-          (s?.component_type === 'download')
-        );
-        if (dlIndex < 0) dlIndex = finalSteps.length - 1; // Fallback to last step
+        // Fallback: if no explicit export found for a step, prefer the first download step; otherwise, last step
+        let dlIndex = finalSteps.findIndex((s: any) => s?.component_type === 'download');
+        if (dlIndex < 0) dlIndex = finalSteps.length - 1; // fallback to last
 
         const dlStep = finalSteps[dlIndex] || {};
         // Helper to dedupe by server path/id
@@ -398,14 +404,7 @@ export async function POST(request: NextRequest) {
           }
           return out;
         };
-        const expectedTargetCount = (() => {
-          try {
-            const exemplarMid = Object.entries(mediaMap).find(([id, uri]) => uri === exemplar_image_uri)?.[0] || '';
-            const candidateIds = Object.keys(verified_masks_by_media || {}).filter(mid => mid && mid !== exemplarMid);
-            if (candidateIds.length > 0) return candidateIds.length;
-          } catch {}
-          return processedMedia.length; // fallback best-effort
-        })();
+        const expectedTargetCount = processedMedia.length;
         const explicitExport = exportsByStep[dlStep?.id] || exportsByStep[dlStep?.step_id] || null;
         if (explicitExport) {
           const merged = dedupeMedia([...(explicitExport || []), ...processedMedia]);
@@ -422,39 +421,7 @@ export async function POST(request: NextRequest) {
           } as any;
         }
 
-        // Also inject processed media into the likely review/editor step immediately after removal
-        const findRemoveIdx = (): number => {
-          let idx = finalSteps.findIndex((s: any) => typeof s?.id === 'string' && s.id === 'step_6_remove_backgrounds');
-          if (idx >= 0) return idx;
-          idx = finalSteps.findIndex((s: any) => typeof s?.title === 'string' && s.title.toLowerCase().includes('remove background'));
-          if (idx >= 0) return idx;
-          // Heuristic: find a button_action near the end with no selections and no uploaded_media
-          idx = finalSteps.findIndex((s: any) => s?.component_type === 'button_action' && (!Array.isArray(s?.selections) || s.selections.length === 0));
-          return idx;
-        };
-        const remIdx = findRemoveIdx();
-        if (remIdx >= 0) {
-          const reviewIdx = finalSteps.findIndex((s: any, i: number) => i > remIdx && (
-            s?.requires_editor_input === true ||
-            (typeof s?.title === 'string' && (s.title.toLowerCase().includes('review') || s.title.toLowerCase().includes('edit') || s.title.toLowerCase().includes('refine')))
-          ));
-          if (reviewIdx > remIdx) {
-            const reviewStep = finalSteps[reviewIdx] || {};
-            const explicitReviewExport = exportsByStep[reviewStep?.id] || exportsByStep[reviewStep?.step_id] || null;
-            if (explicitReviewExport) {
-              const mergedReview = dedupeMedia([...(explicitReviewExport || []), ...processedMedia]);
-              finalSteps[reviewIdx] = {
-                ...reviewStep,
-                uploaded_media: mergedReview,
-              } as any;
-            } else {
-              finalSteps[reviewIdx] = {
-                ...reviewStep,
-                uploaded_media: processedMedia,
-              } as any;
-            }
-          }
-        }
+        // No additional injection into review/editor steps; rely on explicit exports
       }
 
       const out = {

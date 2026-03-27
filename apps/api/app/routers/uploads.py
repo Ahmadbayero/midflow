@@ -1,19 +1,27 @@
 from __future__ import annotations
 
 from typing import Dict, Any, Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Header
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Header, Request
 import os
 import uuid
 from PIL import Image
 
 from ..auth import get_bearer_token
 from ..routers.auth import verify_any_token  # reuse verifier
-from ..config import UPLOAD_DIR, FREE_PLAN_UPLOAD_LIMIT
+from ..config import UPLOAD_DIR, FREE_PLAN_UPLOAD_LIMIT, RATE_LIMIT_GLOBAL
+from ..limiter import limiter
 from ..redis_client import ensure_defaults, incr_uploads
+from ..storage import upload_to_bucket
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 
+# Allowed extensions for generic uploads. Historically this endpoint only
+# accepted images; we now support videos as well for workflows like
+# auto-captioning while preserving the existing image formats.
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv"}
+ALLOWED_UPLOAD_EXTENSIONS = ALLOWED_IMAGE_EXTENSIONS | ALLOWED_VIDEO_EXTENSIONS
+UPLOADS_BUCKET = (os.getenv("SUPABASE_STORAGE_BUCKET") or "uploads").strip()
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
@@ -24,7 +32,9 @@ def _ext(name: str) -> str:
 
 
 @router.post("/")
+@limiter.limit(RATE_LIMIT_GLOBAL)
 async def upload_media(
+    request: Request,
     file: UploadFile = File(...),
     workflow_id: str | None = Form(default=None),
     step_id: str | None = Form(default=None),
@@ -51,8 +61,13 @@ async def upload_media(
     normalized_plan = (plan or "free").lower()
 
     ext = _ext(file.filename or "")
-    if ext not in ALLOWED_IMAGE_EXTENSIONS:
-        raise HTTPException(status_code=400, detail=f"Invalid file format. Supported: {', '.join(sorted(ALLOWED_IMAGE_EXTENSIONS))}")
+    if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid file format. Supported: {', '.join(sorted(ALLOWED_UPLOAD_EXTENSIONS))}",
+        )
+
+    file_type = "video" if ext in ALLOWED_VIDEO_EXTENSIONS else "image"
 
     # Enforce upload limit for free/anonymous plans
     if normalized_plan in {"free", "anon", "anonymous"}:
@@ -77,19 +92,56 @@ async def upload_media(
                 pass
         raise HTTPException(status_code=400, detail=f"Failed to save file: {str(e)}")
 
-    # Basic metadata
+    # Basic metadata: for images, try to extract dimensions; for videos we
+    # currently skip metadata extraction here (the client can still send
+    # video-specific metadata separately if needed).
     metadata: Dict[str, Any] = {}
+    if file_type == "image":
+        try:
+            with Image.open(file_path) as img:
+                metadata = {
+                    "width": img.width,
+                    "height": img.height,
+                    "format": img.format,
+                    "mode": img.mode,
+                }
+        except Exception:
+            # Non-fatal; keep metadata empty
+            metadata = {}
+
+    # Best-effort durable offload to Supabase storage using workflow/step
+    # context so uploads reopen reliably across sessions and containers.
+    storage_ref: Optional[Dict[str, str]] = None
+    durable_file_path: Optional[str] = None
     try:
-        with Image.open(file_path) as img:
-            metadata = {
-                "width": img.width,
-                "height": img.height,
-                "format": img.format,
-                "mode": img.mode,
-            }
+        meta = upload_to_bucket(
+            file_path,
+            UPLOADS_BUCKET,
+            owner_id=sub,
+            workflow_id=(workflow_id or None),
+            step_id=(step_id or None),
+            kind="upload",
+        )
+        if isinstance(meta, dict) and meta.get("bucket") and meta.get("key"):
+            storage_ref = {"bucket": str(meta.get("bucket")), "key": str(meta.get("key"))}
+            durable_file_path = (
+                meta.get("public_url")
+                or meta.get("signed_url")
+                or meta.get("url")
+            )
+            # Also mirror into metadata so existing frontend mapping keeps it.
+            metadata["storage_ref"] = storage_ref
     except Exception:
-        # Non-fatal; keep metadata empty
-        metadata = {}
+        storage_ref = None
+        durable_file_path = None
+
+    # If the file was offloaded successfully, remove the local copy.
+    if durable_file_path:
+        try:
+            if os.path.exists(file_path):
+                os.remove(file_path)
+        except Exception:
+            pass
 
     # Increment uploads counter after successful save (for all plans; free plan enforced above)
     try:
@@ -101,8 +153,14 @@ async def upload_media(
     response: Dict[str, Any] = {
         "filename": unique_filename,
         "original_filename": file.filename,
-        "file_type": "image",
-        "file_path": f"/static/uploads/{unique_filename}",
+        "file_type": file_type,
+        "file_path": durable_file_path or f"/static/uploads/{unique_filename}",
         "metadata": metadata,
     }
+    if storage_ref:
+        response["storage_ref"] = storage_ref
+    if workflow_id:
+        response["workflow_id"] = workflow_id
+    if step_id:
+        response["step_id"] = step_id
     return response

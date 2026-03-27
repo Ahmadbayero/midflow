@@ -14,6 +14,14 @@ import torch
 # Setup logging
 logger = logging.getLogger(__name__)
 
+# Import centralized image loading utilities for Supabase support
+try:
+    from ai.utils.image_loader import load_image_cv2, ensure_local_path
+    _HAS_IMAGE_LOADER = True
+except ImportError:
+    _HAS_IMAGE_LOADER = False
+    logger.warning("ai.utils.image_loader not available, Supabase paths may not work")
+
 # Import SAM2 modules
 sam2_path = Path("/sam2")  # Direct path in container
 if str(sam2_path) not in sys.path:
@@ -60,6 +68,33 @@ def _resolve_web_path(abs_path: Path) -> str:
     except ValueError:
         # Fallback if the path is not within STATIC_ROOT
         return f"/static/temp/{abs_path.name}"
+
+
+def _load_image_bgr(image_path: str, flags: int = cv2.IMREAD_COLOR) -> np.ndarray:
+    """Load an image using OpenCV, handling local files, URLs, and Supabase paths.
+    
+    Args:
+        image_path: Path to the image (can be local, URL, or Supabase storage path)
+        flags: OpenCV imread flags
+        
+    Returns:
+        Image as BGR numpy array
+        
+    Raises:
+        FileNotFoundError: If image cannot be loaded
+    """
+    if _HAS_IMAGE_LOADER:
+        try:
+            return load_image_cv2(image_path, flags)
+        except Exception as e:
+            raise FileNotFoundError(f"Could not load image {image_path}: {e}")
+    else:
+        # Fallback to direct cv2.imread for local paths
+        img = cv2.imread(image_path, flags)
+        if img is None:
+            raise FileNotFoundError(f"Could not read image: {image_path}")
+        return img
+
 
 # --- Model Initialization ---
 def initialize_model():
@@ -176,6 +211,20 @@ def generate_rle_mask_data(binary_mask: np.ndarray, width: int, height: int) -> 
         rle_data.append({"value": int(current_value), "count": current_count})
     return {"width": width, "height": height, "encoding": "rle", "data": rle_data}
 
+
+def _refine_binary_mask(binary_mask: np.ndarray) -> np.ndarray:
+    """Apply a light morphological closing to fill small holes in the mask."""
+    mask_u8 = ((binary_mask > 0).astype(np.uint8)) * 255
+    if mask_u8.ndim != 2:
+        mask_u8 = mask_u8.squeeze()
+
+    if mask_u8.size == 0:
+        return (mask_u8 > 0).astype(np.uint8)
+
+    kernel = np.ones((3, 3), np.uint8)
+    closed = cv2.morphologyEx(mask_u8, cv2.MORPH_CLOSE, kernel)
+    return (closed > 0).astype(np.uint8)
+
 # --- Core Segmentation Functions ---
 def segment_with_sam(
     image: np.ndarray,
@@ -207,10 +256,12 @@ def segment_with_sam(
         best_mask = masks[np.argmax(scores)]
         best_score = scores[np.argmax(scores)]
 
-        img_height, img_width = image.shape[:2]
-        mask_data = generate_rle_mask_data(best_mask, img_width, img_height)
+        refined_mask = _refine_binary_mask(best_mask)
 
-        bbox = mask_to_bbox(best_mask)
+        img_height, img_width = image.shape[:2]
+        mask_data = generate_rle_mask_data(refined_mask, img_width, img_height)
+
+        bbox = mask_to_bbox(refined_mask)
         x_min, y_min, x_max, y_max = bbox
 
         selection_data = {
@@ -226,7 +277,7 @@ def segment_with_sam(
             "success": True,
             "mask_data": mask_data,
             "selection_data": selection_data,
-            "binary_mask": best_mask,  # Raw mask for internal use
+            "binary_mask": refined_mask,  # Raw mask for internal use
             "message": f"Successfully segmented object with score {best_score:.3f}"
         }
 
@@ -244,9 +295,8 @@ def generate_automatic_masks(
     """
     _ensure_model_and_amg()
 
-    image_bgr = cv2.imread(image_path)
-    if image_bgr is None:
-        raise FileNotFoundError(f"Could not read image for auto-masking: {image_path}")
+    # Load image (handles local files, URLs, and Supabase storage paths)
+    image_bgr = _load_image_bgr(image_path, cv2.IMREAD_COLOR)
     image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
 
     # Dynamically downscale very large images to avoid OOM, then upscale masks back to original size
@@ -358,9 +408,8 @@ def render_mask_overlay(
     Render labeled overlay for mask candidates on the image.
     Returns dict with overlay_abs_path and overlay_web_path.
     """
-    image_bgr = cv2.imread(image_path)
-    if image_bgr is None:
-        raise FileNotFoundError(f"Could not read image for overlay: {image_path}")
+    # Load image (handles local files, URLs, and Supabase storage paths)
+    image_bgr = _load_image_bgr(image_path, cv2.IMREAD_COLOR)
 
     # Resize if wider than max_width while preserving aspect ratio
     img_height, img_width = image_bgr.shape[:2]
@@ -382,8 +431,10 @@ def render_mask_overlay(
 
     # First pass: draw all mask fills and contours
     for i, cand in enumerate(candidates, start=1):
-        mask_img = cv2.imread(cand["binary_mask_path"], cv2.IMREAD_GRAYSCALE)
-        if mask_img is None: continue
+        try:
+            mask_img = _load_image_bgr(cand["binary_mask_path"], cv2.IMREAD_GRAYSCALE)
+        except Exception:
+            continue
 
         if mask_img.shape[:2] != (img_height, img_width):
             mask_img = cv2.resize(mask_img, (img_width, img_height), interpolation=cv2.INTER_NEAREST)
@@ -537,13 +588,9 @@ def render_exemplar_overlay(
     Render an overlay for the exemplar image with its binary mask and label.
     Returns dict with overlay_abs_path and overlay_web_path.
     """
-    image_bgr = cv2.imread(image_path)
-    if image_bgr is None:
-        raise FileNotFoundError(f"Could not read exemplar image: {image_path}")
-
-    mask_img = cv2.imread(binary_mask_path, cv2.IMREAD_GRAYSCALE)
-    if mask_img is None:
-        raise FileNotFoundError(f"Could not read exemplar mask: {binary_mask_path}")
+    # Load images (handles local files, URLs, and Supabase storage paths)
+    image_bgr = _load_image_bgr(image_path, cv2.IMREAD_COLOR)
+    mask_img = _load_image_bgr(binary_mask_path, cv2.IMREAD_GRAYSCALE)
 
     img_h, img_w = image_bgr.shape[:2]
     if max_width and img_w > max_width:

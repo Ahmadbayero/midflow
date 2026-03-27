@@ -1,4 +1,4 @@
-import { Step, Workflow, WorkflowRequestPayload } from '../types/workflow';
+import { Step, Workflow, WorkflowRequestPayload, Timeline } from '../types/workflow';
 import { supabase } from '@/lib/supabaseClient';
 
 // Lightweight HTTP error with status code to allow callers to handle specific cases (e.g., 404)
@@ -13,33 +13,86 @@ export class HttpError extends Error {
   }
 }
 
+// ------------------------------
+// Video Cloning analysis (LLM agent via Celery task)
+// ------------------------------
+
+export interface VideoCloneAnalyzeQueuedResponse {
+  success?: boolean;
+  message?: string;
+  error?: string;
+  task_id?: string;
+  status?: string;
+}
+
+export interface VideoCloneAnalyzeRequestPayload {
+  video_uri?: string;
+  image_uris?: string[];
+  brand_description?: string;
+  target_audience?: string;
+  max_scenes?: number;
+  llm_model?: string;
+}
+
+export async function queueVideoCloneAnalysis(
+  payload: VideoCloneAnalyzeRequestPayload,
+): Promise<VideoCloneAnalyzeQueuedResponse> {
+  try {
+    const resp = await authFetch('/api/video-clone/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    const text = await resp.text();
+    let data: any;
+    try { data = JSON.parse(text); } catch { data = { message: text }; }
+
+    if (!resp.ok) {
+      const msg = data?.message || data?.detail || 'Failed to queue reference media analysis';
+      return { success: false, message: msg, error: msg };
+    }
+
+    return { success: true, ...(data || {}) } as VideoCloneAnalyzeQueuedResponse;
+  } catch (error: any) {
+    console.error('Error queueing reference media analysis:', error);
+    return {
+      success: false,
+      message: 'Failed to connect to reference media analysis service',
+      error: error?.message || 'Unknown error',
+    };
+  }
+}
+
+export async function listElevenVoices(): Promise<ElevenVoice[]> {
+  const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+  const resp = await authFetch(`${API_BASE}/v1/assets/elevenlabs/voices`, {
+    method: 'GET',
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    let body: any;
+    try { body = JSON.parse(text); } catch { body = { detail: text }; }
+    const msg = body?.detail || body?.message || `HTTP ${resp.status}`;
+    throw new HttpError(resp.status, msg, body);
+  }
+  try {
+    const data = JSON.parse(text);
+    const voices = Array.isArray(data?.voices) ? data.voices : [];
+    return voices as ElevenVoice[];
+  } catch {
+    return [];
+  }
+}
+
 export interface FileUploadResponse {
   success: boolean;
   message: string;
   file_path?: string; // URL or path of the uploaded file on the server
   file_id?: string;   // Optional unique ID for the file
+  storage_ref?: { bucket: string; key: string };
   metadata?: { width?: number; height?: number; [key: string]: any; }; // To store file metadata like dimensions
   error?: string;
-}
-
-export interface UploadedMediaContext {
-  file_path_on_server: string;
-  original_file_name: string;
-  media_type: string;
-  width?: number;
-  height?: number;
-  source_step_id: string;
-}
-
-interface WorkflowRefinementRequestPayload {
-  original_task: string;
-  refinement_request?: string;
-  current_workflow_steps: Step[];
-  media_contexts: UploadedMediaContext[]; // Changed to accept an array
-  llm_model?: string;
-  session_id?: string;
-  chat_history?: Array<Record<string, any>>;
-  previous_graph_spec?: any;
 }
 
 export interface WorkflowResponse {
@@ -99,21 +152,34 @@ interface WorkflowFullExecuteResponse {
   graph_spec?: any;
 }
 
-// Auth helpers: ensure a Supabase session (anonymous if needed) and attach Authorization header
+export interface VoiceAsset {
+  id: string;
+  owner_id?: string;
+  name: string;
+  provider: string;
+  voice_id: string;
+  description?: string | null;
+  labels?: any;
+  sample_uri?: string;
+  created_at?: string;
+}
+
+export interface ElevenVoice {
+  id: string;
+  voice_id: string;
+  name: string;
+  category?: string;
+  description?: string | null;
+  labels?: any;
+  preview_url?: string | null;
+}
+
+// Auth helpers: ensure a Supabase session and attach Authorization header
 async function ensureAuthToken(): Promise<string | null> {
   try {
     const { data } = await supabase.auth.getSession();
     if (data?.session?.access_token) return data.session.access_token;
   } catch {}
-  // Attempt anonymous sign-in if available
-  const anonFn: any = (supabase as any)?.auth?.signInAnonymously;
-  if (typeof anonFn === 'function') {
-    try {
-      await anonFn.call((supabase as any).auth);
-      const { data } = await supabase.auth.getSession();
-      return data?.session?.access_token ?? null;
-    } catch {}
-  }
   return null;
 }
 
@@ -261,6 +327,7 @@ export interface SaveWorkflowPayload {
   // When true, backend will upload any /static/ file paths to storage and rewrite URLs.
   // When false or omitted, backend will only prune heavy mask payloads and keep /static/ paths.
   perform_uploads?: boolean;
+  timeline?: Timeline | any;
 }
 
 export interface SavedWorkflow {
@@ -270,7 +337,47 @@ export interface SavedWorkflow {
   request?: string | WorkflowRequestPayload;
   steps?: Step[];
   graph_spec?: any;
+   timeline?: Timeline | any;
   created_at?: string;
+  preview?: any;
+}
+
+export type WorkflowPreview = {
+  kind: 'image' | 'video';
+  raw?: string | null;
+  src?: string | null;
+  storage_ref?: { bucket: string; key: string } | null;
+  updated_at?: string | null;
+};
+
+export async function upsertWorkflowPreview(
+  workflowId: string,
+  preview: { kind: 'image' | 'video'; raw?: string | null; src?: string | null; storage_ref?: any },
+): Promise<{ workflow_id: string; preview: WorkflowPreview | null }> {
+  const resp = await authFetch(`/api/workflows/${encodeURIComponent(workflowId)}/preview`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(preview || {}),
+  })
+  const text = await resp.text()
+  let data: any
+  try { data = JSON.parse(text) } catch { data = { message: text } }
+  if (!resp.ok) {
+    const msg = data?.detail || data?.message || `Failed to update workflow preview (${resp.status})`
+    throw new HttpError(resp.status, msg, data)
+  }
+  return data as { workflow_id: string; preview: WorkflowPreview | null }
+}
+
+export interface ClearWorkflowDataResponse {
+  success?: boolean;
+  id?: string;
+  message?: string;
+  steps?: Step[];
+  graph_spec?: any;
+  timeline?: any;
+  removed_count?: number;
+  removed_timeline_clips?: number;
 }
 
 /**
@@ -323,110 +430,47 @@ export async function updateWorkflow(workflowId: string, payload: SaveWorkflowPa
   }
 }
 
-/**
- * Refines an existing workflow based on uploaded media context.
- * @param payload Data for workflow refinement including original task, current steps, and media context.
- * @returns A promise that resolves to a workflow response with refined steps.
- */
-export async function refineWorkflow(payload: WorkflowRefinementRequestPayload): Promise<WorkflowResponse> {
+export async function clearWorkflowData(workflowId: string): Promise<ClearWorkflowDataResponse> {
   try {
-    const response = await authFetch('/api/workflow/refine', {
+    const response = await authFetch(`/api/workflows/${encodeURIComponent(workflowId)}/clear-data`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        ...payload,
-        // Ensure session_id is included if not already in payload, similar to generateWorkflow
-        session_id: payload.session_id || `session_${Date.now()}`,
-      }),
+      headers: { 'Content-Type': 'application/json' },
     });
 
     const text = await response.text();
     if (!response.ok) {
       let body: any;
-      try { body = JSON.parse(text) } catch { body = { message: text } }
-      if (response.status === 403) {
-        const msg = body?.message || body?.detail || 'Insufficient credits. Upgrade to continue.';
-        return {
-          success: false,
-          message: msg,
-          error: msg,
-          workflow_id: '',
-          workflow_name: '',
-          steps: payload.current_workflow_steps || [],
-        };
-      }
-      throw new Error(body?.message || `HTTP error! status: ${response.status}`);
+      try { body = JSON.parse(text); } catch { body = { detail: text }; }
+      const message = body?.message || body?.detail || 'Failed to clear workflow data';
+      throw new HttpError(response.status, message, body);
     }
-
     let data: any;
-    try { data = JSON.parse(text) } catch { data = { success: false, message: 'Invalid JSON response' } }
-    return data;
-  } catch (error) {
-    console.error('Error refining workflow:', error);
-    return {
-      success: false,
-      message: 'Failed to connect to workflow refinement service',
-      error: error instanceof Error ? error.message : 'Unknown error',
-      workflow_id: '',
-      workflow_name: '',
-      steps: payload.current_workflow_steps || [],
-    };
+    try { data = JSON.parse(text); } catch { data = { id: workflowId, success: true, message: 'Workflow data cleared' }; }
+    return data as ClearWorkflowDataResponse;
+  } catch (error: any) {
+    throw error;
   }
 }
 
-
-/**
- * Executes a single workflow step
- * @param workflowId ID of the workflow
- * @param stepId ID of the step to execute
- * @param uploadedFiles Files uploaded by the user for this step
- * @param inputValues Input values from the user for this step
- * @param previousResults Results from previous steps
- * @param llmModel Optional LLM model to use
- * @returns A promise that resolves to a step execution response
- */
-export async function executeWorkflowStep(
-  workflowId: string,
-  stepId: string,
-  uploadedFiles: any[] = [],
-  inputValues: Record<string, string> = {},
-  previousResults: StepExecutionResult[] = [],
-  llmModel?: string
-): Promise<WorkflowExecuteResponse> {
+export async function clearWorkflowMedia(workflowId: string, mediaId: string): Promise<ClearWorkflowDataResponse> {
   try {
-    const request: WorkflowExecuteRequest = {
-      workflow_id: workflowId,
-      step_id: stepId,
-      uploaded_files: uploadedFiles,
-      input_values: inputValues,
-      previous_results: previousResults,
-    };
-    if (llmModel) request.llm_model = llmModel;
-
-    const response = await authFetch('/api/workflow/execute', {
+    const response = await authFetch(`/api/workflows/${encodeURIComponent(workflowId)}/media/${encodeURIComponent(mediaId)}/clear`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(request),
+      headers: { 'Content-Type': 'application/json' },
     });
 
+    const text = await response.text();
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`);
+      let body: any;
+      try { body = JSON.parse(text); } catch { body = { detail: text }; }
+      const message = body?.message || body?.detail || body?.error || 'Failed to clear workflow media';
+      throw new HttpError(response.status, message, body);
     }
-
-    const data = await response.json();
-    return data;
-  } catch (error) {
-    console.error('Error executing workflow step:', error);
-    return {
-      success: false,
-      message: 'Failed to connect to workflow execution service',
-      step_id: stepId,
-      error: error instanceof Error ? error.message : 'Unknown error',
-    };
+    let data: any;
+    try { data = JSON.parse(text); } catch { data = { id: workflowId, success: true, message: 'Workflow media cleared' }; }
+    return data as ClearWorkflowDataResponse;
+  } catch (error: any) {
+    throw error;
   }
 }
 
@@ -535,6 +579,7 @@ export async function uploadFile(file: File, workflowId: string, stepId: string)
       file_id: backendResponseData.filename, // Assuming filename can serve as file_id
       original_filename: backendResponseData.original_filename,
       file_type: backendResponseData.file_type,
+      storage_ref: backendResponseData.storage_ref,
       metadata: backendResponseData.metadata,
     } as FileUploadResponse;
   } catch (error) {
@@ -690,9 +735,10 @@ export const getWorkflow = async (workflowId: string): Promise<Workflow> => {
 
   const text = await resp.text();
   if (!resp.ok) {
-    let err: any;
-    try { err = JSON.parse(text) } catch { err = { detail: text } }
-    throw new Error(err?.detail || err?.message || `Failed to fetch workflow: ${resp.status}`);
+    let body: any;
+    try { body = JSON.parse(text) } catch { body = { detail: text } }
+    const message = body?.detail || body?.message || `Failed to fetch workflow`;
+    throw new HttpError(resp.status, message, body);
   }
   try {
     return JSON.parse(text) as Workflow;
@@ -700,3 +746,244 @@ export const getWorkflow = async (workflowId: string): Promise<Workflow> => {
     throw new Error('Invalid JSON response for workflow');
   }
 };
+
+/**
+ * Execute PlanV2 for a single step action button with SSE event streaming for node status updates.
+ * @param params - Execution parameters
+ * @param onEvent - Callback for SSE events (plan_node_start, plan_node_done, etc.)
+ * @returns Promise resolving to { success, run_id, artifacts, error? }
+ */
+export async function executePlanV2WithSSE(
+  params: {
+    workflowId: string;
+    stepId: string;
+    graphSpec: any;
+    datasetAssets: Array<{ media_id: string; image_uri: string }>;
+    stepInputValues?: Record<string, Record<string, any>>;
+    verifiedMasksByMedia?: Record<string, any[]>;
+    beforeByMediaIdServerPath?: Record<string, string>;
+    intent?: string;
+  },
+  onEvent?: (event: {
+    type: string;
+    node_id?: string;
+    run_id?: string;
+    count?: number;
+    produced?: number;
+    message?: string;
+  }) => void
+): Promise<{ success: boolean; run_id: string; artifacts?: any[]; error?: string; warning?: string }> {
+  const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+  
+  try {
+    // Build run_ctx for step-scoped execution
+    const run_ctx: any = {
+      workflow_id: params.workflowId,
+      step_id: params.stepId,
+    };
+    if (typeof params.intent === 'string' && params.intent.trim()) {
+      run_ctx.intent = params.intent.trim();
+    }
+    if (params.stepInputValues && Object.keys(params.stepInputValues).length > 0) {
+      run_ctx.step_input_values = params.stepInputValues;
+    }
+    if (params.verifiedMasksByMedia && Object.keys(params.verifiedMasksByMedia).length > 0) {
+      run_ctx.verified_masks_by_media = params.verifiedMasksByMedia;
+    }
+    if (params.beforeByMediaIdServerPath && Object.keys(params.beforeByMediaIdServerPath).length > 0) {
+      run_ctx.before_by_media_id_server_path = params.beforeByMediaIdServerPath;
+    }
+
+    // Call execute-plan-v2 endpoint
+    const execResp = await authFetch(`${API_BASE}/v1/ai/planner/execute-plan-v2`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        plan: params.graphSpec,
+        dataset_assets: params.datasetAssets,
+        run_ctx,
+      }),
+    });
+
+    const execText = await execResp.text();
+    let execJson: any;
+    try {
+      execJson = JSON.parse(execText);
+    } catch {
+      execJson = { message: execText };
+    }
+
+    if (!execResp.ok || !execJson?.success) {
+      const errMsg = execJson?.detail || execJson?.error || execJson?.message || 'Failed to execute step';
+      return { success: false, run_id: execJson?.run_id || '', error: errMsg };
+    }
+
+    const run_id = execJson.run_id || '';
+    const artifacts = execJson.artifacts || [];
+    const warning: string | undefined = typeof execJson.warning === 'string' && execJson.warning.trim()
+      ? execJson.warning.trim()
+      : undefined;
+
+    // Simplified behavior: rely solely on the synchronous execute-plan-v2
+    // response. Any real-time node status updates should be driven by the
+    // caller (e.g., usePlanV2Execution) based on this result, rather than
+    // a separate /v1/ai/runs/{run_id}/events/stream SSE connection.
+
+    return warning ? { success: true, run_id, artifacts, warning } : { success: true, run_id, artifacts };
+  } catch (error: any) {
+    console.error('[executePlanV2WithSSE] Error:', error);
+    return {
+      success: false,
+      run_id: '',
+      error: error instanceof Error ? error.message : 'Unknown error',
+    };
+  }
+}
+
+export type WorkflowStepKind =
+  | 'upload'
+  | 'analyze_video'
+  | 'generate'
+  | 'style'
+  | 'blend'
+  | 'upscale'
+  | 'video_generate'
+  | 'video_style'
+  | 'auto_caption'
+  | 'tts'
+  | 'download'
+  | 'custom_tool';
+
+export interface WorkflowToolConfigPayload {
+  name: string;
+  params?: Record<string, any>;
+}
+
+export interface WorkflowUISpecPayload {
+  component_type: string;
+  props?: Record<string, any>;
+}
+
+export interface WorkflowStepSpecPayload {
+  id: string;
+  kind: WorkflowStepKind;
+  title: string;
+  description?: string;
+  input_from?: string[];
+  tool?: WorkflowToolConfigPayload | null;
+  ui?: WorkflowUISpecPayload | null;
+}
+
+export interface WorkflowSpecPayload {
+  id: string;
+  name: string;
+  version?: number;
+  steps: WorkflowStepSpecPayload[];
+}
+
+export interface CompileWorkflowSpecResponse {
+  plan: any;
+  warning?: string;
+}
+
+export async function compileWorkflowSpec(spec: WorkflowSpecPayload): Promise<CompileWorkflowSpecResponse> {
+  const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+  const resp = await authFetch(`${API_BASE}/v1/ai/planner/compile-spec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(spec),
+  });
+
+  const text = await resp.text();
+  if (!resp.ok) {
+    let body: any;
+    try { body = JSON.parse(text); } catch { body = { detail: text }; }
+    const msg = body?.detail || body?.message || `HTTP ${resp.status}`;
+    throw new Error(msg);
+  }
+
+  let data: any;
+  try { data = JSON.parse(text); } catch { data = { plan: null, warning: 'Invalid JSON from compile-spec' }; }
+  return data as CompileWorkflowSpecResponse;
+}
+
+export async function cleanupLocalStatic(paths: string[]): Promise<void> {
+  if (!paths || paths.length === 0) return;
+  try {
+    const resp = await authFetch('/api/workflows/cleanup-local-static', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths }),
+    });
+
+    const text = await resp.text();
+    if (!resp.ok) {
+      let body: any;
+      try { body = JSON.parse(text); } catch { body = { detail: text }; }
+      const msg = body?.message || body?.detail || `Failed to cleanup local static files`;
+      console.warn('[cleanupLocalStatic] Backend returned error:', msg);
+      return;
+    }
+  } catch (error) {
+    console.warn('[cleanupLocalStatic] Failed to cleanup local static files:', error);
+  }
+}
+
+// ------------------------------
+// Voice assets (ElevenLabs voices and clones)
+// ------------------------------
+
+export async function listVoiceAssets(): Promise<VoiceAsset[]> {
+  const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+  const resp = await authFetch(`${API_BASE}/v1/assets/voices`, {
+    method: 'GET',
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    let body: any;
+    try { body = JSON.parse(text); } catch { body = { detail: text }; }
+    const msg = body?.detail || body?.message || `HTTP ${resp.status}`;
+    throw new HttpError(resp.status, msg, body);
+  }
+  try {
+    const data = JSON.parse(text);
+    const voices = Array.isArray(data?.voices) ? data.voices : [];
+    return voices as VoiceAsset[];
+  } catch {
+    return [];
+  }
+}
+
+export async function cloneVoiceAsset(
+  file: File,
+  name: string,
+  description?: string,
+): Promise<VoiceAsset> {
+  const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('name', name);
+  if (description && description.trim()) {
+    fd.append('description', description.trim());
+  }
+
+  const resp = await authFetch(`${API_BASE}/v1/assets/voices/clone`, {
+    method: 'POST',
+    body: fd,
+  });
+
+  const text = await resp.text();
+  if (!resp.ok) {
+    let body: any;
+    try { body = JSON.parse(text); } catch { body = { detail: text }; }
+    const msg = body?.detail || body?.message || `HTTP ${resp.status}`;
+    throw new HttpError(resp.status, msg, body);
+  }
+
+  let data: any;
+  try { data = JSON.parse(text); } catch { data = {}; }
+  if (data && data.success && data.voice) {
+    return data.voice as VoiceAsset;
+  }
+  throw new Error('Unexpected response from voice clone endpoint');
+}

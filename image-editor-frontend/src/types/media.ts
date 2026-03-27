@@ -36,6 +36,7 @@ export interface MaskData {
 export interface SelectionArea {
   id?: string; // id can be optional initially, assigned by the store
   mediaId: string; // ID of the media this selection belongs to - should be required once set
+  mediaVersionKey?: string;
   x: number;
   y: number;
   width: number;
@@ -110,6 +111,7 @@ export interface UploadedMediaFile {
   type: string; // 'image' or 'video' (or other MIME types)
   serverFilePath?: string; // Path of the file on the server after successful upload
   serverFileId?: string; // ID of the file on the server, if applicable
+  storage_ref?: { bucket: string; key: string };
   before_url?: string; // Optional: original image for before/after preview
   gen_group?: string | number; // Optional: generation group identifier for Fill step rows
   selected?: boolean; // Optional: user selection state for Fill step outputs

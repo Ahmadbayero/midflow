@@ -3,16 +3,17 @@ import { NextRequest, NextResponse } from 'next/server'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
     const backendUrl = `${API_BASE}/v1/ai/create-workflow`
-    // Acquire token from Supabase cookie or Authorization header
+    // Prefer explicit Authorization header, then Supabase cookie.
+    // This avoids stale cookies overriding fresher client tokens.
     let token =
-      request.cookies.get('sb-access-token')?.value ||
-      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '')
+      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '') ||
+      request.cookies.get('sb-access-token')?.value
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (token) headers['Authorization'] = `Bearer ${token}`
     const guestRef = request.cookies.get('guest_ref')?.value || ''

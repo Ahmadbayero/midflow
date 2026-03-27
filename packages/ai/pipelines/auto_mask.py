@@ -18,23 +18,19 @@ from ai.vision.segmentation import (
     generate_rle_mask_data,
 )
 from ai.vision.vision_llm import select_masks_based_on_exemplar
+from ai.utils.image_loader import get_absolute_path, ensure_local_path, load_image_cv2
+
 
 def _abs_from_possible_web_path(path_str: str) -> str:
-    """Convert a possible '/static/...' web path to an absolute path using STATIC_ROOT."""
+    """Convert a possible '/static/...' web path to an absolute path using STATIC_ROOT.
+    
+    Also handles Supabase storage paths by downloading to a temp file.
+    """
     if not path_str:
         raise ValueError("Empty path provided")
-
-    static_root = os.getenv("STATIC_ROOT", "/static")
-
-    if path_str.startswith("/static/"):
-        return os.path.join(static_root, path_str[len("/static/"):])
-    if path_str.startswith("static/"):
-        return os.path.join(static_root, path_str[len("static/"):])
-    if os.path.isabs(path_str):
-        return path_str
     
-    # Fallback for paths that might be relative to the static root
-    return os.path.join(static_root, path_str)
+    # Use centralized path resolution which handles Supabase paths
+    return ensure_local_path(path_str)
 
 
 def auto_mask_and_select_core(

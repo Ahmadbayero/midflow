@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 from typing import Any, Dict, List, Optional
+import logging
 
 from mcp.server.fastmcp import FastMCP
 from celery import Celery
@@ -46,6 +47,7 @@ async def await_celery(task_id: str, *, poll_interval: float = 0.5, timeout: Opt
 
 
 server = FastMCP("vision-mcp-server")
+logger = logging.getLogger(__name__)
 
 # Create a Celery client bound to the same broker/backend as the worker
 # so we can dispatch tasks by name without importing the worker app package.
@@ -100,9 +102,8 @@ def _normalize_uris_inplace(kwargs: Dict[str, Any], path: str) -> None:
         # direct field
         if path in kwargs and isinstance(kwargs[path], str):
             kwargs[path] = static_uri_to_web_path(kwargs[path])
-    except Exception:
-        # best effort normalization; leave as-is on failure
-        pass
+    except Exception as e:
+        logger.warning("[MCP] URI normalisation failed on %s: %s", path, e)
 
 
 def _register_celery_tool(spec: ToolSpec) -> None:
@@ -115,6 +116,18 @@ def _register_celery_tool(spec: ToolSpec) -> None:
 
     @server.tool(name=spec.name)
     async def _dynamic_tool(**kwargs: Any) -> Dict[str, Any]:  # type: ignore
+        # FastMCP cannot express **kwargs directly in the arguments model, so the
+        # client passes a single "kwargs" field containing the actual payload.
+        # When that happens, unwrap it so Celery sees the expected flat kwargs
+        # (provider_id, model_id, items, etc.) instead of a nested "kwargs" arg.
+        try:
+            if "kwargs" in kwargs and isinstance(kwargs.get("kwargs"), dict):
+                inner = kwargs.get("kwargs")
+                if isinstance(inner, dict):
+                    kwargs = inner
+        except Exception:
+            pass
+
         # Normalize URI fields per spec
         for p in (spec.adapter.uri_params or []):
             _normalize_uris_inplace(kwargs, p)
@@ -126,9 +139,35 @@ def _register_celery_tool(spec: ToolSpec) -> None:
             celery_kwargs[dest] = v
         # Drop unsupported top-level args broadly used by executor context but not by Celery tasks
         celery_kwargs.pop("run_id", None)
+        logger.info("[MCP] upscale kwargs=%s", celery_kwargs)
         task = celery_app.send_task(task_name, kwargs=celery_kwargs)
+        logger.info("[MCP] sent task_id=%s", task.id)
         res = await await_celery(task.id)
-        if not isinstance(res, dict) or not res.get("success", True):
+        try:
+            if isinstance(res, dict):
+                opl = res.get("output_paths")
+                logger.info(
+                    "[MCP] tool=%s task_id=%s success=%s output_paths_len=%s",
+                    spec.name,
+                    task.id,
+                    res.get("success"),
+                    (len(opl) if isinstance(opl, list) else "-"),
+                )
+        except Exception:
+            pass
+
+        # Check if we have any useful outputs despite potential failure
+        has_outputs = False
+        if isinstance(res, dict):
+            if (
+                res.get("output_paths")
+                or res.get("output_path")
+                or res.get("binary_mask_path")
+                or res.get("result")
+            ):
+                has_outputs = True
+
+        if (not isinstance(res, dict) or not res.get("success", True)) and not has_outputs:
             # Some tasks don't set success=True explicitly on success; treat missing as True
             if isinstance(res, dict):
                 if not res.get("success", True):
@@ -140,21 +179,92 @@ def _register_celery_tool(spec: ToolSpec) -> None:
         artifacts: List[Dict[str, Any]] = []
         producer = spec.name
 
-        def _mk_img_art(path: str) -> Dict[str, Any]:
+        def _mk_output_art(path: str) -> Dict[str, Any]:
+            """Shape a primary artifact for a tool output path.
+
+            Prefer the first declared output type from the ToolSpec when
+            available (e.g., audio/mpeg for voice.gen.text_to_speech,
+            video/mp4 for video.gen.*). Fall back to image/png for legacy
+            tools that do not declare outputs.
+            """
+            out_type = "image/png"
+            try:
+                if getattr(spec, "outputs", None):
+                    outs = spec.outputs or []
+                    if outs:
+                        t0 = getattr(outs[0], "type", None)
+                        if isinstance(t0, str) and t0.strip():
+                            out_type = t0.strip()
+            except Exception:
+                # Best-effort; keep default
+                pass
+            base_meta: Dict[str, Any] = {k: kwargs.get(k) for k in ("workflow_id", "step_id", "run_id") if kwargs.get(k) is not None}
             return {
-                "type": "image/png",
+                "type": out_type,
                 "uri": web_path_to_static_uri(path),
                 "producer": producer,
-                "metadata": {k: kwargs.get(k) for k in ("workflow_id", "step_id", "run_id") if kwargs.get(k) is not None},
+                "metadata": base_meta,
             }
 
         if isinstance(res, dict):
+            # Optional per-item context for sequential T2I tools
+            items_ctx_by_path: Dict[str, Dict[str, Any]] = {}
+            try:
+                if spec.name == "image.gen.text_to_image_sequential" and isinstance(res.get("items_context"), list):
+                    for ctx in (res.get("items_context") or []):
+                        if not isinstance(ctx, dict):
+                            continue
+                        # Index by BOTH output_path (local) AND output_uri (Supabase URL)
+                        # so we can look up regardless of which format is used in output_paths.
+                        op_local = ctx.get("output_path")
+                        op_remote = ctx.get("output_uri")
+                        if isinstance(op_local, str) and op_local:
+                            items_ctx_by_path[op_local] = ctx
+                        if isinstance(op_remote, str) and op_remote:
+                            items_ctx_by_path[op_remote] = ctx
+            except Exception:
+                items_ctx_by_path = {}
+
+            def _attach_t2i_meta(art: Dict[str, Any], original_path: str) -> Dict[str, Any]:
+                try:
+                    if spec.name != "image.gen.text_to_image_sequential" or not items_ctx_by_path:
+                        return art
+                    ctx = items_ctx_by_path.get(original_path)
+                    if not isinstance(ctx, dict):
+                        return art
+                    meta = art.get("metadata") or {}
+                    if not isinstance(meta, dict):
+                        meta = {}
+                    if "item_index" in ctx:
+                        meta.setdefault("t2i_item_index", ctx.get("item_index"))
+                    if "prompt_index" in ctx:
+                        meta.setdefault("t2i_prompt_index", ctx.get("prompt_index"))
+                    if "prompt_at_generation" in ctx:
+                        meta.setdefault("t2i_prompt_at_generation", ctx.get("prompt_at_generation"))
+                    if "init_from_prev" in ctx:
+                        meta.setdefault("t2i_init_from_prev", bool(ctx.get("init_from_prev")))
+                    if "init_from_index" in ctx and ctx.get("init_from_index") is not None:
+                        meta.setdefault("t2i_init_from_index", ctx.get("init_from_index"))
+                    if "init_image_path" in ctx and ctx.get("init_image_path"):
+                        try:
+                            meta.setdefault("t2i_init_image_uri", web_path_to_static_uri(ctx.get("init_image_path")))
+                        except Exception:
+                            pass
+                    art["metadata"] = meta
+                except Exception:
+                    pass
+                return art
+
             if isinstance(res.get("output_path"), str):
-                artifacts.append(_mk_img_art(res["output_path"]))
+                p = res["output_path"]
+                if isinstance(p, str):
+                    art = _mk_output_art(p)
+                    artifacts.append(_attach_t2i_meta(art, p))
             elif isinstance(res.get("output_paths"), list):
                 for p in (res.get("output_paths") or []):
                     if isinstance(p, str):
-                        artifacts.append(_mk_img_art(p))
+                        art = _mk_output_art(p)
+                        artifacts.append(_attach_t2i_meta(art, p))
             # mask artifact path commonly returned by segmentation
             if isinstance(res.get("binary_mask_path"), str):
                 artifacts.append(
@@ -176,7 +286,32 @@ def _register_celery_tool(spec: ToolSpec) -> None:
                         "metadata": {"result": payload, "workflow_id": kwargs.get("workflow_id"), "step_id": kwargs.get("step_id"), "run_id": kwargs.get("run_id")},
                     }
                 )
+
+            # Append error artifact LAST so valid outputs appear first
+            if not res.get("success", True) and res.get("error"):
+                artifacts.append({
+                    "type": "ui/error",
+                    "uri": "",
+                    "producer": producer,
+                    "metadata": {
+                        "message": str(res.get("error")),
+                        "tool": spec.name,
+                        "workflow_id": kwargs.get("workflow_id"),
+                        "step_id": kwargs.get("step_id"),
+                        "run_id": kwargs.get("run_id"),
+                    }
+                })
+
         return {"artifacts": artifacts}
+
+    # Legacy alias: support short name "gen.text_to_speech" for the
+    # voice.gen.text_to_speech registry tool so older callers or
+    # normalized tool names still resolve to the same Celery task.
+    if spec.name == "voice.gen.text_to_speech":
+
+        @server.tool(name="gen.text_to_speech")
+        async def _dynamic_tool_tts_alias(**kwargs: Any) -> Dict[str, Any]:  # type: ignore
+            return await _dynamic_tool(**kwargs)
 
 
 def _register_registry_tools() -> None:
@@ -186,12 +321,23 @@ def _register_registry_tools() -> None:
         "vision.model_edit",
         "image.gen.inpaint_batch",
         "image.gen.upscale_batch",
-        "image.gen.text_to_image_batch",
         "image.gen.text_to_image_sequential",
+        "image.gen.text_to_image_batch",
+        "image.gen.blend_images_batch",
+        "video.gen.text_to_video_batch",
+        "video.gen.image_to_video_batch",
+        "video.gen.image_to_video_sequential",
+        "video.gen.auto_caption_batch",
+        "video.gen.video_to_video_kling_motion",
+        "video.gen.video_lipsync_batch",
+        "voice.gen.text_to_speech",
+        "voice.gen.speech_to_speech",
+        "voice.gen.voice_clone",
     }
     for spec in reg.list():
         if spec.name in wanted:
             _register_celery_tool(spec)
+            
 @server.tool()
 async def apply_cutout(
     image_uri: str,
@@ -289,6 +435,8 @@ async def apply_cutouts_with_masks(
 async def apply_cutouts_with_masks_batch(
     items: List[Dict[str, Any]],
     keep_selection: bool = False,
+    crop_to_selection: bool = True,
+    separate_outputs: bool = True,
     *,
     owner_id: Optional[str] = None,
     workflow_id: Optional[str] = None,
@@ -299,7 +447,9 @@ async def apply_cutouts_with_masks_batch(
     """Batch variant of apply_cutouts_with_masks.
 
     items = [{"image_uri", "mask_uris", "output_uri"}, ...]
-    Returns a list of artifacts (one per item) in order.
+    crop_to_selection: If True, crop outputs to the mask bounding box.
+    separate_outputs: If True, each mask produces a separate output image.
+    Returns a list of artifacts (one per item, or more if separate_outputs and multiple masks).
     """
     import hashlib
     from urllib.parse import urlparse
@@ -338,6 +488,8 @@ async def apply_cutouts_with_masks_batch(
         kwargs={
             "batch_data": batch_data,
             "keep_selection": keep_selection,
+            "crop_to_selection": crop_to_selection,
+            "separate_outputs": separate_outputs,
             "owner_id": owner_id,
             "workflow_id": workflow_id,
             "step_id": step_id,

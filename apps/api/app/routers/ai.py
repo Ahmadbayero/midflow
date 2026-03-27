@@ -1,6 +1,7 @@
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple, List
 import os
 import logging
+import math
 from fastapi import APIRouter, Header, HTTPException, Request
 from starlette.responses import StreamingResponse
 import uuid
@@ -9,8 +10,6 @@ from ..celery_client import celery_app, record_task
 from ..schemas import (
     CreateWorkflowRequest,
     RefineWorkflowRequest,
-    PlanExecutionRequest,
-    ExecuteWorkflowRequest,
     OrchestrateBatchCutoutsRequest,
     OrchestrateAutoMaskAndCutoutRequest,
     BuildAutoMaskCutoutPlanRequest,
@@ -18,10 +17,12 @@ from ..schemas import (
     ExecutePlanV2Request,
     BuildPlanFromStepsRequest,
     ValidateWorkflowExecutionRequest,
+    VideoCloneAnalyzeRequest,
 )
 from ..auth import get_bearer_token
 from ..routers.auth import verify_any_token
 from ..db import db_enabled, db_insert, db_update, now_iso
+from ..routers.workflows import attach_artifacts_to_workflow
 from ..redis_client import ensure_defaults, get_credits, consume_credits, publish_event, get_events, set_paused, is_paused
 from ai.executor.orchestrator import (
     execute_batch_cutouts_with_masks,
@@ -38,21 +39,35 @@ from shared.deps.workflow import WorkflowDependencies
 from shared.models.workflow import WorkflowStep, UploadedMediaContext, Workflow, WorkflowGenerationFailed
 from ai.agents.workflow_agent import refine_workflow_with_media_context
 from ai.agents.validation_agent import validate_workflow_execution
+from shared.models.workflow_spec import WorkflowSpec
+from ai.agents.video_clone_analyzer import _probe_video_duration_seconds
+from ai.agents.workflow_spec_compiler import build_plan_v2_from_spec as build_plan_v2_from_workflow_spec
+
+from ..config import RATE_LIMIT_GLOBAL
+from ..limiter import limiter
 
 router = APIRouter(prefix="/v1/ai", tags=["ai"])
 logger = logging.getLogger(__name__)
 
-# Feature flag: disable legacy workflow endpoints by default
-LEGACY_API_ENABLED = (os.getenv("ENABLE_LEGACY_API", "").strip().lower() in {"1", "true", "yes"})
-
 # MVP allowlist and plan validator
 MVP_ALLOWED_TOOLS = {
-    "vision.apply_cutouts_with_masks",
-    "vision.apply_cutouts_with_masks_batch",
     "image.gen.inpaint_batch",
     "image.gen.upscale_batch",
     "image.gen.text_to_image_batch",
     "image.gen.text_to_image_sequential",
+    "image.gen.blend_images_batch",
+    # Video generation and processing tools allowed in MVP workflows
+    "video.gen.text_to_video_batch",
+    "video.gen.image_to_video_batch",
+    "video.gen.image_to_video_sequential",
+    "video.gen.auto_caption_batch",
+    "video.gen.video_to_video_kling_motion",
+    "video.gen.video_lipsync_batch",
+    # Voice generation tools (text-to-speech) allowed in MVP workflows
+    "voice.gen.text_to_speech",
+    "voice.gen.speech_to_speech",
+    "voice.gen.voice_clone",
+    "voice.gen.video_clone_analyze",
 }
 
 def _validate_mvp_plan(pv2: PlanV2) -> Tuple[bool, Optional[str]]:
@@ -63,6 +78,12 @@ def _validate_mvp_plan(pv2: PlanV2) -> Tuple[bool, Optional[str]]:
             if t not in {"scatter", "tool", "gather", "export"}:
                 return False, f"Unsupported node type: {t}"
             if t == "tool":
+                try:
+                    md = getattr(n, "metadata", None)
+                except Exception:
+                    md = None
+                if isinstance(md, dict) and bool(md.get("requires_annotated_image")):
+                    return False, "Tool node metadata requires_annotated_image is not supported"
                 tool_name = getattr(n, "tool", None)
                 if not isinstance(tool_name, str) or tool_name not in MVP_ALLOWED_TOOLS:
                     return False, f"Tool not allowed: {tool_name}"
@@ -72,8 +93,77 @@ def _validate_mvp_plan(pv2: PlanV2) -> Tuple[bool, Optional[str]]:
         return False, str(e)
 
 
+def _infer_primary_model_from_plan(pv2: PlanV2, run_ctx: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """Best-effort inference of provider/model used in a PlanV2 run.
+
+    Preference order:
+    1) Explicit values on run_ctx (e.g., from the active UI step).
+    2) Explicit provider_id/model_id on image.gen.* or video.gen.* tool nodes.
+
+    We intentionally avoid defaulting provider to "replicate" when no
+    provider_id is present so that AtlasCloud runs are not mis-labeled.
+    """
+
+    def _clean_str(val: Any) -> Optional[str]:
+        if not isinstance(val, str):
+            return None
+        s = val.strip()
+        if not s or s.startswith("${"):
+            return None
+        return s
+
+    # 1) Prefer explicit provider/model coming from the active UI step inputs
+    try:
+        rc = run_ctx or {}
+        step_id = _clean_str(rc.get("step_id"))
+        siv = rc.get("step_input_values") or {}
+        if isinstance(siv, dict) and step_id and step_id in siv:
+            step_vals = siv.get(step_id) or {}
+            if isinstance(step_vals, dict):
+                step_prov = _clean_str(step_vals.get("provider_id") or step_vals.get("provider"))
+                step_model = _clean_str(step_vals.get("model_id") or step_vals.get("provider_model_id"))
+                if step_prov is not None or step_model is not None:
+                    return step_prov, step_model
+    except Exception:
+        pass
+
+    # 2) Fallback: explicit provider/model directly on the run context (if any)
+    try:
+        rc = run_ctx or {}
+        ctx_prov = _clean_str(rc.get("provider_id") or rc.get("provider"))
+        ctx_model = _clean_str(rc.get("model_id") or rc.get("provider_model_id"))
+        if ctx_prov is not None or ctx_model is not None:
+            return ctx_prov, ctx_model
+    except Exception:
+        pass
+
+    # 3) Inspect tool nodes for concrete provider_id/model_id params
+    try:
+        nodes = pv2.graph.nodes or []
+    except Exception:
+        return None, None
+
+    prefixes = ("image.gen.", "video.gen.")
+    for prefix in prefixes:
+        for n in nodes:
+            tool_name = getattr(n, "tool", None)
+            if not isinstance(tool_name, str) or not tool_name.startswith(prefix):
+                continue
+            params = getattr(n, "params", {}) or {}
+            prov = _clean_str(params.get("provider_id"))
+            model = _clean_str(params.get("model_id"))
+            # Only return when we have at least one concrete value; otherwise
+            # keep searching or fall back to None/None.
+            if prov is None and model is None:
+                continue
+            return prov, model
+
+    return None, None
+
+
 @router.get("/models")
-def ai_models(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_models(request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     """Return resolved models by role. Useful for debugging credit usage and central changes.
 
     NOTE: If exposing publicly, consider adding auth or rate-limiting.
@@ -86,10 +176,144 @@ def ai_models(authorization: Optional[str] = Header(default=None)) -> Dict[str, 
     return {"models": models, "provider": provider}
 
 
+@router.post("/video-clone/analyze")
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_video_clone_analyze(
+    payload: VideoCloneAnalyzeRequest,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """Analyze reference media for the Video Cloning template using an LLM agent.
+
+    This enqueues the Celery task ``tasks.video_clone_analyze`` and returns the
+    task id so the frontend can poll for completion via the existing task
+    polling mechanism.
+    """
+    token = get_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+
+    claims = verify_any_token(token)
+    sub = claims.get("sub") or None
+    if not sub:
+        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+
+    # Determine billing for the LLM analysis
+    plan = None
+    try:
+        plan = (
+            (claims.get("user_metadata") or {}).get("plan")
+            or (claims.get("app_metadata") or {}).get("plan")
+        )
+    except Exception:
+        plan = None
+    normalized_plan = (plan or "free").lower()
+
+    guest_ref = None
+    try:
+        guest_ref = request.cookies.get("guest_ref") if normalized_plan in {"free", "anon", "anonymous"} else None
+    except Exception:
+        guest_ref = None
+
+    ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
+    cur = get_credits(sub)
+    if cur <= 0:
+        raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
+
+    video_uri = (payload.video_uri or "").strip()
+    image_uris = [str(uri).strip() for uri in (payload.image_uris or []) if str(uri).strip()]
+
+    if video_uri and image_uris:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Reference media analysis supports either images or videos, not both. "
+                "Please create another analysis step after the current downstream image/video steps."
+            ),
+        )
+    if not video_uri and not image_uris:
+        raise HTTPException(status_code=400, detail="Reference media analysis requires at least one image or video input.")
+
+    if video_uri:
+        try:
+            duration_sec = _probe_video_duration_seconds(video_uri) or 0.0
+        except Exception:
+            duration_sec = 0.0
+
+        if duration_sec <= 0:
+            effective_seconds = 10
+        else:
+            effective_seconds = int(math.ceil(min(duration_sec, 60.0)))
+        credits_needed = max(1, effective_seconds)
+        insufficient_detail = (
+            f"Insufficient credits for video analysis. Required: {credits_needed}, available: {cur}."
+        )
+        run_kind = "video_clone_analyze"
+    else:
+        credits_needed = max(1, min(len(image_uris), 20))
+        insufficient_detail = (
+            f"Insufficient credits for image analysis. Required: {credits_needed}, available: {cur}."
+        )
+        run_kind = "image_clone_analyze"
+
+    if cur < credits_needed:
+        raise HTTPException(
+            status_code=403,
+            detail=insufficient_detail,
+        )
+
+    task = celery_app.send_task(
+        "tasks.video_clone_analyze",
+        kwargs={
+            "video_uri": video_uri or None,
+            "image_uris": image_uris,
+            "brand_description": payload.brand_description or "",
+            "target_audience": payload.target_audience or "",
+            "max_scenes": int(payload.max_scenes or 10),
+            "llm_model": payload.llm_model,
+        },
+    )
+    task_payload = payload.model_dump()
+    task_payload["_billing"] = {
+        "credits_needed": int(credits_needed),
+        "charged_upfront": True,
+        "run_id": task.id,
+        "run_kind": run_kind,
+        "workflow_id": payload.workflow_id,
+        "step_id": payload.step_id,
+    }
+
+    consume_credits(sub, credits_needed)
+
+    if db_enabled() and getattr(payload, "workflow_id", None):
+        try:
+            run_row = {
+                "id": task.id,
+                "owner_id": sub,
+                "workflow_id": payload.workflow_id,
+                "kind": run_kind,
+                "status": "queued",
+                "created_at": now_iso(),
+                "updated_at": now_iso(),
+            }
+            db_insert("runs", run_row)
+        except Exception:
+            pass
+
+    record_task(
+        task.id,
+        "ai.video_clone_analyze",
+        task_payload,
+        owner_id=sub,
+        workflow_id=payload.workflow_id,
+        step_id=payload.step_id,
+    )
+    return {"task_id": task.id, "status": "queued"}
+
+
 @router.post("/create-workflow")
+@limiter.limit(RATE_LIMIT_GLOBAL)
 def ai_create_workflow(payload: CreateWorkflowRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    if not LEGACY_API_ENABLED:
-        raise HTTPException(status_code=410, detail="Deprecated. Use /v1/ai/planner/build-plan-v2-llm and /v1/ai/planner/execute-plan-v2.")
     token = get_bearer_token(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
@@ -130,230 +354,8 @@ def ai_create_workflow(payload: CreateWorkflowRequest, request: Request, authori
     return {"task_id": task.id, "status": "queued"}
 
 
-@router.post("/refine-workflow")
-def ai_refine_workflow(payload: RefineWorkflowRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    if not LEGACY_API_ENABLED:
-        raise HTTPException(status_code=410, detail="Deprecated. Use /v1/ai/planner/build-plan-v2-llm and /v1/ai/planner/execute-plan-v2.")
-    token = get_bearer_token(authorization)
-    if not token:
-        raise HTTPException(status_code=401, detail="Missing bearer token")
-    claims = verify_any_token(token)
-    sub = claims.get("sub") or None
-    if not sub:
-        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
-    # Determine plan and enforce credits for ALL plans (1 credit per LLM request)
-    plan = None
-    try:
-        plan = (
-            (claims.get("user_metadata") or {}).get("plan")
-            or (claims.get("app_metadata") or {}).get("plan")
-        )
-    except Exception:
-        plan = None
-    normalized_plan = (plan or "free").lower()
-    guest_ref = None
-    try:
-        guest_ref = request.cookies.get("guest_ref") if normalized_plan in {"free", "anon", "anonymous"} else None
-    except Exception:
-        guest_ref = None
-    ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
-    cur = get_credits(sub)
-    if cur <= 0:
-        raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
-    consume_credits(sub, 1)
-    task = celery_app.send_task(
-        "tasks.refine_workflow",
-        kwargs={
-            "original_task": payload.original_task,
-            "current_steps": payload.current_steps,
-            "media_contexts": payload.media_contexts or [],
-            "chat_history": payload.chat_history or [],
-            "llm_model": payload.llm_model,
-            "previous_graph_spec": payload.previous_graph_spec,
-        },
-    )
-    record_task(task.id, "ai.refine_workflow", payload.model_dump(), owner_id=sub)
-    return {"task_id": task.id, "status": "queued"}
-
-
-@router.post("/plan-execution")
-def ai_plan_execution(payload: PlanExecutionRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    if not LEGACY_API_ENABLED:
-        raise HTTPException(status_code=410, detail="Deprecated. Use /v1/ai/planner/build-plan-v2-llm and /v1/ai/planner/execute-plan-v2.")
-    token = get_bearer_token(authorization)
-    if not token:
-        raise HTTPException(status_code=401, detail="Missing bearer token")
-    claims = verify_any_token(token)
-    sub = claims.get("sub") or None
-    if not sub:
-        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
-    # Determine plan and enforce credits for ALL plans (1 credit per request)
-    plan = None
-    try:
-        plan = (
-            (claims.get("user_metadata") or {}).get("plan")
-            or (claims.get("app_metadata") or {}).get("plan")
-        )
-    except Exception:
-        plan = None
-    normalized_plan = (plan or "free").lower()
-    guest_ref = None
-    try:
-        guest_ref = request.cookies.get("guest_ref") if normalized_plan in {"free", "anon", "anonymous"} else None
-    except Exception:
-        guest_ref = None
-    ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
-    cur = get_credits(sub)
-    if cur <= 0:
-        raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
-    consume_credits(sub, 1)
-    task = celery_app.send_task("tasks.plan_execution", kwargs={"steps": payload.steps})
-    record_task(task.id, "ai.plan_execution", payload.model_dump(), owner_id=sub)
-    return {"task_id": task.id, "status": "queued"}
-
-
-@router.post("/execute-workflow")
-def ai_execute_workflow(payload: ExecuteWorkflowRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    if not LEGACY_API_ENABLED:
-        raise HTTPException(status_code=410, detail="Deprecated. Use /v1/ai/planner/execute-plan-v2.")
-    token = get_bearer_token(authorization)
-    if not token:
-        raise HTTPException(status_code=401, detail="Missing bearer token")
-    claims = verify_any_token(token)
-    sub = claims.get("sub") or None
-    if not sub:
-        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
-    # Determine plan and enforce credits for ALL plans (1 credit per LLM execution)
-    plan = None
-    try:
-        plan = (
-            (claims.get("user_metadata") or {}).get("plan")
-            or (claims.get("app_metadata") or {}).get("plan")
-        )
-    except Exception:
-        plan = None
-    normalized_plan = (plan or "free").lower()
-    guest_ref = None
-    try:
-        guest_ref = request.cookies.get("guest_ref") if normalized_plan in {"free", "anon", "anonymous"} else None
-    except Exception:
-        guest_ref = None
-    ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
-    cur = get_credits(sub)
-    if cur <= 0:
-        raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
-    consume_credits(sub, 1)
-    # If a PlanV2 graph_spec is present, prefer orchestrator execution path (PlanV2 + MCP)
-    if payload.graph_spec:
-        # Prepare run context
-        run_id = payload.run_id or str(uuid.uuid4())
-
-        pv2 = None
-        try:
-            pv2 = PlanV2(**payload.graph_spec)
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Invalid graph_spec: {str(e)}")
-
-        # Derive dataset assets
-        if payload.dataset_assets and len(payload.dataset_assets) > 0:
-            dataset_assets = [
-                {"media_id": a.media_id, "image_uri": a.image_uri}
-                for a in payload.dataset_assets
-            ]
-        else:
-            # For now, require dataset_assets from the caller for PlanV2 execution
-            raise HTTPException(status_code=400, detail="dataset_assets are required when using graph_spec")
-
-        # Wire credit interface for orchestrator
-        iface = CreditIface(get_credits=get_credits, consume_credits=consume_credits)
-
-        # Helper: DB-backed event for this run
-        def _on_event(e: Dict[str, Any]):
-            publish_event(run_id, e)
-            if db_enabled():
-                try:
-                    db_insert("events", {"id": str(uuid.uuid4()), "run_id": run_id, "type": e.get("type"), "payload": e, "created_at": now_iso()})
-                except Exception:
-                    pass
-
-        # Create a run record if DB is enabled
-        if db_enabled():
-            try:
-                run_row = {
-                    "id": run_id,
-                    "owner_id": sub,
-                    "kind": "plan_v2",
-                    "status": "running",
-                    "created_at": now_iso(),
-                    "updated_at": now_iso(),
-                }
-                wf = payload.workflow_id
-                try:
-                    if wf:
-                        uuid.UUID(str(wf))
-                        run_row["workflow_id"] = wf
-                except Exception:
-                    pass
-                db_insert("runs", run_row)
-            except Exception:
-                pass
-
-        try:
-            artifacts = execute_plan_v2_dag(
-                owner_id=sub,
-                plan=pv2,
-                run_ctx={**(payload.run_ctx or {}), "id": run_id, "workflow_id": payload.workflow_id},
-                dataset_assets=dataset_assets,
-                credit_iface=iface,
-                run_id=run_id,
-                on_event=_on_event,
-                should_pause=lambda _: is_paused(run_id),
-            )
-            if db_enabled():
-                try:
-                    db_update("runs", run_id, {"status": "completed", "updated_at": now_iso()})
-                except Exception:
-                    pass
-            return {"success": True, "run_id": run_id, "artifacts": artifacts}
-        except Exception as e:
-            _on_event({"type": "run_error", "message": str(e)})
-            if db_enabled():
-                try:
-                    db_update("runs", run_id, {"status": "failed", "error": str(e), "updated_at": now_iso()})
-                except Exception:
-                    pass
-            raise HTTPException(status_code=500, detail=str(e))
-
-    # Legacy path: queue Celery execution agent
-    if payload.workflow_id and db_enabled():
-        try:
-            run_id = str(uuid.uuid4())
-            run = {
-                "id": run_id,
-                "workflow_id": payload.workflow_id,
-                "status": "queued",
-                "created_at": now_iso(),
-            }
-            run["owner_id"] = sub
-            db_insert("runs", run)
-        except Exception:
-            # Non-fatal: run list won't show until task updates
-            pass
-
-    task = celery_app.send_task(
-        "tasks.execute_workflow",
-        kwargs={
-            "plan": payload.plan,
-            "workflow_id": payload.workflow_id,
-            "llm_model": payload.llm_model,
-            "owner_id": sub,
-        },
-    )
-    record_task(task.id, "ai.execute_workflow", payload.model_dump(), owner_id=sub, workflow_id=payload.workflow_id)
-    return {"task_id": task.id, "status": "queued"}
-
-
 @router.post("/orchestrate/batch-cutouts")
+@limiter.limit(RATE_LIMIT_GLOBAL)
 def ai_orchestrate_batch_cutouts(payload: OrchestrateBatchCutoutsRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
@@ -444,20 +446,28 @@ def ai_orchestrate_batch_cutouts(payload: OrchestrateBatchCutoutsRequest, reques
         _on_event({"type": "run_error", "message": str(e)})
         if db_enabled():
             try:
-                db_update("runs", run_id, {"status": "failed", "error": str(e), "updated_at": now_iso()})
+                patch_err: Dict[str, Any] = {"status": "failed", "error": str(e), "updated_at": now_iso()}
+                try:
+                    if credits_consumed_total > 0:
+                        patch_err["credits_used"] = int(credits_consumed_total)
+                except Exception:
+                    pass
+                db_update("runs", run_id, patch_err)
             except Exception:
                 pass
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/orchestrate/auto-mask-and-cutout")
+@limiter.limit(RATE_LIMIT_GLOBAL)
 def ai_orchestrate_auto_mask_and_cutout(payload: OrchestrateAutoMaskAndCutoutRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     from fastapi import HTTPException
     raise HTTPException(status_code=410, detail="Disabled in MVP")
 
 
 @router.get("/runs/{run_id}/events")
-def ai_get_run_events(run_id: str, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_get_run_events(request: Request, run_id: str, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
@@ -466,15 +476,23 @@ def ai_get_run_events(run_id: str, authorization: Optional[str] = Header(default
 
 
 @router.get("/runs/{run_id}/events/stream")
-def ai_stream_run_events(run_id: str, authorization: Optional[str] = Header(default=None)) -> StreamingResponse:
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_stream_run_events(run_id: str, request: Request, authorization: Optional[str] = Header(default=None)) -> StreamingResponse:
     token = get_bearer_token(authorization)
+    if not token:
+        try:
+            # Fallback: accept token via query string for EventSource which doesn't allow custom headers
+            token = request.query_params.get("token")
+        except Exception:
+            token = None
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
     return StreamingResponse(sse_event_stream(run_id), media_type="text/event-stream")
 
 
 @router.post("/planner/build-auto-mask-cutout-plan")
-def ai_build_auto_mask_cutout_plan(payload: BuildAutoMaskCutoutPlanRequest, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_build_auto_mask_cutout_plan(request: Request, payload: BuildAutoMaskCutoutPlanRequest, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
@@ -482,6 +500,7 @@ def ai_build_auto_mask_cutout_plan(payload: BuildAutoMaskCutoutPlanRequest, auth
 
 
 @router.post("/planner/build-plan-v2-llm")
+@limiter.limit(RATE_LIMIT_GLOBAL)
 async def ai_build_plan_v2_llm(payload: BuildPlanV2LLMRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
@@ -560,6 +579,7 @@ async def ai_build_plan_v2_llm(payload: BuildPlanV2LLMRequest, request: Request,
 
 
 @router.post("/planner/plan-from-steps")
+@limiter.limit(RATE_LIMIT_GLOBAL)
 async def ai_plan_from_steps(payload: BuildPlanFromStepsRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
@@ -653,7 +673,46 @@ async def ai_plan_from_steps(payload: BuildPlanFromStepsRequest, request: Reques
         return {"plan": fallback.model_dump(by_alias=True), "warning": f"Step-first planner error: {str(e)}"}
 
 
+@router.post("/planner/compile-spec")
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_compile_workflow_spec(request: Request, payload: WorkflowSpec, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    token = get_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    claims = verify_any_token(token)
+    sub = claims.get("sub") or None
+    if not sub:
+        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+
+    # Debug: log incoming steps
+    try:
+        step_kinds = [(s.id, s.kind) for s in (payload.steps or [])]
+        logger.info("[API] compile-spec: received %d steps: %s", len(payload.steps or []), step_kinds)
+    except Exception:
+        pass
+
+    try:
+        plan = build_plan_v2_from_workflow_spec(payload, dataset_key="dataset.assets")
+        # Debug: log compiled nodes
+        try:
+            from shared.models.plan_v2 import ToolNode as _ToolNode
+            tool_nodes = [(n.id, n.tool) for n in (plan.graph.nodes or []) if isinstance(n, _ToolNode)]
+            logger.info("[API] compile-spec: compiled %d nodes, tool_nodes=%s", len(plan.graph.nodes or []), tool_nodes)
+        except Exception:
+            pass
+    except Exception as e:
+        logger.exception("[API] compile-spec error: %s", str(e))
+        raise HTTPException(status_code=400, detail=f"Failed to compile WorkflowSpec: {str(e)}")
+
+    ok, reason = _validate_mvp_plan(plan)
+    body: Dict[str, Any] = {"plan": plan.model_dump(by_alias=True)}
+    if not ok and reason:
+        body["warning"] = f"Plan violates MVP validator: {reason}"
+    return body
+
+
 @router.post("/planner/refine-steps")
+@limiter.limit(RATE_LIMIT_GLOBAL)
 async def ai_refine_steps(payload: RefineWorkflowRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
@@ -809,6 +868,7 @@ async def ai_refine_steps(payload: RefineWorkflowRequest, request: Request, auth
         return {"success": False, "error": str(e)}
 
 @router.post("/planner/execute-plan-v2")
+@limiter.limit(RATE_LIMIT_GLOBAL)
 def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
@@ -837,17 +897,64 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
     if get_credits(sub) <= 0:
         raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
 
+    credits_consumed_total = 0
+
+    def _tracking_consume_credits(owner_id: str, amount: int) -> None:
+        nonlocal credits_consumed_total
+        try:
+            amt_int = int(amount or 0)
+        except Exception:
+            amt_int = 0
+        consume_credits(owner_id, amt_int)
+        if amt_int <= 0:
+            return
+        try:
+            credits_consumed_total += max(amt_int, 0)
+        except Exception:
+            pass
+
     run_id = payload.run_id or payload.run_ctx.get("id") or str(uuid.uuid4())
     pv2 = PlanV2(**payload.plan)
+    # Debug: inspect how nodes are parsed so we can verify ToolNode detection
+    try:
+        from shared.models.plan_v2 import ToolNode as _ToolNode
+
+        node_classes = [n.__class__.__name__ for n in (pv2.graph.nodes or [])]
+        tool_nodes = [getattr(n, "id", None) for n in (pv2.graph.nodes or []) if isinstance(n, _ToolNode)]
+        print(".........THIS IS WHERE THE MAGIC HAPPENS.........")
+        print(
+            "[API] execute-plan-v2 debug: nodes=%d classes=%s tool_nodes=%s",
+            len(pv2.graph.nodes or []),
+            node_classes,
+            tool_nodes
+        )
+    except Exception as _e:
+        print("[API] execute-plan-v2 debug: introspection failed: %s", str(_e))
     ok, reason = _validate_mvp_plan(pv2)
     if not ok:
         raise HTTPException(status_code=400, detail=f"Plan rejected by MVP validator: {reason}")
-    dataset_assets = [
-        {"media_id": a.media_id, "image_uri": a.image_uri}
-        for a in payload.dataset_assets
-    ]
-    iface = CreditIface(get_credits=get_credits, consume_credits=consume_credits)
 
+    # Preserve all fields from incoming dataset_assets so downstream executors
+    # (e.g., the optimized text-to-image path) can see per-asset metadata like
+    # t2i_prompt_index for sequential regenerate.
+    dataset_assets: List[Dict[str, Any]] = []
+    for a in payload.dataset_assets or []:
+        try:
+            if isinstance(a, dict):
+                # If the client passed plain dicts, accept them as-is.
+                dataset_assets.append(dict(a))
+            else:
+                # Pydantic model: convert to dict including any optional fields
+                d = a.model_dump() if hasattr(a, "model_dump") else dict(a.__dict__)
+                dataset_assets.append(d)
+        except Exception:
+            # Fallback: keep minimal required fields
+            dataset_assets.append({
+                "media_id": getattr(a, "media_id", None),
+                "image_uri": getattr(a, "image_uri", None),
+            })
+    iface = CreditIface(get_credits=get_credits, consume_credits=_tracking_consume_credits)
+    print(".........THIS IS WHERE THE MAGIC ENDS.........")
     # Helper: DB-backed event for this run
     def _on_event(e: Dict[str, Any]):
         publish_event(run_id, e)
@@ -898,11 +1005,138 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
         )
         if db_enabled():
             try:
-                db_update("runs", run_id, {"status": "completed", "updated_at": now_iso()})
+                patch: Dict[str, Any] = {"status": "completed", "updated_at": now_iso()}
+                try:
+                    if credits_consumed_total > 0:
+                        patch["credits_used"] = int(credits_consumed_total)
+                        prov_used, model_used = _infer_primary_model_from_plan(pv2, payload.run_ctx or {})
+                        if prov_used:
+                            patch["provider"] = prov_used
+                        if model_used:
+                            patch["provider_model_id"] = model_used
+                except Exception:
+                    pass
+                db_update("runs", run_id, patch)
             except Exception:
                 pass
+        try:
+            if credits_consumed_total > 0:
+                prov_used, model_used = _infer_primary_model_from_plan(pv2, payload.run_ctx or {})
+                if prov_used or model_used:
+                    _on_event(
+                        {
+                            "type": "run_cost_metadata",
+                            "run_id": run_id,
+                            "provider_id": prov_used,
+                            "model_id": model_used,
+                            "credits_used": int(credits_consumed_total),
+                        }
+                    )
+        except Exception:
+            pass
         logger.info("[API] execute-plan-v2 complete run_id=%s artifacts=%d", run_id, len(artifacts))
-        
+
+        # Inspect artifacts for ui/error entries. When *all* artifacts are errors,
+        # we treat the run as failed. When there is at least one non-error
+        # artifact, we treat it as a partial success and surface the first error
+        # as a warning while still returning success=True so that any generated
+        # media is not discarded by the frontend.
+        first_error_message: Optional[str] = None
+        has_non_error = False
+        provider_fallback_warning: Optional[str] = None
+        for art in artifacts:
+            if not isinstance(art, dict):
+                continue
+            t = art.get("type")
+            if t == "ui/error":
+                if first_error_message is None:
+                    meta = art.get("metadata") or {}
+                    raw = meta.get("message") or meta.get("error") or meta.get("detail")
+                    if raw is None:
+                        raw = "PlanV2 execution failed"
+                    first_error_message = str(raw)
+            elif t == "ui/info" and provider_fallback_warning is None:
+                try:
+                    meta = art.get("metadata") or {}
+                    kind = meta.get("kind")
+                    if kind == "provider_fallback":
+                        raw_msg = meta.get("message")
+                        if isinstance(raw_msg, str) and raw_msg.strip():
+                            provider_fallback_warning = raw_msg.strip()
+                        else:
+                            from_p = meta.get("fallback_from_provider") or "replicate"
+                            to_p = meta.get("fallback_to_provider") or "atlascloud"
+                            to_m = meta.get("fallback_to_model")
+                            base = (
+                                "The primary provider was unavailable. This step was automatically "
+                                "run on our backup provider so your generation can continue."
+                            )
+                            if to_m:
+                                provider_fallback_warning = f"{base} (from {from_p} to {to_p} model {to_m})."
+                            else:
+                                provider_fallback_warning = f"{base} (from {from_p} to {to_p})."
+                except Exception:
+                    pass
+                has_non_error = True
+            else:
+                has_non_error = True
+
+        try:
+            from ai.executor.materializer import _rewrite_error_message_for_uploads
+            if first_error_message:
+                logger.info("[API] Safety net checking error: %s", str(first_error_message)[:200])
+                first_error_message = _rewrite_error_message_for_uploads(first_error_message, first_error_message)
+                logger.info("[API] Safety net result: %s", str(first_error_message)[:200])
+        except Exception as e:
+            logger.warning("[API] Safety net failed: %s", e)
+            pass
+
+        # Hard failure only when *all* artifacts are errors (no successful
+        # outputs). This preserves existing behavior for full failures while
+        # allowing partial successes to return successfully.
+        if first_error_message is not None and not has_non_error:
+            logger.warning(
+                "[API] execute-plan-v2 encountered ui/error artifact (no outputs): %s",
+                first_error_message,
+            )
+            return {"success": False, "run_id": run_id, "error": first_error_message, "artifacts": artifacts}
+
+        # For partial successes, carry the first error message (if any) as a
+        # non-fatal warning so the frontend can notify the user without dropping
+        # already-generated artifacts.
+        warning_message: Optional[str] = (
+            first_error_message if first_error_message is not None and has_non_error else None
+        )
+        if provider_fallback_warning:
+            if warning_message and warning_message != provider_fallback_warning:
+                warning_message = f"{provider_fallback_warning} Also: {warning_message}"
+            else:
+                warning_message = provider_fallback_warning
+
+        # Server-side persistence: attach artifacts to workflow so generated media
+        # is saved even if the frontend navigates away before the run completes.
+        workflow_id = payload.run_ctx.get("workflow_id")
+        step_id = payload.run_ctx.get("step_id")
+        if workflow_id and step_id and db_enabled():
+            try:
+                persisted = attach_artifacts_to_workflow(
+                    owner_id=sub,
+                    workflow_id=workflow_id,
+                    step_id=step_id,
+                    artifacts=artifacts,
+                    run_id=run_id,
+                )
+                logger.info(
+                    "[API] execute-plan-v2 server-side persistence: workflow=%s step=%s success=%s",
+                    workflow_id, step_id, persisted
+                )
+            except Exception as persist_err:
+                # Non-fatal: log and continue. The frontend can still handle persistence.
+                logger.warning(
+                    "[API] execute-plan-v2 server-side persistence failed (non-fatal): %s",
+                    str(persist_err)
+                )
+
         # Log artifact types for debugging
         for idx, art in enumerate(artifacts):
             if isinstance(art, dict):
@@ -950,7 +1184,10 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
                 normalized_artifacts.append(art)
         
         logger.info("[API] execute-plan-v2 returning %d artifacts to frontend", len(normalized_artifacts))
-        return {"success": True, "run_id": run_id, "artifacts": normalized_artifacts}
+        response: Dict[str, Any] = {"success": True, "run_id": run_id, "artifacts": normalized_artifacts}
+        if warning_message is not None:
+            response["warning"] = warning_message
+        return response
     except Exception as e:
         logger.exception("[API] execute-plan-v2 error run_id=%s: %s", run_id, str(e))
         _on_event({"type": "run_error", "message": str(e)})
@@ -963,6 +1200,7 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
 
 
 @router.post("/planner/validate-execution")
+@limiter.limit(RATE_LIMIT_GLOBAL)
 async def ai_validate_workflow_execution(
     payload: ValidateWorkflowExecutionRequest,
     request: Request,
@@ -1031,7 +1269,8 @@ async def ai_validate_workflow_execution(
 
 
 @router.post("/runs/{run_id}/pause")
-def ai_pause_run(run_id: str, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_pause_run(request: Request, run_id: str, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
@@ -1040,7 +1279,8 @@ def ai_pause_run(run_id: str, authorization: Optional[str] = Header(default=None
 
 
 @router.post("/runs/{run_id}/resume")
-def ai_resume_run(run_id: str, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_resume_run(request: Request, run_id: str, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")

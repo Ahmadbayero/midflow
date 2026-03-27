@@ -157,7 +157,7 @@ export function renderSelections({
     
     // Draw label if present
     if (selection.label) {
-      drawSelectionLabel(ctx, selection.label, coords.x, coords.y);
+      drawSelectionLabel(ctx, selection.label, coords.x, coords.y, coords.width);
     }
   });
 
@@ -789,21 +789,26 @@ function drawSelectionLabel(
   ctx: CanvasRenderingContext2D, 
   label: string, 
   x: number, 
-  y: number
+  y: number,
+  width: number,
 ): void {
   // Configure text style
   ctx.font = '12px Arial';
   ctx.fillStyle = 'white';
   ctx.strokeStyle = 'black';
   ctx.lineWidth = 3;
+  ctx.textBaseline = 'top';
   
   // Position the label at the top-left of the selection
-  const labelX = x;
-  const labelY = y - 5;
+  const paddingX = 8;
+  const paddingY = 6;
+  const labelX = x + paddingX;
+  const labelY = y + paddingY;
+  const maxWidth = Math.max(24, width - paddingX * 2);
   
   // Draw the text stroke for better readability
-  ctx.strokeText(label, labelX, labelY);
-  ctx.fillText(label, labelX, labelY);
+  ctx.strokeText(label, labelX, labelY, maxWidth);
+  ctx.fillText(label, labelX, labelY, maxWidth);
 }
 
 export default renderSelections;

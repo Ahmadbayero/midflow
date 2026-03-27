@@ -17,7 +17,10 @@ TEMP_DIR = os.path.join(STATIC_DIR, "temp")
 ADMIN_API_SECRET = os.getenv("ADMIN_API_SECRET")
 
 # Free plan settings (for anonymous/free users)
-FREE_PLAN_CREDITS = int(os.getenv("FREE_PLAN_CREDITS", "500"))
+FREE_PLAN_CREDITS = int(os.getenv("FREE_PLAN_CREDITS", "50"))
 FREE_PLAN_UPLOAD_LIMIT = int(os.getenv("FREE_PLAN_UPLOAD_LIMIT", "15"))
+
+# Rate Limiting
+RATE_LIMIT_GLOBAL = os.getenv("RATE_LIMIT_GLOBAL", "100/minute")
 
 # Guest and storage variables removed; guest users and Supabase Storage uploads are no longer supported by the API.

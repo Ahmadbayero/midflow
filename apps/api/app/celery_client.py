@@ -1,10 +1,12 @@
 import os
 import logging
+import uuid
 from typing import Dict, Any, Optional
 from celery import Celery
 from celery.result import AsyncResult
 from .config import REDIS_URL
 from .db import db_enabled, db_insert, db_update, now_iso, db_select_where
+from .redis_client import add_credits, consume_credits
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -31,8 +33,13 @@ def record_task(
     }
     if owner_id is not None:
         rec["owner_id"] = owner_id
+    # Only add workflow_id if it's a valid UUID to avoid DB type errors
     if workflow_id is not None:
-        rec["workflow_id"] = workflow_id
+        try:
+            uuid.UUID(workflow_id)
+            rec["workflow_id"] = workflow_id
+        except (ValueError, AttributeError, TypeError):
+            logger.warning(f"Skipping non-UUID workflow_id in task record: {workflow_id}")
     # Do not include step_id in tasks insert to avoid schema mismatches.
     # We keep step_id inside payload and use fallbacks when reading.
     try:
@@ -179,6 +186,77 @@ def _update_latest_run_status(workflow_id: Optional[str], status: str) -> None:
         logger.warning(f"Failed to update latest run status for workflow {workflow_id} -> {status}: {e}")
 
 
+def _extract_analysis_billing(task_rec: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(task_rec, dict) or task_rec.get("type") != "ai.video_clone_analyze":
+        return None
+    try:
+        rec_payload = task_rec.get("payload")
+        if not isinstance(rec_payload, dict):
+            return None
+        raw = rec_payload.get("_billing")
+        if not isinstance(raw, dict):
+            return None
+        return raw
+    except Exception:
+        return None
+
+
+def _analysis_billing_is_settled(task_rec: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(task_rec, dict):
+        return False
+    try:
+        existing_result = task_rec.get("result")
+        if isinstance(existing_result, dict):
+            meta = existing_result.get("_billing")
+            if isinstance(meta, dict):
+                return bool(meta.get("settled"))
+    except Exception:
+        return False
+    return False
+
+
+def _attach_analysis_billing(result_value: Any, *, charged: bool, credits_used: int, error: Optional[str] = None) -> Any:
+    if not isinstance(result_value, dict):
+        return result_value
+    patched = dict(result_value)
+    meta = patched.get("_billing")
+    if not isinstance(meta, dict):
+        meta = {}
+    meta.update(
+        {
+            "settled": True,
+            "charged": bool(charged),
+            "credits_used": int(max(credits_used, 0)),
+            "settled_at": now_iso(),
+        }
+    )
+    if error:
+        meta["error"] = error
+    patched["_billing"] = meta
+    return patched
+
+
+def _update_analysis_run(task_id: str, billing_meta: Optional[Dict[str, Any]], *, status: str, error: Optional[str] = None, credits_used: Optional[int] = None) -> None:
+    if not db_enabled():
+        return
+    run_id = None
+    try:
+        run_id = (billing_meta or {}).get("run_id") or task_id
+    except Exception:
+        run_id = task_id
+    if not run_id:
+        return
+    patch: Dict[str, Any] = {"status": status, "updated_at": now_iso()}
+    if error:
+        patch["error"] = error
+    if credits_used is not None:
+        patch["credits_used"] = int(max(credits_used, 0))
+    try:
+        db_update("runs", run_id, patch)
+    except Exception as e:
+        logger.warning("Failed to update analysis run %s -> %s: %s", run_id, status, e)
+
+
 def get_task_status_payload(task_id: str) -> Dict[str, Any]:
     """Get task status from Celery and update DB accordingly."""
     result = AsyncResult(task_id, app=celery_app)
@@ -200,13 +278,12 @@ def get_task_status_payload(task_id: str) -> Dict[str, Any]:
                 step_id = step_id or rec_payload.get("step_id")
         except Exception:
             pass
+    analysis_billing = _extract_analysis_billing(task_rec)
     
     if state == "PENDING":
         payload["info"] = "Task not found or waiting to start"
     elif state == "SUCCESS":
         payload["result"] = result.result
-        logger.info(f"Task {task_id} completed successfully, updating DB")
-        update_task(task_id, {"status": "completed", "result": result.result, "updated_at": now_iso()})
         # Update workflow step/run on success
         try:
             # Fallback: extract workflow/step from returned result if DB record lacks them
@@ -229,6 +306,70 @@ def get_task_status_payload(task_id: str) -> Dict[str, Any]:
                         )
             except Exception:
                 pass
+
+            persisted_result = result.result
+            analysis_credits_used = 0
+            if analysis_billing:
+                if _analysis_billing_is_settled(task_rec):
+                    try:
+                        existing_result = task_rec.get("result") if isinstance(task_rec, dict) else None
+                        if isinstance(existing_result, dict):
+                            persisted_result = existing_result
+                            meta = existing_result.get("_billing")
+                            if isinstance(meta, dict):
+                                analysis_credits_used = int(meta.get("credits_used") or 0)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        credits_needed = int((analysis_billing or {}).get("credits_needed") or 0)
+                    except Exception:
+                        credits_needed = 0
+                    try:
+                        charged_upfront = bool((analysis_billing or {}).get("charged_upfront"))
+                    except Exception:
+                        charged_upfront = False
+                    owner_id = task_rec.get("owner_id") if isinstance(task_rec, dict) else None
+                    if semantic_success:
+                        if charged_upfront:
+                            analysis_credits_used = credits_needed
+                        elif owner_id and credits_needed > 0:
+                            consume_credits(owner_id, credits_needed)
+                            analysis_credits_used = credits_needed
+                    elif charged_upfront and owner_id and credits_needed > 0:
+                        add_credits(owner_id, credits_needed)
+                    persisted_result = _attach_analysis_billing(
+                        result.result,
+                        charged=bool(semantic_success and analysis_credits_used > 0),
+                        credits_used=analysis_credits_used,
+                        error=None if semantic_success else error_msg,
+                    )
+
+            payload["result"] = persisted_result
+
+            if semantic_success:
+                logger.info(f"Task {task_id} completed successfully, updating DB")
+                update_task(task_id, {"status": "completed", "result": persisted_result, "updated_at": now_iso()})
+            else:
+                payload["state"] = "FAILURE"
+                payload["error"] = error_msg or "Task returned success=false"
+                logger.error(f"Task {task_id} completed with semantic failure: {payload['error']}")
+                update_task(
+                    task_id,
+                    {
+                        "status": "failed",
+                        "error": payload["error"],
+                        "result": persisted_result,
+                        "updated_at": now_iso(),
+                    },
+                )
+
+            if analysis_billing:
+                if semantic_success:
+                    _update_analysis_run(task_id, analysis_billing, status="completed", credits_used=analysis_credits_used)
+                else:
+                    _update_analysis_run(task_id, analysis_billing, status="failed", error=error_msg, credits_used=0)
+
             if step_id and workflow_id:
                 if semantic_success:
                     _update_workflow_step_status(workflow_id, step_id, "success")
@@ -236,27 +377,32 @@ def get_task_status_payload(task_id: str) -> Dict[str, Any]:
                     _update_workflow_step_status(workflow_id, step_id, "error", error=error_msg)
             # If this was a full workflow execution, mark the run completed and optionally mark steps
             if task_type == "ai.execute_workflow" and workflow_id:
-                _update_latest_run_status(workflow_id, "completed")
-                try:
-                    # Best-effort: mark any step_ids present in the returned payload as success
-                    res = result.result or {}
-                    if isinstance(res, dict):
-                        inner = res.get("result") if isinstance(res.get("result"), dict) else res
-                        step_results = inner.get("step_results") if isinstance(inner, dict) else None
-                        if isinstance(step_results, list):
-                            for sr in step_results:
-                                if isinstance(sr, dict):
-                                    sid = sr.get("step_id")
-                                    if isinstance(sid, str):
-                                        _update_workflow_step_status(workflow_id, sid, "success")
-                except Exception:
-                    pass
+                if semantic_success:
+                    _update_latest_run_status(workflow_id, "completed")
+                    try:
+                        # Best-effort: mark any step_ids present in the returned payload as success
+                        res = result.result or {}
+                        if isinstance(res, dict):
+                            inner = res.get("result") if isinstance(res.get("result"), dict) else res
+                            step_results = inner.get("step_results") if isinstance(inner, dict) else None
+                            if isinstance(step_results, list):
+                                for sr in step_results:
+                                    if isinstance(sr, dict):
+                                        sid = sr.get("step_id")
+                                        if isinstance(sid, str):
+                                            _update_workflow_step_status(workflow_id, sid, "success")
+                    except Exception:
+                        pass
+                else:
+                    _update_latest_run_status(workflow_id, "failed")
         except Exception:
             pass
     elif state == "FAILURE":
         payload["error"] = str(result.info)
         logger.error(f"Task {task_id} failed: {result.info}")
         update_task(task_id, {"status": "failed", "error": str(result.info), "updated_at": now_iso()})
+        if analysis_billing:
+            _update_analysis_run(task_id, analysis_billing, status="failed", error=str(result.info), credits_used=0)
         # Update workflow step/run on failure
         try:
             # Fallback: try to parse context from info if it's a dict-like (rare)

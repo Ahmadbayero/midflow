@@ -2,10 +2,14 @@ import { NextRequest, NextResponse } from 'next/server'
 
 export const dynamic = 'force-dynamic'
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
-const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || ''
+const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY || ''
 
-async function getUserSubAndEmail(req: NextRequest): Promise<{ sub: string | null, email: string | null }> {
+const CREDITS_PER_PACK = 250
+const PRICE_PER_PACK_KOBO = 1500000 // NGN 15,000 in kobo
+const MAX_QUANTITY = 20
+
+async function getUserSubAndEmail(req: NextRequest): Promise<{ sub: string | null, email: string | null, plan: string | null, isAnonymous: boolean }> {
   try {
     const url = new URL('/api/auth/me', req.nextUrl.origin)
     const resp = await fetch(url.toString(), {
@@ -17,58 +21,79 @@ async function getUserSubAndEmail(req: NextRequest): Promise<{ sub: string | nul
     const data = await resp.json().catch(() => ({}))
     const sub = data?.claims?.sub || null
     const email = data?.user?.email || null
-    return { sub, email }
+    const rawPlan = (data?.user?.plan || '').toString().toLowerCase()
+    const plan = rawPlan || null
+    const isAnonymous = rawPlan === 'anonymous' || rawPlan === 'anon'
+    return { sub, email, plan, isAnonymous }
   } catch {
-    return { sub: null, email: null }
+    return { sub: null, email: null, plan: null, isAnonymous: false }
   }
 }
 
 export async function POST(request: NextRequest) {
-  if (!STRIPE_SECRET_KEY) {
-    return NextResponse.json({ error: 'Stripe not configured' }, { status: 500 })
+  if (!PAYSTACK_SECRET_KEY) {
+    return NextResponse.json({ error: 'Paystack not configured' }, { status: 500 })
   }
   try {
-    const { sub, email } = await getUserSubAndEmail(request)
+    // Parse requested quantity of packs (defaults to 1, clamped to [1, MAX_QUANTITY])
+    let quantity = 1
+    try {
+      const body = await request.json().catch(() => null)
+      if (body && typeof (body as any).quantity !== 'undefined') {
+        const q = Number((body as any).quantity)
+        if (Number.isFinite(q)) {
+          quantity = Math.max(1, Math.min(MAX_QUANTITY, Math.floor(q)))
+        }
+      }
+    } catch {
+      quantity = 1
+    }
+
+    const { sub, email, plan, isAnonymous } = await getUserSubAndEmail(request)
     if (!sub) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    if (!plan || isAnonymous) {
+      // Anonymous/guest users must create an account before purchasing credits
+      return NextResponse.json({ error: 'Please sign up or sign in to purchase credits.' }, { status: 403 })
+    }
     const origin = request.headers.get('origin') || `${request.nextUrl.protocol}//${request.nextUrl.host}`
-    const successUrl = `${origin}/billing/success?session_id={CHECKOUT_SESSION_ID}`
-    const cancelUrl = `${origin}/dashboard`
+    const successUrl = `${origin}/billing/success`
 
-    // Create a one-time Checkout Session for 500 credits / $10
-    const body = new URLSearchParams()
-    body.set('mode', 'payment')
-    body.set('success_url', successUrl)
-    body.set('cancel_url', cancelUrl)
-    body.set('client_reference_id', sub)
-    if (email) body.set('customer_email', email)
-    body.set('payment_intent_data[metadata][user_id]', sub)
-    body.set('metadata[user_id]', sub)
-    body.set('metadata[purpose]', 'credits_250')
-    // Dynamic price data (no pre-created price id required)
-    body.set('line_items[0][price_data][currency]', 'usd')
-    body.set('line_items[0][price_data][unit_amount]', String(1000))
-    body.set('line_items[0][price_data][product_data][name]', 'Pro plan – 250 credits')
-    body.set('line_items[0][quantity]', '1')
+    // Initialize a Paystack transaction for 250 credits per pack / ~$10 equivalent (NGN 15,000 per pack)
+    const totalAmount = PRICE_PER_PACK_KOBO * quantity
+    const totalCredits = CREDITS_PER_PACK * quantity
+    const initBody = {
+      email: email || 'no-email@example.com',
+      amount: totalAmount,
+      currency: 'NGN',
+      callback_url: successUrl,
+      metadata: {
+        user_id: sub,
+        purpose: 'credits_250',
+        quantity,
+        credits_per_pack: CREDITS_PER_PACK,
+        total_credits: totalCredits,
+      },
+    }
 
-    const resp = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+    const resp = await fetch('https://api.paystack.co/transaction/initialize', {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${STRIPE_SECRET_KEY}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
+        'Content-Type': 'application/json',
       },
-      body,
+      body: JSON.stringify(initBody),
       signal: AbortSignal.timeout(15000),
     })
 
     const text = await resp.text()
     let data: any
     try { data = JSON.parse(text) } catch { data = { message: text } }
-    if (!resp.ok) {
-      return NextResponse.json({ error: data?.error?.message || data?.message || 'Failed to create checkout' }, { status: resp.status })
+    if (!resp.ok || data?.status !== true || !data?.data?.authorization_url) {
+      return NextResponse.json({ error: data?.message || 'Failed to create checkout' }, { status: resp.status || 500 })
     }
-    return NextResponse.json({ url: data.url || null, id: data.id })
+    return NextResponse.json({ url: data.data.authorization_url || null, reference: data.data.reference })
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Failed to create checkout' }, { status: 400 })
   }

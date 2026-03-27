@@ -40,17 +40,17 @@ module.exports = {
         // Custom background colors for dark and light mode
         background: {
           light: '#ffffff',
-          dark: '#171717',  // Near black background for dark mode
+          dark: '#08080a',
         },
         // Surface colors (cards, modals, etc.)
         surface: {
           light: '#f9fafb',
-          dark: '#262626',  // Slightly lighter than background in dark mode
+          dark: '#131316',
         },
         // Custom border colors
         border: {
           light: '#e5e7eb',
-          dark: '#404040',
+          dark: 'rgba(255, 255, 255, 0.06)',
         },
       },
       fontFamily: {

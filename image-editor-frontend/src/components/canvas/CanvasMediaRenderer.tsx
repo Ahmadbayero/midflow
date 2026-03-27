@@ -47,7 +47,7 @@ export function renderMedia({
   // Draw the appropriate media
   if (isVideo && videoElement) {
     drawVideo(ctx, videoElement, offsetX, offsetY, drawWidth, drawHeight);
-  } else if (imageElement && imageElement.complete) {
+  } else if (imageElement && imageElement.complete && imageElement.naturalWidth > 0 && imageElement.naturalHeight > 0) {
     drawImage(ctx, imageElement, offsetX, offsetY, drawWidth, drawHeight);
   }
   

@@ -1,0 +1,92 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile.prod
+    restart: unless-stopped
+    env_file:
+      - ../.env.production
+    environment:
+      PORT: 8000
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      PYTHONPATH: /app:/packages
+      STATIC_ROOT: /static
+      ENABLE_LEGACY_API: ${ENABLE_LEGACY_API:-1}
+      MCP_TRANSPORT: ${MCP_TRANSPORT:-stdio}
+    depends_on:
+      - redis
+    expose:
+      - "8000"
+    volumes:
+      - static-data:/static
+
+  worker:
+    build:
+      context: ..
+      dockerfile: apps/worker/Dockerfile.prod
+    restart: unless-stopped
+    env_file:
+      - ../.env.production
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      PYTHONPATH: /app:/packages
+      HYDRA_FULL_ERROR: "1"
+      STATIC_ROOT: /static
+      ENABLE_LEGACY_API: ${ENABLE_LEGACY_API:-1}
+      MCP_TRANSPORT: ${MCP_TRANSPORT:-stdio}
+    depends_on:
+      - redis
+      - api
+    volumes:
+      - static-data:/static
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: image-editor-frontend/Dockerfile.prod
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL}
+    restart: unless-stopped
+    env_file:
+      - ../.env.production
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://api:8000}
+    depends_on:
+      - api
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    env_file:
+      - ../.env.production
+    depends_on:
+      - frontend
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  redis-data:
+  static-data:
+  caddy-data:
+  caddy-config:

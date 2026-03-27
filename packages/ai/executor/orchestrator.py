@@ -66,18 +66,31 @@ def _result_to_dict(result: Any) -> Dict[str, Any]:
         content = getattr(result, "content", None)
         if isinstance(content, list) and content:
             item = content[0]
-            # text field
+            # Prefer structured JSON payloads when available (FastMCP tools often
+            # populate the `json` field with the return dict).
+            js = getattr(item, "json", None)
+            if js is not None and not callable(js):
+                # Some MCP implementations wrap the actual JSON dict under a
+                # `.data` attribute on the json object; unwrap that when present.
+                try:
+                    inner = getattr(js, "data", None)
+                except Exception:
+                    inner = None
+                if isinstance(inner, dict):
+                    return inner
+                if isinstance(js, dict):
+                    return js
+                return {"data": js}
+
+            # Fall back to text content, which may itself be JSON-encoded.
             text = getattr(item, "text", None)
             if isinstance(text, str):
                 try:
                     return json.loads(text)
                 except Exception:
                     return {"text": text}
-            # json field
-            js = getattr(item, "json", None)
-            if js is not None:
-                return js if isinstance(js, dict) else {"data": js}
-        # Fallback: try to cast to dict
+
+        # Fallback: try to cast to dict directly
         if isinstance(result, dict):
             return result
     except Exception:
@@ -220,8 +233,36 @@ async def call_mcp_tool(
         async with sse_client(url) as (read, write):  # type: ignore
             async with ClientSession(read, write) as session:
                 await session.initialize()
-                result = await session.call_tool(tool_name, args)
+                call_args = args
+                # Dynamic registry-backed tools are exposed as _dynamic_tool(**kwargs)
+                # in the MCP server, so FastMCP expects a single "kwargs" field.
+                # Include both the canonical registry names (voice.gen.*) and the
+                # legacy short alias gen.text_to_speech so both resolve correctly.
+                try:
+                    if (
+                        tool_name.startswith("image.gen.")
+                        or tool_name.startswith("video.gen.")
+                        or tool_name.startswith("voice.gen.")
+                        or tool_name == "gen.text_to_speech"
+                        or tool_name == "vision.model_edit"
+                    ):
+                        call_args = {"kwargs": args}
+                except Exception:
+                    call_args = args
+                result = await session.call_tool(tool_name, call_args)
                 payload = _result_to_dict(result)
+                # Flatten common "data" wrapper if the actual payload (including
+                # artifacts) is nested under it.
+                try:
+                    data = payload.get("data") if isinstance(payload, dict) else None
+                    if isinstance(data, dict) and "artifacts" in data:
+                        payload = data
+                    elif data is not None and not isinstance(data, dict):
+                        arts = getattr(data, "artifacts", None)
+                        if isinstance(arts, list):
+                            payload = {"artifacts": arts}
+                except Exception:
+                    pass
                 logger.info(
                     "[Orchestrator] call_mcp_tool done tool=%s artifacts=%d (sse)",
                     tool_name,
@@ -237,8 +278,48 @@ async def call_mcp_tool(
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            result = await session.call_tool(tool_name, args)
+            call_args = args
+            # Dynamic registry-backed tools are exposed as _dynamic_tool(**kwargs)
+            # in the MCP server, so FastMCP expects a single "kwargs" field.
+            # Include the legacy short alias gen.text_to_speech alongside the
+            # canonical voice.gen.* names so both calling conventions work.
+            try:
+                if (
+                    tool_name.startswith("image.gen.")
+                    or tool_name.startswith("video.gen.")
+                    or tool_name.startswith("voice.gen.")
+                    or tool_name == "gen.text_to_speech"
+                    or tool_name == "vision.model_edit"
+                ):
+                    call_args = {"kwargs": args}
+            except Exception:
+                call_args = args
+            # Debug call-args for the upscaler path
+            try:
+                if tool_name == "image.gen.upscale_batch":
+                    print("[Orchestrator] UPSCALE_DEBUG: call_args=", call_args)
+            except Exception:
+                pass
+            result = await session.call_tool(tool_name, call_args)
             payload = _result_to_dict(result)
+            # Debug: inspect raw payload for the upscaler tool
+            try:
+                if tool_name == "image.gen.upscale_batch":
+                    print("[Orchestrator] UPSCALE_DEBUG: raw payload=", payload)
+            except Exception:
+                pass
+            # Flatten common "data" wrapper if the actual payload (including
+            # artifacts) is nested under it.
+            try:
+                data = payload.get("data") if isinstance(payload, dict) else None
+                if isinstance(data, dict) and "artifacts" in data:
+                    payload = data
+                elif data is not None and not isinstance(data, dict):
+                    arts = getattr(data, "artifacts", None)
+                    if isinstance(arts, list):
+                        payload = {"artifacts": arts}
+            except Exception:
+                pass
             logger.info(
                 "[Orchestrator] call_mcp_tool done tool=%s artifacts=%d (stdio)",
                 tool_name,

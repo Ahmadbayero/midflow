@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "mediaFlow — Build AI Media Workflows",
+  title: "MidFlow — Build AI Media Workflows",
   description: "Create image and video editing pipelines with AI. Combine models, automate steps, and bring your ideas to life.",
 };
 
@@ -28,12 +28,17 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning className="h-full">
       <body
-        className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased min-h-full bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 transition-colors duration-300`}
+        className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased min-h-full transition-colors duration-300`}
+        style={{
+          backgroundColor: 'var(--editor-bg-primary)',
+          color: 'var(--editor-text-primary)',
+        }}
       >
         <AuthProvider>
           <ThemeProviders 
             attribute="class" 
-            defaultTheme="light" 
+            defaultTheme="brand"
+            themes={['brand', 'light', 'dark']}
             enableSystem={false} 
           >
             {children}

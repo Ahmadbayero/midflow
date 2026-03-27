@@ -12,7 +12,6 @@ export type AuthContextType = {
   signInWithPassword: (email: string, password: string) => Promise<{ error?: string }>
   signUpWithPassword: (email: string, password: string, redirectTo?: string) => Promise<{ error?: string; needsVerification?: boolean }>
   signInWithGoogle: (nextPath?: string) => Promise<void>
-  signInAnonymously: () => Promise<{ error?: string }>
   signOut: () => Promise<void>
   convertAnonymousWithEmail: (email: string, password?: string, redirectTo?: string) => Promise<{ error?: string; needsVerification?: boolean }>
   resetPassword: (email: string, redirectTo?: string) => Promise<{ error?: string }>
@@ -34,6 +33,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
+  const [offlineNotice, setOfflineNotice] = useState<string | null>(null)
 
   useEffect(() => {
     let mounted = true
@@ -76,6 +76,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return false
   }, [user])
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handler = (event: PromiseRejectionEvent) => {
+      try {
+        const reason: any = event.reason
+        if (!reason) return
+        const msg = String(reason?.message || reason || '')
+        const name = String((reason as any)?.name || '')
+        const lower = msg.toLowerCase()
+        const isNetworkMessage = lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('network error')
+        const stack = String((reason as any)?.stack || '')
+        const isSupabase = stack.includes('@supabase/auth-js') || stack.includes('GoTrueClient') || stack.includes('supabase-js') || name === 'AuthRetryableFetchError'
+        const isRetryable = name === 'AuthRetryableFetchError' || msg.includes('AuthRetryableFetchError')
+        if (!isSupabase) return
+        if (!isNetworkMessage && !isRetryable) return
+        event.preventDefault()
+        try {
+          const offline = typeof window !== 'undefined' && !!(window.navigator && window.navigator.onLine === false)
+          if (offline) {
+            setOfflineNotice('Offline. Some features may not work until your connection is restored.')
+            setTimeout(() => {
+              setOfflineNotice(null)
+            }, 4000)
+          }
+          // eslint-disable-next-line no-console
+          console.warn('Ignoring Supabase auth network error from background refresh')
+        } catch {}
+      } catch {}
+    }
+    window.addEventListener('unhandledrejection', handler)
+    return () => {
+      window.removeEventListener('unhandledrejection', handler)
+    }
+  }, [])
+
   const value = useMemo<AuthContextType>(() => ({
     user,
     session,
@@ -100,18 +135,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (isAnon) {
         const anyAuth: any = (supabase as any).auth
         if (typeof anyAuth?.linkIdentity === 'function') {
-          const res = await anyAuth.linkIdentity({ provider: 'google', options: { redirectTo } })
-          try {
-            const url = (res && (res.data?.url || (res.data && (res.data as any).provider?.url))) || null
-            if (url && typeof window !== 'undefined') {
-              window.location.assign(url)
-              return
-            }
-          } catch {}
-          // Fallback to normal OAuth if linkIdentity does not return a URL
-          const r2 = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo } })
-          const url2 = (r2 && (r2.data?.url || (r2.data as any))) || null
-          if (url2 && typeof window !== 'undefined') window.location.assign(url2 as any)
+          const { data, error } = await anyAuth.linkIdentity({ provider: 'google', options: { redirectTo } })
+          if (error) {
+            throw new Error(error.message || 'Failed to link Google account to guest session')
+          }
+          const url = (data && (data.url || (data as any).provider?.url)) || null
+          if (url && typeof window !== 'undefined') {
+            window.location.assign(url)
+            return
+          }
+          // If no URL is returned, treat as an error to avoid creating a separate account
+          throw new Error('Failed to start Google linking for guest session')
         } else {
           // Fallback to normal OAuth if linkIdentity is not available
           const res = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo } })
@@ -124,23 +158,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (url && typeof window !== 'undefined') window.location.assign(url as any)
       }
     },
-    async signInAnonymously() {
-      const fn: any = (supabase as any)?.auth?.signInAnonymously
-      if (typeof fn !== 'function') {
-        return { error: 'Anonymous sign-in not supported in this build' }
-      }
-      const { error } = await fn.call((supabase as any).auth)
-      if (!error && typeof window !== 'undefined') {
-        try { window.localStorage.setItem('guest_trial_used', '1') } catch {}
-      }
-      return { error: error?.message }
-    },
     async signOut() {
+      // Set a short-lived cookie so the auth page knows we just signed out and shouldn't auto-redirect us back in
+      if (typeof document !== 'undefined') {
+        document.cookie = 'just-signed-out=1; path=/; max-age=5'
+      }
       await supabase.auth.signOut()
       setAccessTokenCookie(null)
-      if (typeof window !== 'undefined') {
-        try { window.location.assign('/auth') } catch {}
-      }
+      // Instead of forcing a hard window.location.assign which bypasses Next.js router
+      // and potentially causes weird race conditions, we just let the state update handle it.
+      // Callers should use Next.js router.push('/auth') themselves.
     },
     async convertAnonymousWithEmail(email: string, password?: string, redirectTo?: string) {
       // Converts the current anonymous session into a permanent user by linking an email identity.
@@ -165,6 +192,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   return (
     <AuthContext.Provider value={value}>
       {children}
+      {offlineNotice && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50">
+          <div
+            className="px-4 py-2 rounded shadow text-sm"
+            style={{
+              background: 'var(--editor-bg-tertiary)',
+              border: '1px solid var(--editor-border)',
+              color: 'var(--editor-text-primary)',
+            }}
+          >
+            {offlineNotice}
+          </div>
+        </div>
+      )}
     </AuthContext.Provider>
   )
 }

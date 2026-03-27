@@ -47,19 +47,23 @@ export default function SetPasswordPage() {
   const showGuard = !loading && (!user || isAnonymous)
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4">
+    <div className="min-h-screen flex items-center justify-center px-4" style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}>
       {/* Toasts */}
       <div className="fixed top-4 right-4 space-y-2 z-50">
         {toasts.map(t => (
-          <div key={t.id} className={`px-4 py-3 rounded shadow text-sm ${t.type === 'success' ? 'bg-green-600 text-white' : t.type === 'error' ? 'bg-red-600 text-white' : 'bg-gray-800 text-white'}`}>
+          <div 
+            key={t.id} 
+            className="px-4 py-3 rounded shadow text-sm text-white"
+            style={{ background: t.type === 'success' ? 'var(--editor-success)' : t.type === 'error' ? 'var(--editor-error)' : 'var(--editor-bg-tertiary)' }}
+          >
             {t.message}
           </div>
         ))}
       </div>
 
-      <div className="w-full max-w-md bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-        <h1 className="text-2xl font-semibold mb-1">Set your password</h1>
-        <p className="text-sm text-gray-600 dark:text-gray-300 mb-6">
+      <div className="w-full max-w-md rounded-lg shadow p-6" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
+        <h1 className="text-2xl font-semibold mb-1" style={{ color: 'var(--editor-text-primary)' }}>Set your password</h1>
+        <p className="text-sm mb-6" style={{ color: 'var(--editor-text-muted)' }}>
           {showGuard ? (
             <>You need to verify your email and be signed in to set a password. Please <Link href="/auth" className="underline">sign in</Link> or follow your verification link again.</>
           ) : (
@@ -70,24 +74,26 @@ export default function SetPasswordPage() {
         {showGuard ? null : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-sm font-medium mb-1">New password</label>
+              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--editor-text-secondary)' }}>New password</label>
               <input
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3 py-2 rounded border bg-white dark:bg-gray-900 border-gray-300 dark:border-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3 py-2 rounded focus:outline-none focus:ring-2"
+                style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-primary)' }}
                 placeholder="••••••••"
                 required
                 minLength={8}
               />
             </div>
             <div>
-              <label className="block text-sm font-medium mb-1">Confirm password</label>
+              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--editor-text-secondary)' }}>Confirm password</label>
               <input
                 type="password"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
-                className="w-full px-3 py-2 rounded border bg-white dark:bg-gray-900 border-gray-300 dark:border-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3 py-2 rounded focus:outline-none focus:ring-2"
+                style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-primary)' }}
                 placeholder="••••••••"
                 required
                 minLength={8}
@@ -96,7 +102,8 @@ export default function SetPasswordPage() {
             <button
               type="submit"
               disabled={busy}
-              className="w-full py-2 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-medium"
+              className="w-full py-2 rounded text-white font-medium"
+              style={{ background: 'var(--editor-accent)' }}
             >
               {busy ? 'Please wait…' : 'Set password'}
             </button>

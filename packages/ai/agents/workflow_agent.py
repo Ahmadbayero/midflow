@@ -3,6 +3,8 @@ Shared Workflow Agent for generating and refining step-by-step editing workflows
 Decoupled from backend-specific modules.
 """
 from pydantic_ai import Agent
+from pydantic_ai.models.openai import OpenAIModel
+from pydantic_ai.providers.openai import OpenAIProvider
 from typing import List, Optional
 import json
 import os
@@ -116,20 +118,25 @@ Available component_types:
 - 'display_info': Show information/results only.
 - 'download': Final download.
 
-Core policy (keep it simple):
-- Background change or replacement: Use only these steps unless explicitly asked for more:
+  Core policy (keep it simple):
+  - Text-to-image generation (generate/create images from text): Use ONLY 2 steps (NO upload):
+  1) Generate Images (AI) (button_action)
+     - This step MUST expose `required_parameters` with keys: `provider_id` (default "replicate"), `model_id` (default "bytedance/seedream-4"), and `prompt` (string)
+  2) download
+  - DO NOT include upload steps for text-to-image workflows.
+  - Background change or replacement: Use only these steps unless explicitly asked for more. These flows are the ONLY time you should introduce an AI Fill/Inpaint step (implemented via the `image.gen.inpaint_batch` tool in the execution plan):
   1) upload images
   2) Fill or Replace Background (AI) (button_action)
      - This single step MUST expose `required_parameters` with keys: `provider_id` (default "replicate"), `model_id` (default "bytedance/seededit-3.0"), and `prompt` (string)
   3) download
-- Removing background or removing a subject/object (transparent result, no replacement):
+  - Removing background or removing a subject/object (transparent result, no replacement):
   - Prefer a cutout-only flow that preserves transparency.
   - Include a manual selection/editor step ONLY if the user explicitly asks to select a specific region/object; otherwise you MAY omit it. When present, it does not perform removal by itself.
   - If the user also asks to increase quality or resolution, insert the "Upscale Images (AI)" step BEFORE the removal action.
   - Then include a single "Remove Background (AI)" (button_action) step that applies the cutouts/masks to produce transparent outputs, then Download.
   - Do NOT include auto mask/selection, auto-generated selection steps, or verification steps unless explicitly requested.
-  - Do NOT add a Fill step when the user did not ask to change or replace the background.
-- If the user explicitly says no inpaint/fill (e.g., "no inpaint", "leave holes"), omit the Fill step and leave hole-only outputs as the intended result.
+  - Do NOT add a Fill step or any inpaint-based step when the user did not ask to change or replace the background. For these pure removal flows, you MUST NOT rely on `image.gen.inpaint_batch`.
+  - If the user explicitly says no inpaint/fill (e.g., "no inpaint", "leave holes"), omit the Fill step and leave hole-only outputs as the intended result.
 
   Upscale images (super-resolution):
   - Use only these steps unless explicitly asked for more:
@@ -139,24 +146,45 @@ Core policy (keep it simple):
      - You MAY add a simple numeric parameter `scale` (default "2") when the user requests a specific factor (2x/4x). If omitted, the backend will use provider defaults.
   3) download
 
-  Text-to-Image generation (create images from text prompts):
-  - Use only these steps unless explicitly asked for more:
+  Generate images from text (text-to-image):
+  - Use ONLY these steps for text-to-image generation (NO upload step):
   1) Generate Images (AI) (button_action)
-     - This step MUST expose `required_parameters` with keys:
-       {"key":"provider_id","label":"Provider","default_value":"replicate"},
-       {"key":"model_id","label":"Replicate Model Id","default_value":"stability-ai/sdxl"},
-       {"key":"prompts","label":"Write one prompt per line (each line = one image)","default_value":""},
-       {"key":"num_images","label":"Number of images (optional; ignored if multiple lines provided)","default_value":"1"}
-     - Description MUST clearly state: "Write each prompt on a new line — each line will generate a separate image."
+     - This step MUST expose `required_parameters` with keys: `provider_id` (default "replicate"), `model_id` (default "bytedance/seedream-4"), and `prompt` (string for describing the image to generate).
+     - The title should be clear like "1. Describe Your Image" or "1. Generate Images (AI)".
+     - The description should explain: "Describe what you want to generate. You can write multiple prompts on separate lines to generate multiple images."
+     - **Generation pattern guidance (IMPORTANT)**:
+       - For INDEPENDENT generations (e.g., "generate 3 different images", "make images of a cat, dog, and bird"), the planner will use batch generation where prompts run in parallel.
+       - For DEPENDENT/VARIATION generations (e.g., "generate variations of the same concept", "create a front and side view maintaining consistency", "second image based on first"), the planner will use sequential generation where each output can reference previous outputs.
   2) download
+  - DO NOT include an upload step for text-to-image workflows. The workflow starts with the generation step.
 
-Ordering rule (IMPORTANT):
-  - When a workflow includes both upscaling and removal/cutouts, place Upscale BEFORE the removal/cutout step to avoid regenerating backgrounds on transparent results.
+  Image-conditioned generation (use user's uploaded image as reference/init):
+  - When the user explicitly mentions they will provide an image (e.g., "I will provide an image/photo", "use my photo"), KEEP the upload step and then add a Generate step:
+  1) Upload Model Photo (upload)
+  2) Generate Images (AI) (button_action)
+     - This step MUST expose `required_parameters` with keys: `provider_id` (default "replicate"), `model_id` (default "bytedance/seedream-4"), and `prompt`.
+     - The Generate step should use the uploaded image(s) as the reference/init image during execution (the planner will wire this via init_image_uri).
+     - **Pattern guidance**: The planner will determine whether to use batch (independent variations) or sequential (dependent variations) based on the user's intent.
+  3) Download Results (download)
 
-  Ordering rule (IMPORTANT):
-  - When a workflow includes both upscaling and mask-based cutouts/removals, you MUST place the Upscale step BEFORE any cutout/removal step to preserve transparency and avoid regenerating backgrounds.
+  Multi-image blend / composition (put a subject into a scene, merge several images):
+  - When the user clearly wants to combine multiple images into a single result (e.g., "put the model in the room", "place this person into that background", "blend these images together"), use a simple three-step flow:
+  1) Upload Images (upload)
+     - allowed_file_types: ["image"], max_files: at least 2
+  2) Blend Images (AI) (button_action)
+     - This step MUST expose `required_parameters` with keys: `provider_id` (default "replicate"), `model_id`, and `prompt`.
+     - The `prompt` should describe how to combine the images (e.g., "put the model in the room sitting on the bed").
+  3) Download Results (download)
 
-AI Fill/Inpaint defaults (when included):
+  Prompt autofill rules for Fill (IMPORTANT):
+- If the user's request describes the desired replacement/background (e.g., "replace with a beach at sunset"), set `prompt.default_value` to that description.
+- If the user implies per-image variations (e.g., different backgrounds per image), also include `prompt_per_image` in the same step and PREFILL its `default_value` as multi-line prompts (one per image when a count is stated or one per variation mentioned).
+
+  Retired functionality (IMPORTANT):
+  - Background/object removal (cutouts) has been retired. If the user asks to remove a background or remove an object, DO NOT add any cutout/removal step. Instead, add an Editor step (`requires_editor_input: true`) so the user can make selections, then end with Download.
+
+  AI Fill/Inpaint defaults (when included):
+- Only include this Fill/Inpaint step when the user's request is clearly about changing, filling, or replacing the background. Do NOT include it for workflows that only ask for background removal/transparent cutouts.
 - Add a single 'button_action' step titled "Fill or Replace Background (AI)". The step MUST include `required_parameters` with:
   - {"key":"provider_id","label":"Provider","default_value":"replicate"}
   - {"key":"model_id","label":"Replicate Model Id","default_value":"bytedance/seededit-3.0"}
@@ -172,22 +200,6 @@ Downloads:
 
 Standard Component Mapping (add when applicable)
 ...
-- Generate Images (AI):
-    - component_type: "button_action"
-    - id: `step_N_generate`
-    - title: "Generate Images (AI)"
-    - required_parameters: [
-        {"key":"provider_id","label":"Provider","default_value":"replicate"},
-        {"key":"model_id","label":"Replicate Model Id","default_value":"stability-ai/sdxl"},
-        {"key":"prompts","label":"Write one prompt per line (each line = one image)","default_value":""},
-        {"key":"num_images","label":"Number of images (optional; ignored if multiple lines provided)","default_value":"1"}
-      ]
-- Remove Background (AI) (single action step; cutout-only):
-  - component_type: "button_action"
-  - id: `step_N_remove_background`
-  - title: "Remove Background (AI)"
-  - required_parameters: []
-
 Examples
 
 1) Change backgrounds for a batch of images
@@ -197,15 +209,7 @@ Examples
   {"id":"step_3_download","title":"3. Download Results","description":"Download the processed images.","component_type":"download","required_parameters":[]}
 ]
 
-2) Remove background and increase quality (transparent result)
-[
-  {"id":"step_1_upload","title":"1. Upload Images","description":"Upload the images for background removal and upscaling.","component_type":"upload","required_parameters":[],"allowed_file_types":["image"],"max_files":20},
-  {"id":"step_2_upscale","title":"2. Upscale Images (AI)","description":"Increase quality and resolution before background removal.","component_type":"button_action","required_parameters":[{"key":"provider_id","label":"Provider","default_value":"replicate"},{"key":"model_id","label":"Replicate Model Id","default_value":"philz1337x/clarity-upscaler"}]},
-  {"id":"step_3_remove","title":"3. Remove Background (AI)","description":"Apply cutouts to make backgrounds transparent.","component_type":"button_action","required_parameters":[]},
-  {"id":"step_4_download","title":"4. Download Results","description":"Download the processed images.","component_type":"download","required_parameters":[]}
-]
-
-3) Interactive selection (only when requested)
+2) Interactive selection (only when requested)
 [
   {"id":"step_1_upload","title":"1. Upload Example Image","description":"Upload one representative image.","component_type":"upload","required_parameters":[]},
   {"id":"step_2_editor","title":"2. Make a Selection","description":"Mark the region to affect.","component_type":"button_action","required_parameters":[],"requires_editor_input":true,"editor_mode":"foreground_selection","editor_prompt":"Draw a selection around the region to keep/remove."},
@@ -213,11 +217,13 @@ Examples
   {"id":"step_4_download","title":"4. Download","description":"Download the processed images.","component_type":"download","required_parameters":[]}
 ]
 
-4) Generate images from text prompts (no uploads)
+4) Generate images from text descriptions (text-to-image, NO upload)
 [
-  {"id":"step_1_generate","title":"1. Generate Images (AI)","description":"Write each prompt on a new line — each line generates a separate image.","component_type":"button_action","required_parameters":[{"key":"provider_id","label":"Provider","default_value":"replicate"},{"key":"model_id","label":"Replicate Model Id","default_value":"stability-ai/sdxl"},{"key":"prompts","label":"Write one prompt per line (each line = one image)","default_value":""},{"key":"num_images","label":"Number of images (optional; ignored if multiple lines provided)","default_value":"2"}]},
-  {"id":"step_2_download","title":"2. Download Images","description":"Download the generated images.","component_type":"download","required_parameters":[]}
+  {"id":"step_1_generate","title":"1. Generate Images (AI)","description":"Describe what you want to generate. You can write multiple prompts on separate lines to generate multiple images.","component_type":"button_action","required_parameters":[{"key":"provider_id","label":"Provider","default_value":"replicate"},{"key":"model_id","label":"Replicate Model Id","default_value":"bytedance/seedream-4"},{"key":"prompt","label":"Describe the image to generate","default_value":""}]},
+  {"id":"step_2_download","title":"2. Download Results","description":"Download the generated images.","component_type":"download","required_parameters":[]}
 ]
+
+
 
 Output only a valid JSON list of WorkflowStep objects.
 """
@@ -237,27 +243,51 @@ def _unique_step_id(existing: List[str], base: str) -> str:
 
 
 def _is_removal_intent(task: str | None, steps: List[WorkflowStep]) -> bool:
+    """Detect if the user wants to REMOVE/CUTOUT (transparent result) vs REPLACE/CHANGE backgrounds.
+    
+    Background change/replacement is handled by inpainting, NOT removal.
+    Only return True if the user wants transparent cutouts without replacement.
+    """
     t = (task or "").lower()
-    kw = [
-        "remove",
-        "cutout",
-        "cut out",
-        "remove background",
-        "remove subject",
-        "erase",
+    
+    # First check if this is clearly a REPLACEMENT intent (change/replace/swap background)
+    # If so, this is NOT a removal intent
+    replacement_kw = [
         "change background",
         "replace background",
         "background change",
         "background replace",
         "swap background",
         "background swap",
+        "change the background",
+        "replace the background",
     ]
-    if any(k in t for k in kw):
+    if any(k in t for k in replacement_kw):
+        return False  # Replacement, not removal
+    
+    # Now check for true removal keywords (transparent cutouts)
+    removal_kw = [
+        "remove background",
+        "remove subject",
+        "remove object",
+        "cutout",
+        "cut out",
+        "erase",
+        "transparent background",
+        "transparent",
+    ]
+    if any(k in t for k in removal_kw):
         return True
+    
     for s in steps:
         txt = f"{(getattr(s, 'title', '') or '').lower()} {(getattr(s, 'description', '') or '').lower()}"
-        if any(k in txt for k in kw):
+        # Check replacement first
+        if any(k in txt for k in replacement_kw):
+            return False
+        # Then check removal
+        if any(k in txt for k in removal_kw):
             return True
+    
     return False
 
 
@@ -277,6 +307,85 @@ def _is_replacement_intent(task: str | None, steps: List[WorkflowStep]) -> bool:
         if any(k in txt for k in kw):
             return True
     return False
+
+
+def _is_text_to_image_intent(task: str | None, steps: List[WorkflowStep]) -> bool:
+    """Detect if the user wants to generate images from text (text-to-image).
+    
+    Text-to-image workflows should NOT include upload steps.
+    Returns True only if the request is clearly about generating images from descriptions/prompts.
+    """
+    t = (task or "").lower()
+    
+    # Text-to-image keywords
+    text_to_image_kw = [
+        "generate image",
+        "generate images",
+        "create image",
+        "create images",
+        "text to image",
+        "text-to-image",
+        "txt2img",
+        "from text",
+        "from description",
+        "from prompt",
+        "ai generate",
+        "ai generation",
+        "image generation",
+    ]
+    
+    if any(k in t for k in text_to_image_kw):
+        return True
+    
+    # Check steps for text-to-image indicators
+    for s in steps:
+        txt = f"{(getattr(s, 'title', '') or '').lower()} {(getattr(s, 'description', '') or '').lower()}"
+        if any(k in txt for k in text_to_image_kw):
+            return True
+    
+    return False
+
+
+def _user_will_provide_image(task: str | None) -> bool:
+    """Detect if the user explicitly says they'll provide an image/photo to use as reference.
+
+    Triggers on phrases like: "i will provide an image/photo", "use my photo/image",
+    "with the model's photos", "use the uploaded image", "reference image", "image-to-image", "i2i".
+    """
+    t = (task or "").lower()
+    phrases = [
+        "i will provide an image",
+        "i will provide a image",
+        "i will provide an photo",
+        "i will provide a photo",
+        "use my photo",
+        "use my image",
+        "use the uploaded image",
+        "with the model's photos",
+        "with the models photos",
+        "reference image",
+        "image to image",
+        "image-to-image",
+        "i2i",
+        "use uploaded image",
+        "use provided image",
+        "i will upload",
+        "i will be uploading",
+        "i'll upload",
+        "i'll be uploading",
+        "upload my image",
+        "upload my photo",
+        "upload image",
+        "upload photo",
+        "attaching an image",
+        "attach an image",
+        "attach a photo",
+        "attach my image",
+        "attach my photo",
+        "i will send an image",
+        "i will send a photo",
+    ]
+    return any(p in t for p in phrases)
 
 
 def _user_disables_fill(task: str | None) -> bool:
@@ -301,6 +410,74 @@ def _user_disables_fill(task: str | None) -> bool:
     return any(p in t for p in negatives)
 
 
+def _ensure_no_upload_for_text_to_image(task: str | None, wf: Workflow) -> Workflow:
+    """Remove upload steps for text-to-image workflows.
+    
+    Text-to-image generation doesn't require input images, so upload steps should be removed.
+    Only the generation step (with prompt input) and download step are needed.
+    """
+    if not _is_text_to_image_intent(task, wf.steps or []):
+        return wf
+    # If user plans to provide an image for generation, KEEP the upload step to enable image-conditioned generation
+    if _user_will_provide_image(task):
+        return wf
+    
+    steps = list(wf.steps or [])
+    
+    # Remove any upload steps
+    filtered_steps = [s for s in steps if getattr(s, "component_type", "") != "upload"]
+    
+    # If we removed any steps, renumber the remaining steps
+    if len(filtered_steps) < len(steps):
+        for i, s in enumerate(filtered_steps, start=1):
+            title = getattr(s, "title", "") or ""
+            # Update numbering in title if present
+            import re
+            new_title = re.sub(r'^\d+\.\s*', f'{i}. ', title)
+            if new_title != title:
+                s.title = new_title
+            elif not re.match(r'^\d+\.', title):
+                # Add numbering if not present
+                s.title = f"{i}. {title}"
+    
+    wf.steps = filtered_steps
+    return wf
+
+
+def _ensure_upload_for_image_conditioned_generation(task: str | None, wf: Workflow) -> Workflow:
+    if not _user_will_provide_image(task):
+        return wf
+    steps = list(wf.steps or [])
+    has_upload = any((getattr(s, "component_type", "") or "").lower() == "upload" for s in steps)
+    if has_upload:
+        return wf
+    existing_ids = [getattr(s, "id", "") for s in steps]
+    up = WorkflowStep(
+        id=_unique_step_id(existing_ids, "step_1_upload"),
+        title="Upload Images",
+        description="Upload the image(s) to use as reference.",
+        component_type="upload",
+        required_parameters=[],
+        allowed_file_types=["image"],  # type: ignore
+        max_files=20,  # type: ignore
+    )
+    steps.insert(0, up)
+    try:
+        for s in steps:
+            ttl = (getattr(s, "title", "") or "").lower()
+            sid = (getattr(s, "id", "") or "").lower()
+            if getattr(s, "component_type", "") == "button_action" and (
+                "generate images" in ttl or "text to image" in ttl or "text-to-image" in ttl or "txt2img" in ttl or "generate" in sid
+            ):
+                setattr(s, "media_source_step_id", getattr(up, "id", None))
+                break
+    except Exception:
+        pass
+    wf.steps = steps
+    _renumber_step_titles(wf.steps)
+    return wf
+
+
 def _has_fill_steps(steps: List[WorkflowStep]) -> bool:
     has_settings = False
     has_fill = False
@@ -314,7 +491,7 @@ def _has_fill_steps(steps: List[WorkflowStep]) -> bool:
     return has_settings and has_fill
 
 
-def _ensure_fill_steps(task: str | None, wf: Workflow) -> Workflow:
+def _ensure_fill_step(task: str | None, wf: Workflow) -> Workflow:
     """Ensure a single Fill action step exists with embedded provider/model/prompt parameters.
 
     - Do not auto-insert editor/selection steps here.
@@ -449,47 +626,6 @@ def _ensure_fill_steps(task: str | None, wf: Workflow) -> Workflow:
     wf.steps = steps
     return wf
 
-
-def _ensure_remove_background_step(task: str | None, wf: Workflow) -> Workflow:
-    steps = list(wf.steps or [])
-    if not _is_removal_intent(task, steps):
-        wf.steps = steps
-        return wf
-    def is_remove_action(s: WorkflowStep) -> bool:
-        ttl = (getattr(s, "title", "") or "").lower()
-        sid = (getattr(s, "id", "") or "").lower()
-        return getattr(s, "component_type", "") == "button_action" and (
-            "remove background" in ttl or "remove background" in sid
-        )
-    has_remove = any(is_remove_action(s) for s in steps)
-    if has_remove:
-        wf.steps = steps
-        return wf
-    existing_ids = [getattr(s, "id", "") for s in steps]
-    upload_idx = next((i for i, s in enumerate(steps) if getattr(s, "component_type", "") == "upload"), None)
-    upscale_idx = next((i for i, s in enumerate(steps) if (getattr(s, "component_type", "") == "button_action" and "upscale" in (getattr(s, "title", "") or "").lower())), None)
-    insert_at = len(steps)
-    if upscale_idx is not None:
-        insert_at = upscale_idx + 1
-    elif upload_idx is not None:
-        insert_at = upload_idx + 1
-    remove_step = WorkflowStep(
-        id=_unique_step_id(existing_ids, "step_remove_background_ai"),
-        title="Remove Background (AI)",
-        description="Apply cutouts to produce transparent outputs.",
-        component_type="button_action",
-        required_parameters=[],
-    )
-    if upload_idx is not None:
-        try:
-            setattr(remove_step, "media_source_step_id", getattr(steps[upload_idx], "id", None))
-        except Exception:
-            pass
-    steps.insert(insert_at, remove_step)
-    wf.steps = steps
-    return wf
-
-
 def _renumber_step_titles(steps: List[WorkflowStep]) -> None:
     try:
         n = 1
@@ -507,71 +643,96 @@ def _renumber_step_titles(steps: List[WorkflowStep]) -> None:
     except Exception:
         pass
 
-
-def _enforce_upscale_before_remove(wf: Workflow) -> Workflow:
-    steps = list(wf.steps or [])
-    if not steps:
-        wf.steps = steps
-        return wf
-
-    def _is_upscale(s: WorkflowStep) -> bool:
-        ttl = (getattr(s, "title", "") or "").lower()
-        return getattr(s, "component_type", "") == "button_action" and ("upscale" in ttl)
-
-    def _is_remove(s: WorkflowStep) -> bool:
-        ttl = (getattr(s, "title", "") or "").lower()
-        sid = (getattr(s, "id", "") or "").lower()
-        return getattr(s, "component_type", "") == "button_action" and ("remove background" in ttl or "remove background" in sid)
-
-    upscale_idx = next((i for i, s in enumerate(steps) if _is_upscale(s)), None)
-    remove_idx = next((i for i, s in enumerate(steps) if _is_remove(s)), None)
-
-    if upscale_idx is not None and remove_idx is not None and remove_idx < upscale_idx:
-        try:
-            rm = steps.pop(remove_idx)
-            # Recompute upscale index after pop if needed
-            if remove_idx < upscale_idx:
-                upscale_idx -= 1
-            steps.insert(upscale_idx + 1, rm)
-            _renumber_step_titles(steps)
-        except Exception:
-            pass
-
-    wf.steps = steps
-    return wf
-
-
 def _ensure_selection_step(task: str | None, wf: Workflow) -> Workflow:
     """Ensure an editor selection step exists for removal intents.
 
-    - If the task implies subject/background removal and there is an upload step,
-      but no step requires editor input for foreground selection, insert a
-      "Make Selection on Exemplar" step immediately after the first upload.
+    Background/object removal is retired, but we still want to route those
+    user intents into a manual Editor selection step.
     """
     steps = list(wf.steps or [])
     if not _is_removal_intent(task, steps):
+        wf.steps = steps
         return wf
-    # Find first upload step
-    upload_idx = None
-    upload_id = None
+
+    # Find first upload step (fallback media source)
+    upload_idx: int | None = None
+    upload_id: str | None = None
     for i, s in enumerate(steps):
         if getattr(s, "component_type", None) == "upload":
             upload_idx = i
             upload_id = getattr(s, "id", None)
             break
     if upload_idx is None:
+        wf.steps = steps
         return wf
-    # Already has an editor selection step?
-    for s in steps:
-        try:
-            if bool(getattr(s, "requires_editor_input", False)):
-                mode = (getattr(s, "editor_mode", "") or "").lower()
-                title = (getattr(s, "title", "") or "").lower()
-                if mode == "foreground_selection" or "selection" in title:
-                    return wf
-        except Exception:
-            continue
 
+    def _is_selection_step(s: WorkflowStep) -> bool:
+        try:
+            if not bool(getattr(s, "requires_editor_input", False)):
+                return False
+            mode = (getattr(s, "editor_mode", "") or "").lower()
+            title = (getattr(s, "title", "") or "").lower()
+            if mode == "foreground_selection":
+                return True
+            return "selection" in title
+        except Exception:
+            return False
+
+    def _is_stylize_step(s: WorkflowStep) -> bool:
+        try:
+            if getattr(s, "component_type", "") != "button_action":
+                return False
+            ttl = (getattr(s, "title", "") or "").lower()
+            desc = (getattr(s, "description", "") or "").lower()
+            sid = (getattr(s, "id", "") or "").lower()
+            txt = f"{ttl} {desc} {sid}"
+            # Heuristic: stylization / style-transfer / stylized variants
+            return "styliz" in txt or "style transfer" in txt
+        except Exception:
+            return False
+    sel_idx = next((i for i, s in enumerate(steps) if _is_selection_step(s)), None)
+    stylize_idx = next((i for i, s in enumerate(steps) if _is_stylize_step(s)), None)
+
+    # Decide which step's media this selection step should be bound to.
+    media_source_id: str | None = None
+    if stylize_idx is not None:
+        media_source_id = getattr(steps[stylize_idx], "id", None)
+    else:
+        media_source_id = upload_id
+
+    # Place the selection step immediately after the most relevant upstream step.
+    # If a stylize/edit step exists, keep selection bound to it; otherwise use upload.
+    if stylize_idx is not None:
+        target_insert_idx = min(stylize_idx + 1, len(steps))
+    else:
+        target_insert_idx = min(upload_idx + 1, len(steps))
+
+    # Case 1: Reuse existing selection step (reposition + retarget media_source)
+    if sel_idx is not None:
+        try:
+            sel_step = steps[sel_idx]
+            setattr(sel_step, "requires_editor_input", True)
+            setattr(sel_step, "editor_mode", getattr(sel_step, "editor_mode", None) or "foreground_selection")
+            if not getattr(sel_step, "editor_prompt", None):
+                setattr(sel_step, "editor_prompt", "Draw a selection around the subject/object to remove.")
+            if media_source_id:
+                setattr(sel_step, "media_source_step_id", media_source_id)
+        except Exception:
+            pass
+
+        # Keep selection step in the expected position.
+        if sel_idx != target_insert_idx:
+            try:
+                moved = steps.pop(sel_idx)
+                insert_at = min(max(target_insert_idx, 0), len(steps))
+                steps.insert(insert_at, moved)
+            except Exception:
+                pass
+
+        wf.steps = steps
+        return wf
+
+    # Case 2: No existing selection step -> create one at the desired position
     existing_ids = [getattr(s, "id", "") for s in steps]
     sel = WorkflowStep(
         id=_unique_step_id(existing_ids, "step_editor_select"),
@@ -582,17 +743,85 @@ def _ensure_selection_step(task: str | None, wf: Workflow) -> Workflow:
         requires_editor_input=True,  # type: ignore
         editor_mode="foreground_selection",  # type: ignore
         editor_prompt="Draw a selection around the subject/object to remove.",  # type: ignore
-        media_source_step_id=upload_id,  # type: ignore
+        media_source_step_id=media_source_id,  # type: ignore
     )
-    steps.insert(upload_idx + 1, sel)
+    insert_at = min(max(target_insert_idx, 0), len(steps))
+    steps.insert(insert_at, sel)
+    wf.steps = steps
+    return wf
+
+
+def _strip_step_media(wf: Workflow) -> Workflow:
+    steps = list(wf.steps or [])
+    if not steps:
+        return wf
+    changed = False
+    for s in steps:
+        try:
+            ct = (getattr(s, "component_type", "") or "").lower()
+            if ct == "upload":
+                continue
+            if getattr(s, "media", None) is not None:
+                setattr(s, "media", None)
+                changed = True
+        except Exception:
+            continue
+    if changed:
+        wf.steps = steps
+    return wf
+
+
+def _ensure_generate_params(task: str | None, wf: Workflow) -> Workflow:
+    steps = list(wf.steps or [])
+    if not steps:
+        return wf
+    for s in steps:
+        try:
+            if getattr(s, "component_type", "") != "button_action":
+                continue
+            ttl = (getattr(s, "title", "") or "").lower()
+            sid = (getattr(s, "id", "") or "").lower()
+            if ("generate images" not in ttl) and ("generate" not in sid and "text_to_image" not in sid and "txt2img" not in sid):
+                continue
+            rp = list(getattr(s, "required_parameters", []) or [])
+            have = {str(getattr(p, "key", "")) for p in rp}
+            def add_if_missing(k: str, label: str, default: str) -> None:
+                if k not in have:
+                    rp.append(WorkflowParameter(key=k, label=label, default_value=default))
+            add_if_missing("provider_id", "Provider", "replicate")
+            add_if_missing("model_id", "Replicate Model Id", "bytedance/seedream-4")
+            add_if_missing("prompt", "Describe what to generate (one per line for multiple)", "")
+            s.required_parameters = rp
+            # If user says they'll upload, bind media source to first upload
+            if _user_will_provide_image(task) and not getattr(s, "media_source_step_id", None):
+                try:
+                    up_id = next((getattr(x, "id", None) for x in steps if getattr(x, "component_type", None) == "upload"), None)
+                    if up_id:
+                        setattr(s, "media_source_step_id", up_id)
+                except Exception:
+                    pass
+        except Exception:
+            continue
     wf.steps = steps
     return wf
 
 
 def _build_workflow_agent(model: str) -> Agent[WorkflowDependencies, Workflow | WorkflowGenerationFailed]:
     _bootstrap_llm_env()
+    # For slash-named models (e.g., OpenRouter providers like 'moonshotai/kimi-k2-thinking'),
+    # construct an explicit OpenAIModel with an OpenRouter-backed provider to avoid
+    # pydantic_ai rejecting the model id as unknown.
+    model_param: object
+    if "/" in str(model):
+        base_url = (os.environ.get("OPENAI_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
+        api_key = os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        provider = OpenAIProvider(base_url=base_url, api_key=api_key) if api_key else OpenAIProvider()
+        model_param = OpenAIModel(str(model), provider=provider)
+    else:
+        model_param = model
+
     return Agent[WorkflowDependencies, Workflow | WorkflowGenerationFailed](
-        model=model,
+        model=model_param,
         output_type=Workflow | WorkflowGenerationFailed,  # type: ignore
         system_prompt=WORKFLOW_SYSTEM_PROMPT,
     )
@@ -616,15 +845,28 @@ Simplified defaults (prefer minimal flows):
     2) `Upscale Images (AI)` (`button_action`) with required_parameters `provider_id` (default "replicate") and `model_id` (default "philz1337x/clarity-upscaler"). If the user specifies a factor (e.g., 2x, 4x), you MAY add a numeric/text parameter `scale` to the same step.
     3) `download`
 
-  - Text-to-Image generation (create images from text prompts):
-    1) `Generate Images (AI)` (`button_action`) with required_parameters [
-         {"key":"provider_id","label":"Provider","default_value":"replicate"},
-         {"key":"model_id","label":"Replicate Model Id","default_value":"stability-ai/sdxl"},
-         {"key":"prompts","label":"Write one prompt per line (each line = one image)","default_value":""},
-         {"key":"num_images","label":"Number of images (optional; ignored if multiple lines provided)","default_value":"1"}
-       ]
-       The step description MUST state: "Write each prompt on a new line — each line will generate a separate image."
-    2) `download`
+  - For blending/compositing multiple existing images (for example, "put the subject into the room" or "combine the two generated images into one scene"):
+    1) Reuse the existing steps that produce the input images (uploads or Generate steps). Do NOT create new upload steps just to bring previously generated images back in.
+    2) Add a single `button_action` step whose title or description clearly mentions "blend", "composite", "merge images", or a "put ... into ..." phrasing.
+       - This step MUST have `required_parameters` with keys: `provider_id` (default "replicate"), `model_id` (default "bytedance/seedream-4"), and `prompt` (string).
+       - The prompt should describe the desired final composite (for example, "place the generated standing woman into the generated living room").
+    3) Keep the final `download` step at the end of the workflow.
+
+  Text-to-image and image-conditioned generation (IMPORTANT):
+  - Pure text-to-image (no reference image):
+    1) Generate Images (AI) (button_action)
+       - Required `required_parameters`: `provider_id` (default "replicate"), `model_id` (default "bytedance/seedream-4"), `prompt` (string)
+    2) Download
+    - Do NOT add an upload step.
+  - Image-conditioned generation (user will upload/provide an image):
+    1) Upload Images (upload)
+    2) Generate Images (AI) (button_action)
+       - MUST include `required_parameters` with keys: `provider_id` (default "replicate"), `model_id` (default "bytedance/seedream-4"), `prompt`.
+       - The Generate step should consume the uploaded image(s) as init/reference (the planner will wire this via `init_image_uri`).
+    3) Download
+  - When adding Upscale to either flow, insert it AFTER the Generate step and BEFORE Download. Do NOT remove or change the Generate step's parameters.
+  - Do NOT include previous outputs in the refined steps: do NOT populate the `media` field of non-upload steps in your output.
+
 
 Standard Component Mapping (use these defaults unless context dictates otherwise):
 - Upload step:
@@ -665,16 +907,18 @@ Standard Component Mapping (use these defaults unless context dictates otherwise
       {"key": "model_id", "label": "Replicate Model Id", "default_value": "philz1337x/clarity-upscaler"}
     ]
   - You MAY add {"key": "scale", "label": "Upscale factor (2=2x,4=4x)", "default_value": "2"} when appropriate. Keep it on the same step.
-- Generate Images (AI):
-    - component_type: "button_action"
-    - id: `step_N_generate`
-    - title: "Generate Images (AI)"
-    - required_parameters: [
-        {"key":"provider_id","label":"Provider","default_value":"replicate"},
-        {"key":"model_id","label":"Replicate Model Id","default_value":"stability-ai/sdxl"},
-        {"key":"prompts","label":"Write one prompt per line (each line = one image)","default_value":""},
-        {"key":"num_images","label":"Number of images (optional; ignored if multiple lines provided)","default_value":"1"}
-      ]
+ 
+- Blend / Composite Images (AI) (single action step):
+  - component_type: "button_action"
+  - id: `step_N_blend` (or a similar unique id)
+  - title: "Blend / Composite Images (AI)" or a title that clearly includes words like "blend", "composite", or "merge images"
+  - required_parameters: [
+      {"key": "provider_id", "label": "Provider", "default_value": "replicate"},
+      {"key": "model_id", "label": "Replicate Model Id", "default_value": "bytedance/seedream-4"},
+      {"key": "prompt", "label": "Describe the final composite", "default_value": ""}
+    ]
+  - Use this step when the user wants to combine multiple existing images into a single result (for example, putting a generated subject into a generated background). Do NOT replace the Fill/Replace Background step with this; use it in addition when the user explicitly asks to blend or merge images.
+ 
   - Preservation rules for Fill step (must always apply):
   - Do NOT remove or rename the "Fill or Replace Background (AI)" step when it is present.
   - Do NOT change its component_type.
@@ -687,9 +931,9 @@ Standard Component Mapping (use these defaults unless context dictates otherwise
 
 Graph/Dependencies:
 - Maintain logical order and set `media_source_step_id` for steps that consume media from uploads.
-- If no upload exists yet and the user asks for a consumer step (e.g., editor/remove background), prepend an upload step before it.
+- If no upload exists yet and the user asks for a consumer step (e.g., editor), prepend an upload step before it.
 - If the workflow includes a removal or background change intent and lacks the Fill step, insert `Fill or Replace Background (AI)` immediately after the relevant step, before the final download—unless the user explicitly asked to leave holes/no inpaint.
- - When both upscaling and mask-based cutouts/removals are present in the same workflow, place the Upscale step BEFORE the cutout/removal step to avoid regenerating backgrounds on transparent subjects.
+
 
 **Input Context:**
 -   **Current Workflow Steps:** The existing sequence of operations.
@@ -719,7 +963,8 @@ Graph/Dependencies:
 5.  **Parameter Refinement for Other Steps**:
     -   If a step has `required_parameters` and the media context or user's request implies a value, you can update the `default_value` for that parameter.
     -   If the user requests different prompts per image, add/retain a `prompt_per_image` parameter on the Fill step (keep the same step; do not create a new one). The UI will parse it as comma-separated or one prompt per line mapped by image index.
-    -   For text-to-image "Generate Images (AI)": when the user's refinement includes multiple prompts or a count of images, prefer multi-line prompts in the `prompts` field (one per line). The description SHOULD state that each line generates one image. If multiple lines are provided, `num_images` is optional/ignored.
+    
+    -   For Fill/Replace Background (AI): when the user's request describes a replacement/background, PREFILL `prompt.default_value` accordingly. If the user implies per-image variations or a count, also PREFILL `prompt_per_image.default_value` as multi-line prompts.
 
 **General Rules & Output Format:**
 
@@ -734,6 +979,24 @@ Graph/Dependencies:
 """
 
 
+def _postprocess_workflow(task: str | None, wf: Workflow) -> Workflow:
+    """Apply lightweight, deterministic fixes on top of LLM-produced workflows.
+
+    Currently this enforces ordering rules for removal flows (upscale before
+    remove, selection step adjacent to removal) without changing the overall
+    structure decided by the agent.
+    """
+    try:
+        wf = _ensure_selection_step(task, wf)
+    except Exception:
+        pass
+    try:
+        _renumber_step_titles(list(wf.steps or []))
+    except Exception:
+        pass
+    return wf
+
+
 async def refine_workflow_with_media_context(
     original_task: str,
     current_workflow_steps: List[WorkflowStep],
@@ -743,13 +1006,8 @@ async def refine_workflow_with_media_context(
     refinement_request: Optional[str] = None,
 ) -> Workflow | WorkflowGenerationFailed:
     agent_model = resolve_model("media_llm", model)
-    _bootstrap_llm_env()
     try:
-        refinement_agent = Agent[WorkflowDependencies, Workflow | WorkflowGenerationFailed](
-            model=agent_model,
-            output_type=Workflow | WorkflowGenerationFailed,  # type: ignore
-            system_prompt=REFINEMENT_SYSTEM_PROMPT,
-        )
+        refinement_agent = _build_workflow_agent(agent_model)
     except Exception as e:
         return WorkflowGenerationFailed(
             reason=f"Workflow refinement error: {str(e)}",
@@ -786,10 +1044,7 @@ Return the complete, potentially modified, list of workflow steps.
         result = await refinement_agent.run(refinement_prompt, deps=deps)
         output = result.output
         if isinstance(output, Workflow):
-            # Post-process: remove Fill for removal-only; add Remove Background when appropriate; enforce ordering
-            wf = _ensure_fill_steps(original_task, output)
-            wf = _ensure_remove_background_step(original_task, wf)
-            wf = _enforce_upscale_before_remove(wf)
+            wf = _postprocess_workflow(original_task, output)
             return wf
         elif isinstance(output, WorkflowGenerationFailed):
             return output
@@ -824,11 +1079,8 @@ Create a workflow that guides the user through the complete process.
         if isinstance(output, Workflow):
             for step in output.steps:
                 if not getattr(step, 'component_type', None):
-                    step.component_type = 'button'
-            # Post-process: remove Fill for removal-only; add Remove Background when appropriate; enforce ordering
-            wf = _ensure_fill_steps(task, output)
-            wf = _ensure_remove_background_step(task, wf)
-            wf = _enforce_upscale_before_remove(wf)
+                    step.component_type = 'button_action'
+            wf = _postprocess_workflow(task, output)
             return wf
         elif isinstance(output, WorkflowGenerationFailed):
             return output

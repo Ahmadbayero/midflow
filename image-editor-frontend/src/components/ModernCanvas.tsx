@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { MediaFile, SelectionArea, MaskData } from '@/types/media';
 import { 
   Point, 
@@ -20,6 +20,7 @@ import {
 
 // Constant for delete button appearance
 const DELETE_BUTTON_RADIUS = 12;
+const DELETE_BUTTON_CORNER_OFFSET = 6;
 
 // Import canvas utility functions
 import { renderControls } from './canvas/CanvasControls';
@@ -128,10 +129,41 @@ function ModernCanvas({
   // Always work with images in the image-only frontend
   const isVideo = false;
 
+  // Only use selections that belong to the current media file
+  const filteredSelections = useMemo(() => {
+    if (!mediaFile?.id) return selections;
+    return selections.filter(sel => sel.mediaId === mediaFile.id);
+  }, [selections, mediaFile?.id]);
 
+  // Ignore any active selection that belongs to a different media
+  const effectiveActiveSelection =
+    activeSelection && activeSelection.mediaId === mediaFile?.id
+      ? activeSelection
+      : null;
 
+  // Track previous media ID to detect image switches
+  const prevMediaIdRef = useRef<string | null>(null);
+  
   // Initialize the canvas when component mounts
   useEffect(() => {
+    const currentMediaId = mediaFile?.id || null;
+    const previousMediaId = prevMediaIdRef.current;
+    
+    // If switching to a different image, clear ALL mask images first
+    // This ensures no stale masks from the previous image persist
+    if (previousMediaId && previousMediaId !== currentMediaId) {
+      console.log(`[ModernCanvas] Media changed from ${previousMediaId} to ${currentMediaId}, clearing all mask images`);
+      // Clear masks for the old media
+      removeDomMaskImagesByPrefix(`${previousMediaId}:`);
+      // Also clear any masks that might belong to the new media (stale from previous sessions)
+      if (currentMediaId) {
+        removeDomMaskImagesByPrefix(`${currentMediaId}:`);
+      }
+    }
+    
+    // Update the ref to track current media
+    prevMediaIdRef.current = currentMediaId;
+    
     // Add a small delay to ensure the editor animation completes
     // before initializing the canvas, preventing stretched images
     const initTimer = setTimeout(() => {
@@ -243,15 +275,16 @@ function ModernCanvas({
 
   // Update canvas size based on container
   const updateCanvasSize = () => {
+    if (!mountedRef.current) {
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) {
-      console.error('Cannot update canvas size: no canvas ref');
       return;
     }
     
     const parent = canvas.parentElement;
     if (!parent) {
-      console.error('Cannot update canvas size: no parent element');
       return;
     }
     
@@ -278,6 +311,12 @@ function ModernCanvas({
   // Load the appropriate media type
   const loadMedia = () => {
     // Always load images in the image-only frontend
+    const mimeOrType = (mediaFile?.mime_type || (mediaFile as any)?.type || mediaFile?.file_type || '').toLowerCase();
+    const isImage = mimeOrType.startsWith('image');
+    if (!isImage) {
+      return;
+    }
+
     loadImage();
   };
   
@@ -285,13 +324,13 @@ function ModernCanvas({
   const loadImage = () => {
     const imgEl = imgRef.current;
     if (!imgEl) {
-      console.error('Image element not available');
+      console.warn('Image element not available');
       return;
     }
     
     // Create and load the image
     if (!mediaFile.url) {
-      console.error('No media URL provided');
+      console.warn('No media URL provided');
       return;
     }
     
@@ -306,7 +345,7 @@ function ModernCanvas({
       // Drawing will be triggered by the [imageSize] effect
     };
     imgEl.onerror = (err) => {
-      console.error('Error loading image:', err);
+      console.warn('Error loading image:', err);
     };
     imgEl.src = mediaFile.url;
   };
@@ -358,8 +397,8 @@ function ModernCanvas({
     if (showOverlays) {
       renderSelections({
         ctx,
-        selections,
-        activeSelection,
+        selections: filteredSelections,
+        activeSelection: effectiveActiveSelection,
         imageWidth: imageSize.width,
         imageHeight: imageSize.height,
         canvasWidth: canvas.width,
@@ -387,8 +426,8 @@ function ModernCanvas({
       // 4. Draw controls for the active selection
       renderControls({
         ctx,
-        selections,
-        activeSelection,
+        selections: filteredSelections,
+        activeSelection: effectiveActiveSelection,
         buttonPositions,
         resizeHandles,
         activeTool, // Pass activeTool here
@@ -419,7 +458,7 @@ function ModernCanvas({
     const newButtonPositions: Record<string, ButtonPosition> = {};
     const newResizeHandles: Record<string, ResizeHandle[]> = {};
 
-    if (activeSelection && activeSelection.id) {
+    if (effectiveActiveSelection && effectiveActiveSelection.id) {
       const { drawWidth, drawHeight, offsetX, offsetY } = calculateLetterboxDimensions(
         imageSize.width,
         imageSize.height,
@@ -427,36 +466,45 @@ function ModernCanvas({
         canvas.height
       );
       
-      const isNormalized = isNormalizedSelection(activeSelection);
+      const isNormalized = isNormalizedSelection(effectiveActiveSelection);
       let canvasX, canvasY, canvasWidth, canvasHeight;
       
       if (isNormalized) {
-        canvasX = offsetX + (activeSelection.x / 1000) * drawWidth;
-        canvasY = offsetY + (activeSelection.y / 1000) * drawHeight;
-        canvasWidth = (activeSelection.width / 1000) * drawWidth;
-        canvasHeight = (activeSelection.height / 1000) * drawHeight;
+        canvasX = offsetX + (effectiveActiveSelection.x / 1000) * drawWidth;
+        canvasY = offsetY + (effectiveActiveSelection.y / 1000) * drawHeight;
+        canvasWidth = (effectiveActiveSelection.width / 1000) * drawWidth;
+        canvasHeight = (effectiveActiveSelection.height / 1000) * drawHeight;
       } else {
-        canvasX = offsetX + (activeSelection.x / imageSize.width) * drawWidth;
-        canvasY = offsetY + (activeSelection.y / imageSize.height) * drawHeight;
-        canvasWidth = (activeSelection.width / imageSize.width) * drawWidth;
-        canvasHeight = (activeSelection.height / imageSize.height) * drawHeight;
+        canvasX = offsetX + (effectiveActiveSelection.x / imageSize.width) * drawWidth;
+        canvasY = offsetY + (effectiveActiveSelection.y / imageSize.height) * drawHeight;
+        canvasWidth = (effectiveActiveSelection.width / imageSize.width) * drawWidth;
+        canvasHeight = (effectiveActiveSelection.height / imageSize.height) * drawHeight;
       }
+
+      const buttonX = Math.min(
+        canvas.width - DELETE_BUTTON_RADIUS - 2,
+        canvasX + canvasWidth + DELETE_BUTTON_CORNER_OFFSET,
+      );
+      const buttonY = Math.max(
+        DELETE_BUTTON_RADIUS + 2,
+        canvasY - DELETE_BUTTON_CORNER_OFFSET,
+      );
       
-      newButtonPositions[activeSelection.id] = {
-        x: canvasX + canvasWidth - DELETE_BUTTON_RADIUS,
-        y: canvasY + DELETE_BUTTON_RADIUS, // Adjusted to be inside the box
+      newButtonPositions[effectiveActiveSelection.id] = {
+        x: buttonX,
+        y: buttonY,
         radius: DELETE_BUTTON_RADIUS
       };
       
-      console.log('[ModernCanvas] Calculated delete button position for selection', activeSelection.id, ':', {
-        buttonPosition: newButtonPositions[activeSelection.id],
+      console.log('[ModernCanvas] Calculated delete button position for selection', effectiveActiveSelection.id, ':', {
+        buttonPosition: newButtonPositions[effectiveActiveSelection.id],
         selectionCoords: { canvasX, canvasY, canvasWidth, canvasHeight },
         isNormalized,
         imageSize,
         canvasSize: { width: canvas.width, height: canvas.height }
       });
       
-      newResizeHandles[activeSelection.id] = calculateResizeHandles(
+      newResizeHandles[effectiveActiveSelection.id] = calculateResizeHandles(
         canvasX,
         canvasY,
         canvasWidth,
@@ -468,7 +516,7 @@ function ModernCanvas({
     setButtonPositions(newButtonPositions);
     setResizeHandles(newResizeHandles);
 
-  }, [activeSelection, selections, imageSize, canvasSize]);
+  }, [effectiveActiveSelection, filteredSelections, imageSize, canvasSize]);
   
   // Separate useEffect to redraw canvas when button positions or resize handles change
   useEffect(() => {
@@ -510,8 +558,8 @@ function ModernCanvas({
     canvasRef,
     imageWidth: imageSize.width,
     imageHeight: imageSize.height,
-    selections,
-    activeSelection,
+    selections: filteredSelections,
+    activeSelection: effectiveActiveSelection,
     resizeHandles,
     isResizing,
     isDragging,
@@ -539,8 +587,8 @@ function ModernCanvas({
     const imgX = ((px - offsetX) / drawWidth) * imageSize.width;
     const imgY = ((py - offsetY) / drawHeight) * imageSize.height;
 
-    for (let i = selections.length - 1; i >= 0; i--) {
-      const selection = selections[i];
+    for (let i = filteredSelections.length - 1; i >= 0; i--) {
+      const selection = filteredSelections[i];
       const { x, y, width, height } = selection;
 
       if (imgX >= x && imgX <= x + width && imgY >= y && imgY <= y + height) {

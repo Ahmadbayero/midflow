@@ -20,6 +20,10 @@ class WorkflowStep(BaseModel):
     description: str = Field(..., description="Brief, action-oriented description of this step")
     component_type: str = Field(..., description="UI component type (e.g., 'upload', 'input_text', 'button_action', 'display_info')")
     required_parameters: List[WorkflowParameter] = Field(default_factory=list, description="List of parameters required for this step, applicable mainly for 'input_text'.")
+    origin: Optional[str] = Field(
+        None,
+        description="Indicates how this step was created (e.g., 'agent' for arranger-generated, 'manual' for user-added)",
+    )
     requires_editor_input: Optional[bool] = Field(None, description="Indicates if this step requires manual input via the editor.")
     editor_mode: Optional[str] = Field(None, description="Specifies the mode the editor should operate in (e.g., 'detection_verification', 'foreground_selection').")
     editor_prompt: Optional[str] = Field(None, description="A prompt to display to the user in the editor interface for this step.")

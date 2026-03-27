@@ -1,0 +1,543 @@
+{
+  "id": "ugc-ads",
+  "steps": [
+    {
+      "id": "b4815f52-2c55-4c5e-ba5a-1732e6f82519",
+      "media": [],
+      "title": "Upload Media",
+      "selections": [],
+      "description": "Upload the media files you want to use as inputs.",
+      "component_type": "upload",
+      "required_parameters": []
+    },
+    {
+      "id": "step_mk2y8fcf_5szosl",
+      "title": "Generate Images (AI)",
+      "description": "Generate images from text prompts.",
+      "component_type": "button_action",
+      "required_parameters": [
+        {
+          "key": "provider_id",
+          "label": "Provider",
+          "default_value": "replicate"
+        },
+        {
+          "key": "model_id",
+          "label": "Model",
+          "default_value": "prunaai/z-image-turbo"
+        },
+        {
+          "key": "prompt",
+          "label": "Prompt",
+          "default_value": "A realistic UGC-style female creator in her early 20s, white Western British, standing naturally in her bedroom. The scene looks like it 2019s filmed casually, but no phone, no camera, no Instagram UI, no on-screen text visible. Natural daylight from a window, soft shadows, casual lived-in room. She has a relatable, everyday appearance 2014 natural skin texture, subtle imperfections, light natural makeup. Wearing simple trendy casual clothing in neutral tones. Relaxed posture, friendly and confident expression, mid-speech directly looking at the camera. Authentic framing, ultra-realistic, no beauty filters, no studio lighting, true-to-life proportions.\nA realistic UGC-style female creator in her early 20s, Black African, naturally beautiful and well-groomed, sitting on her bed in her bedroom. The image has a casual recorded feel, but no visible phone, no camera, no social media UI, no text overlays. Soft natural daylight, cozy personal space. She has smooth natural skin texture, balanced facial features, subtle everyday makeup enhancing her natural beauty. Wearing modern casual clothing. Relaxed seated posture, warm and engaging expression, mid-gesture as if explaining something directly looking at the camera. Ultra-realistic UGC look, no filters, no studio lighting.\nA realistic UGC-style male creator in his 20s, white Western, standing casually in his bedroom. The framing feels like a selfie-style video, but no phone, no camera equipment, no Instagram interface, no text visible. Natural window light, everyday modern room. Relatable appearance 2014 natural skin texture, realistic facial details, slightly imperfect features. Wearing simple casual clothing such as a t-shirt or hoodie. Relaxed stance, approachable and confident expression, mid-speech looking at the camera. Ultra-realistic, authentic UGC realism, no filters, no professional lighting.\nA realistic UGC-style male creator in his 20s, Black African, handsome with well-defined facial features, sitting comfortably on a chair or bed in his bedroom. Casual recorded look with no visible phone, no camera, no UI elements, no text overlays. Soft natural daylight, lived-in personal space. Clear skin texture, neat grooming, naturally attractive but still realistic and relatable. Wearing casual streetwear or relaxed home clothing. Comfortable seated posture, friendly and trustworthy expression, mid-speech directly looking at the camera. Ultra-realistic UGC realism, no beauty filters, no studio lighting."
+        },
+        {
+          "key": "height",
+          "label": "height",
+          "default_value": "1280"
+        },
+        {
+          "key": "width",
+          "label": "width",
+          "default_value": "720"
+        }
+      ],
+      "origin": "manual"
+    },
+    {
+      "id": "step_mk2y8gxk_8667zf",
+      "title": "Stylize Images (AI)",
+      "description": "Apply an AI style or transformation to your images.",
+      "component_type": "button_action",
+      "required_parameters": [
+        {
+          "key": "provider_id",
+          "label": "Provider",
+          "default_value": "replicate"
+        },
+        {
+          "key": "model_id",
+          "label": "Model",
+          "default_value": "google/nano-banana-pro"
+        },
+        {
+          "key": "prompt",
+          "label": "Prompt",
+          "default_value": ""
+        }
+      ],
+      "origin": "manual"
+    },
+    {
+      "id": "step_mk2y8j4j_0us5m0",
+      "title": "Stylize Video (AI)",
+      "description": "Animate or stylize images into videos.",
+      "component_type": "button_action",
+      "media_type": "video",
+      "required_parameters": [
+        {
+          "key": "provider_id",
+          "label": "Provider",
+          "default_value": "replicate"
+        },
+        {
+          "key": "model_id",
+          "label": "Model",
+          "default_value": "wan-video/wan-2.5-i2v-fast"
+        },
+        {
+          "key": "prompt",
+          "label": "Prompt",
+          "default_value": ""
+        }
+      ],
+      "origin": "manual"
+    },
+    {
+      "id": "step_mk2y8mli_phogi6",
+      "title": "Generate Voiceover (AI)",
+      "description": "Generate audio from text using AI voices.",
+      "component_type": "button_action",
+      "media_type": "audio",
+      "required_parameters": [
+        {
+          "key": "voice_id",
+          "label": "Voice ID",
+          "default_value": ""
+        },
+        {
+          "key": "model_id",
+          "label": "Model ID",
+          "default_value": "eleven_multilingual_v2"
+        },
+        {
+          "key": "text",
+          "label": "Script",
+          "default_value": ""
+        }
+      ],
+      "origin": "manual"
+    },
+    {
+      "id": "step_ugc_autocap_1",
+      "title": "Auto Caption Video (AI)",
+      "description": "Automatically add captions/subtitles to your UGC videos.",
+      "component_type": "button_action",
+      "media_type": "video",
+      "required_parameters": [
+        {
+          "key": "provider_id",
+          "label": "Provider ID",
+          "default_value": "replicate"
+        },
+        {
+          "key": "model_id",
+          "label": "Model ID",
+          "default_value": "shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504"
+        }
+      ],
+      "origin": "manual"
+    },
+    {
+      "id": "step_mk2y8ot0_gmkmpe",
+      "title": "Editor (Align Voice & Video)",
+      "description": "Open the editor to align your generated voiceover with your video from Step 4 and make final timing tweaks before exporting your UGC ad.",
+      "component_type": "button_action",
+      "required_parameters": [],
+      "requires_editor_input": true,
+      "editor_mode": "foreground_selection",
+      "editor_prompt": "Draw a selection around the subject or object to keep or remove.",
+      "media_source_step_id": "b4815f52-2c55-4c5e-ba5a-1732e6f82519",
+      "origin": "manual"
+    },
+    {
+      "id": "step_mk2y8qy2_t6rfql",
+      "title": "Download results",
+      "description": "Download all generated images as a batch.",
+      "component_type": "download",
+      "required_parameters": [],
+      "origin": "manual"
+    }
+  ],
+  "graph_spec": {
+    "version": "2",
+    "graph": {
+      "nodes": [
+        {
+          "id": "node.step_mk2y8fcf_5szosl.t2i",
+          "type": "tool",
+          "metadata": {
+            "ui_step_id": "step_mk2y8fcf_5szosl"
+          },
+          "tool": "image.gen.text_to_image_batch",
+          "params": {
+            "provider_id": "${step.step_mk2y8fcf_5szosl.provider_id}",
+            "model_id": "${step.step_mk2y8fcf_5szosl.model_id}",
+            "prompt": "${step.step_mk2y8fcf_5szosl.prompt}",
+            "items": [
+              {
+                "output_uri": "static://processed/${run.id}/step_mk2y8fcf_5szosl/${uuid()}/generated.png"
+              }
+            ]
+          },
+          "retry": {
+            "retries": 2,
+            "backoff": "exponential",
+            "base_ms": 500
+          },
+          "idempotency_key": null
+        },
+        {
+          "id": "gather.step_mk2y8fcf_5szosl",
+          "type": "gather",
+          "metadata": {},
+          "inputs": [
+            "node.step_mk2y8fcf_5szosl.t2i"
+          ],
+          "reduce": "concat"
+        },
+        {
+          "id": "export.step_mk2y8fcf_5szosl.auto",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_mk2y8fcf_5szosl",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_mk2y8fcf_5szosl.t2i')}",
+            "to_step_id": "step_mk2y8fcf_5szosl"
+          }
+        },
+        {
+          "id": "scatter",
+          "type": "scatter",
+          "metadata": {},
+          "over": "dataset.assets",
+          "batch": 16,
+          "concurrency": 4
+        },
+        {
+          "id": "node.step_mk2y8gxk_8667zf.t2i",
+          "type": "tool",
+          "metadata": {
+            "ui_step_id": "step_mk2y8gxk_8667zf"
+          },
+          "tool": "image.gen.text_to_image_batch",
+          "params": {
+            "provider_id": "${step.step_mk2y8gxk_8667zf.provider_id}",
+            "model_id": "${step.step_mk2y8gxk_8667zf.model_id}",
+            "prompt": "${step.step_mk2y8gxk_8667zf.prompt}",
+            "items": [
+              {
+                "output_uri": "static://processed/${run.id}/step_mk2y8gxk_8667zf/${iter.media_id}/generated.png",
+                "init_image_uri": "${iter.asset_uri}"
+              }
+            ]
+          },
+          "retry": {
+            "retries": 2,
+            "backoff": "exponential",
+            "base_ms": 500
+          },
+          "idempotency_key": null
+        },
+        {
+          "id": "gather.step_mk2y8gxk_8667zf",
+          "type": "gather",
+          "metadata": {},
+          "inputs": [
+            "node.step_mk2y8gxk_8667zf.t2i"
+          ],
+          "reduce": "concat"
+        },
+        {
+          "id": "export.step_mk2y8gxk_8667zf.auto",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_mk2y8gxk_8667zf",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_mk2y8gxk_8667zf.t2i')}",
+            "to_step_id": "step_mk2y8gxk_8667zf"
+          }
+        },
+        {
+          "id": "node.step_mk2y8mli_phogi6.tts",
+          "type": "tool",
+          "metadata": {
+            "ui_step_id": "step_mk2y8mli_phogi6"
+          },
+          "tool": "voice.gen.text_to_speech",
+          "params": {
+            "voice_id": "${step.step_mk2y8mli_phogi6.voice_id}",
+            "model_id": "${step.step_mk2y8mli_phogi6.model_id}",
+            "text": "${step.step_mk2y8mli_phogi6.text}",
+            "items": [
+              {
+                "output_uri": "static://processed/${run.id}/step_mk2y8mli_phogi6/${uuid()}/voiceover.mp3"
+              }
+            ]
+          },
+          "retry": {
+            "retries": 2,
+            "backoff": "exponential",
+            "base_ms": 500
+          },
+          "idempotency_key": null
+        },
+        {
+          "id": "gather.step_mk2y8mli_phogi6",
+          "type": "gather",
+          "metadata": {},
+          "inputs": [
+            "node.step_mk2y8mli_phogi6.tts"
+          ],
+          "reduce": "concat"
+        },
+        {
+          "id": "export.step_mk2y8mli_phogi6.auto",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_mk2y8mli_phogi6",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_mk2y8mli_phogi6.tts')}",
+            "to_step_id": "step_mk2y8mli_phogi6"
+          }
+        },
+        {
+          "id": "scatter.step_ugc_autocap_1.autocap",
+          "type": "scatter",
+          "metadata": {},
+          "over": "dataset.assets",
+          "batch": 16,
+          "concurrency": 4
+        },
+        {
+          "id": "node.step_ugc_autocap_1.autocap",
+          "type": "tool",
+          "metadata": {
+            "ui_step_id": "step_ugc_autocap_1"
+          },
+          "tool": "video.gen.auto_caption_batch",
+          "params": {
+            "provider_id": "${step.step_ugc_autocap_1.provider_id}",
+            "model_id": "${step.step_ugc_autocap_1.model_id}",
+            "items": [
+              {
+                "video_uri": "${iter.asset_uri}",
+                "output_uri": "static://processed/${run.id}/step_ugc_autocap_1/${iter.media_id}/captioned.mp4"
+              }
+            ]
+          },
+          "retry": {
+            "retries": 2,
+            "backoff": "exponential",
+            "base_ms": 500
+          },
+          "idempotency_key": null
+        },
+        {
+          "id": "gather.step_ugc_autocap_1",
+          "type": "gather",
+          "metadata": {},
+          "inputs": [
+            "node.step_ugc_autocap_1.autocap"
+          ],
+          "reduce": "concat"
+        },
+        {
+          "id": "export.step_ugc_autocap_1.auto",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_ugc_autocap_1",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_ugc_autocap_1.autocap')}",
+            "to_step_id": "step_ugc_autocap_1"
+          }
+        },
+        {
+          "id": "node.step_mk2y8j4j_0us5m0.i2v",
+          "type": "tool",
+          "metadata": {
+            "ui_step_id": "step_mk2y8j4j_0us5m0"
+          },
+          "tool": "video.gen.image_to_video_batch",
+          "params": {
+            "provider_id": "${step.step_mk2y8j4j_0us5m0.provider_id}",
+            "model_id": "${step.step_mk2y8j4j_0us5m0.model_id}",
+            "prompt": "${step.step_mk2y8j4j_0us5m0.prompt}",
+            "items": [
+              {
+                "output_uri": "static://processed/${run.id}/step_mk2y8j4j_0us5m0/${iter.media_id}/generated.mp4",
+                "init_image_uri": "${iter.asset_uri}"
+              }
+            ]
+          },
+          "retry": {
+            "retries": 2,
+            "backoff": "exponential",
+            "base_ms": 500
+          },
+          "idempotency_key": null
+        },
+        {
+          "id": "gather.step_mk2y8j4j_0us5m0",
+          "type": "gather",
+          "metadata": {},
+          "inputs": [
+            "node.step_mk2y8j4j_0us5m0.i2v"
+          ],
+          "reduce": "concat"
+        },
+        {
+          "id": "export.step_mk2y8j4j_0us5m0.auto",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_mk2y8j4j_0us5m0",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_mk2y8j4j_0us5m0.i2v')}",
+            "to_step_id": "step_mk2y8j4j_0us5m0"
+          }
+        },
+        {
+          "id": "export.step_mk2y8qy2_t6rfql.style",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_mk2y8qy2_t6rfql",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_mk2y8gxk_8667zf.t2i')}",
+            "to_step_id": "step_mk2y8qy2_t6rfql"
+          }
+        },
+        {
+          "id": "export.step_mk2y8qy2_t6rfql.i2v",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_mk2y8qy2_t6rfql",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_mk2y8j4j_0us5m0.i2v')}",
+            "to_step_id": "step_mk2y8qy2_t6rfql"
+          }
+        },
+        {
+          "id": "export.step_mk2y8qy2_t6rfql.tts",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_mk2y8qy2_t6rfql",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_mk2y8mli_phogi6.tts')}",
+            "to_step_id": "step_mk2y8qy2_t6rfql"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": "node.step_mk2y8fcf_5szosl.t2i",
+          "to": "gather.step_mk2y8fcf_5szosl"
+        },
+        {
+          "from": "gather.step_mk2y8fcf_5szosl",
+          "to": "export.step_mk2y8fcf_5szosl.auto"
+        },
+        {
+          "from": "scatter",
+          "to": "node.step_mk2y8gxk_8667zf.t2i"
+        },
+        {
+          "from": "node.step_mk2y8gxk_8667zf.t2i",
+          "to": "gather.step_mk2y8gxk_8667zf"
+        },
+        {
+          "from": "gather.step_mk2y8gxk_8667zf",
+          "to": "export.step_mk2y8gxk_8667zf.auto"
+        },
+        {
+          "from": "export.step_mk2y8fcf_5szosl.auto",
+          "to": "node.step_mk2y8mli_phogi6.tts"
+        },
+        {
+          "from": "node.step_mk2y8mli_phogi6.tts",
+          "to": "gather.step_mk2y8mli_phogi6"
+        },
+        {
+          "from": "gather.step_mk2y8mli_phogi6",
+          "to": "export.step_mk2y8mli_phogi6.auto"
+        },
+        {
+          "from": "scatter",
+          "to": "node.step_mk2y8j4j_0us5m0.i2v"
+        },
+        {
+          "from": "node.step_mk2y8j4j_0us5m0.i2v",
+          "to": "gather.step_mk2y8j4j_0us5m0"
+        },
+        {
+          "from": "gather.step_mk2y8j4j_0us5m0",
+          "to": "export.step_mk2y8j4j_0us5m0.auto"
+        },
+        {
+          "from": "export.step_mk2y8gxk_8667zf.auto",
+          "to": "export.step_mk2y8qy2_t6rfql.style"
+        },
+        {
+          "from": "export.step_mk2y8j4j_0us5m0.auto",
+          "to": "export.step_mk2y8qy2_t6rfql.i2v"
+        },
+        {
+          "from": "export.step_mk2y8mli_phogi6.auto",
+          "to": "export.step_mk2y8qy2_t6rfql.tts"
+        },
+        {
+          "from": "scatter.step_ugc_autocap_1.autocap",
+          "to": "node.step_ugc_autocap_1.autocap"
+        },
+        {
+          "from": "node.step_ugc_autocap_1.autocap",
+          "to": "gather.step_ugc_autocap_1"
+        },
+        {
+          "from": "gather.step_ugc_autocap_1",
+          "to": "export.step_ugc_autocap_1.auto"
+        }
+      ]
+    },
+    "budgets": {
+      "max_parallel": 8,
+      "max_cost_usd": null,
+      "timeout_sec": 1800
+    },
+    "validation": {}
+  },
+  "timeline": {
+    "tracks": [
+      {
+        "id": "video",
+        "clips": [],
+        "label": "Video"
+      },
+      {
+        "id": "image",
+        "clips": [],
+        "label": "Images"
+      },
+      {
+        "id": "audio",
+        "clips": [],
+        "label": "Audio"
+      }
+    ]
+  }
+}

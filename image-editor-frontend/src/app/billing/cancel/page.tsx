@@ -22,35 +22,36 @@ export default function BillingCancelPage() {
   }, [router])
 
   return (
-    <div className="min-h-screen flex flex-col bg-white dark:bg-gray-900">
+    <div className="min-h-screen flex flex-col" style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}>
       <Header onReset={handleReset} />
       
       <main className="flex-1 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white dark:bg-gray-800 rounded-lg shadow-lg p-8 text-center">
-          <XCircle className="w-16 h-16 mx-auto text-gray-400 mb-4" />
+        <div className="max-w-md w-full rounded-lg shadow-lg p-8 text-center" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
+          <XCircle className="w-16 h-16 mx-auto mb-4" style={{ color: 'var(--editor-text-muted)' }} />
           
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
+          <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
             Payment Cancelled
           </h1>
           
-          <p className="text-gray-600 dark:text-gray-400 mb-6">
+          <p className="mb-6" style={{ color: 'var(--editor-text-muted)' }}>
             Your payment was cancelled. No charges were made.
           </p>
 
-          <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-700 rounded-md p-4 mb-6">
-            <p className="text-blue-800 dark:text-blue-300 text-sm">
+          <div className="rounded-md p-4 mb-6" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)', border: '1px solid var(--editor-accent)' }}>
+            <p className="text-sm" style={{ color: 'var(--editor-accent)' }}>
               You can purchase credits anytime from your dashboard to continue using premium features.
             </p>
           </div>
 
           <button
             onClick={() => router.push('/dashboard')}
-            className="w-full px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-md transition-colors font-medium"
+            className="w-full px-6 py-3 text-white rounded-md transition-colors font-medium"
+            style={{ background: 'var(--editor-accent)' }}
           >
             Return to Dashboard
           </button>
 
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-4">
+          <p className="text-sm mt-4" style={{ color: 'var(--editor-text-muted)' }}>
             Redirecting automatically in 5 seconds...
           </p>
         </div>

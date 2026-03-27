@@ -8,39 +8,48 @@ import { useSelectionStore, useMediaStore } from '@/stores';
 import { useWorkflowStore } from '@/stores/workflowStore';
 import { PlusIcon, AlertCircleIcon, LoaderIcon, ArrowRightIcon, PlayIcon, AlertOctagonIcon, CheckCircleIcon, ChevronDownIcon } from 'lucide-react'; 
 import {
-  generateWorkflow,
-  executeWorkflow, 
-  uploadFile, 
-  refineWorkflow, 
-  UploadedMediaContext, 
-  WorkflowResponse,
-  autoMaskAndSelect,
-  AutoMaskAndSelectRequest,
-  TargetImage,
+  executeWorkflow,
   saveWorkflow,
   updateWorkflow,
-  executeWorkflowStep,
-  getTaskStatus,
   getWorkflow,
   HttpError,
+  clearWorkflowData,
+  clearWorkflowMedia,
+  compileWorkflowSpec,
+  cleanupLocalStatic,
+  getTaskStatus,
+  queueVideoCloneAnalysis,
+  upsertWorkflowPreview,
+  type TaskStatusResponse,
+  type WorkflowSpecPayload,
+  type WorkflowStepSpecPayload,
+  type WorkflowStepKind,
 } from '../../../services/workflowService'; 
+import { updateTemplate } from '@/services/templateService';
 import { Step, Workflow } from '../../../types/workflow';
 import { Button } from "@/components/ui/button";
 import { UploadedMediaFile, SelectionArea } from '../../../types/media';
 import { StepCard } from '../../../components/workflow/StepCard';
 import StepperSidebar from '../../../components/workflow/StepperSidebar';
+import { ResultsPanel } from '../../../components/workflow/ResultsPanel';
 import ModernEditor from '@/components/ModernEditor';
 import MediaLibraryPanel from '@/components/MediaLibraryPanel';
 import { useWorkflowEditor } from '@/hooks/useWorkflowEditor';
 import { useWorkflowAutosave } from '@/hooks/useWorkflowAutosave';
 import { useNodeStatusSync } from '@/hooks/useNodeStatusSync';
 import { useFileUpload } from '@/hooks/useFileUpload';
+import { getCanonicalStepDescription, getCanonicalStepTitle } from '@/lib/workflowStepPresentation';
 import { useTaskPolling } from '@/hooks/useTaskPolling';
 import { useWorkflowValidation } from '@/hooks/useWorkflowValidation';
 import { QuotaModal } from '@/components/workflow/QuotaModal';
 import WorkflowControls from '@/components/workflow/WorkflowControls';
-import ConfirmModal from '@/components/ui/ConfirmModal';
 import { useInpaint } from '@/hooks/useInpaint';
+import { usePlanV2Execution } from '@/hooks/usePlanV2Execution';
+import { resetAppState } from '@/utils/stateReset';
+import { classifyWorkflowCaseFromSteps } from '@/utils/workflowCaseClassifier';
+import { GlowingEffect } from '@/components/ui/glowing-effect';
+
+const WORKFLOW_PREVIEW_CACHE_KEY = 'workflowPreviewCache.v1';
 
 export default function WorkflowPage() {
   const router = useRouter();
@@ -53,7 +62,6 @@ export default function WorkflowPage() {
     workflowName,
     currentRequest,
     initialRequest,
-    refinementRequests,
     steps,
     isLoading,
     error: workflowError,
@@ -66,10 +74,10 @@ export default function WorkflowPage() {
     stepUploadedMediaFiles,
     activeMedia,
     addUploadedMediaFiles,
-    addRefinementRequest,
     removeUploadedMediaFile,
     setActiveMedia,
     clearWorkflow,
+    clearStepSpecificData,
     // Graph + node status (store)
     setGraphSpec: setGraphSpecStore,
     mergeGraphSpec,
@@ -78,17 +86,435 @@ export default function WorkflowPage() {
     nodeStatusById,
     setNodeStatus,
     setNodeStatuses,
+    graphDirty,
+    setGraphDirty,
     hasExecuted,
     setHasExecuted,
-  } = useWorkflowStore();
+    setHasPersistedData,
+    hasUnsavedChanges,
+    setHasUnsavedChanges,
+    sourceTemplateId,
+    sourceTemplateVariationId,
+  } = useWorkflowStore((state) => state);
 
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
+
+  const lastCachedPreviewRef = useRef<{ workflowId: string; raw: string; kind: string } | null>(null);
+  const lastUpsertedPreviewRef = useRef<{ workflowId: string; key: string; kind: string } | null>(null);
+
+  useEffect(() => {
+    try {
+      if (typeof window === 'undefined') return;
+      if (!workflowId || workflowId === 'new') return;
+      if (!Array.isArray(steps) || steps.length === 0) return;
+
+      const inferKind = (src: string, m?: any): 'image' | 'video' => {
+        const raw = String(m?.mime_type || m?.type || '').toLowerCase();
+        if (raw.startsWith('video/')) return 'video';
+        const s = String(src || '').toLowerCase();
+        const base = s.split('?', 1)[0].split('#', 1)[0];
+        if (base.endsWith('.mp4') || base.endsWith('.webm') || base.endsWith('.mov') || base.endsWith('.m4v')) return 'video';
+        return 'image';
+      };
+
+      const candidatesForMedia = (m: any): string[] => {
+        const out: string[] = [];
+        for (const v of [m?.url, m?.serverFilePath, m?.uri, m?.before_url]) {
+          if (typeof v === 'string' && v) out.push(v);
+        }
+        return Array.from(new Set(out));
+      };
+
+      let firstVideo: { raw: string; kind: 'image' | 'video'; candidates: string[]; storage_ref?: any } | null = null;
+      let firstImage: { raw: string; kind: 'image' | 'video'; candidates: string[]; storage_ref?: any } | null = null;
+
+      for (let i = 0; i < steps.length; i++) {
+        const step: any = steps[i];
+        const media = Array.isArray(step?.media) ? step.media : [];
+        for (let j = 0; j < media.length; j++) {
+          const m = media[j];
+          const candidates = candidatesForMedia(m);
+          const firstRaw = candidates.find((c) => typeof c === 'string' && c && !c.startsWith('storage_ref:')) || '';
+          if (!firstRaw) continue;
+          const kind = inferKind(firstRaw, m);
+          const storage_ref = m?.storage_ref || m?.metadata?.storage_ref;
+
+          if (kind === 'image') {
+            firstImage = { raw: firstRaw, kind, candidates, storage_ref };
+            break;
+          }
+          if (!firstVideo && kind === 'video') {
+            firstVideo = { raw: firstRaw, kind, candidates, storage_ref };
+          }
+        }
+        if (firstImage) break;
+      }
+
+      if (!firstImage) {
+        const stepIds = (steps as any[]).map((s) => String(s?.id || '')).filter(Boolean);
+        for (const stepId of stepIds) {
+          const pool = (stepUploadedMediaFiles as any)?.[stepId];
+          const files = pool && typeof pool === 'object' ? Object.values(pool) : [];
+          for (const f of files as any[]) {
+            const raw = String(f?.serverFilePath || f?.url || '').trim();
+            if (!raw) continue;
+            if (raw.startsWith('blob:') || raw.startsWith('data:')) continue;
+            const kind = inferKind(raw, f);
+            const candidates = Array.from(new Set([raw, String(f?.serverFilePath || ''), String(f?.url || '')].filter(Boolean)));
+            const storage_ref = (f as any)?.storage_ref;
+            if (kind === 'image') {
+              firstImage = { raw, kind, candidates, storage_ref };
+              break;
+            }
+            if (!firstVideo && kind === 'video') {
+              firstVideo = { raw, kind, candidates, storage_ref };
+            }
+          }
+          if (firstImage) break;
+        }
+      }
+
+      const chosen = firstImage || firstVideo;
+      if (!chosen || !chosen.raw) return;
+
+      const normalizeForCompare = (raw: string): string => {
+        try {
+          let s = String(raw || '').trim();
+          if (!s) return '';
+          if (s.startsWith('static://')) {
+            const rel = s.slice('static://'.length).replace(/^\/*/, '');
+            return rel ? `/static/${rel}` : '';
+          }
+          if (s.startsWith('http://') || s.startsWith('https://')) {
+            const idx = s.indexOf('/storage/v1/');
+            if (idx >= 0) s = s.slice(idx);
+          }
+          const q = s.indexOf('?');
+          if (q >= 0) s = s.slice(0, q);
+          const h = s.indexOf('#');
+          if (h >= 0) s = s.slice(0, h);
+          return s;
+        } catch {
+          return '';
+        }
+      };
+
+      const last = lastCachedPreviewRef.current;
+      if (last && last.workflowId === workflowId && last.raw === chosen.raw && last.kind === chosen.kind) return;
+      lastCachedPreviewRef.current = { workflowId, raw: chosen.raw, kind: chosen.kind };
+
+      let cache: any = {};
+      try {
+        const rawCache = window.localStorage.getItem(WORKFLOW_PREVIEW_CACHE_KEY);
+        if (rawCache) {
+          const parsed = JSON.parse(rawCache);
+          if (parsed && typeof parsed === 'object') cache = parsed;
+        }
+      } catch {}
+
+      cache[workflowId] = {
+        kind: chosen.kind,
+        raw: chosen.raw,
+        candidates: Array.isArray(chosen.candidates) ? chosen.candidates : [chosen.raw],
+        storage_ref: chosen.storage_ref || undefined,
+        updatedAt: Date.now(),
+      };
+
+      try {
+        window.localStorage.setItem(WORKFLOW_PREVIEW_CACHE_KEY, JSON.stringify(cache));
+      } catch {}
+
+      try {
+        const storageRef = chosen.storage_ref;
+        let upsertKey = '';
+        if (storageRef && typeof storageRef === 'object') {
+          const b = String((storageRef as any).bucket || '').trim();
+          const k = String((storageRef as any).key || '').trim();
+          if (b && k) upsertKey = `${b}/${k}`;
+        }
+        if (!upsertKey) {
+          upsertKey = normalizeForCompare(chosen.raw);
+        }
+
+        const lastUpserted = lastUpsertedPreviewRef.current;
+        if (upsertKey && (!lastUpserted || lastUpserted.workflowId !== workflowId || lastUpserted.key !== upsertKey || lastUpserted.kind !== chosen.kind)) {
+          lastUpsertedPreviewRef.current = { workflowId, key: upsertKey, kind: chosen.kind };
+          void upsertWorkflowPreview(workflowId, {
+            kind: chosen.kind,
+            raw: normalizeForCompare(chosen.raw) || chosen.raw,
+            storage_ref: storageRef || undefined,
+          }).catch(() => {});
+        }
+      } catch {}
+    } catch {}
+  }, [workflowId, steps, stepUploadedMediaFiles]);
+
+  const isTemplateWorkflow = !!sourceTemplateId;
+
+  // ... (existing state)
+
+  const handleUpdateTemplate = async () => {
+    if (!sourceTemplateId) return;
+    
+    const confirmUpdate = window.confirm(`Update template "${sourceTemplateId}" with current workflow steps and settings? This will affect all future users.`);
+    if (!confirmUpdate) return;
+
+    try {
+      // Merge all stepInputValues into required_parameters to persist advanced settings
+      const stepsWithInputs = (steps as Step[]).map((step: Step) => {
+        const inputsForStep: Record<string, any> = (stepInputValues as any)?.[step.id] || {};
+        const reqParams = Array.isArray((step as any).required_parameters)
+          ? ((step as any).required_parameters as any[])
+          : [];
+        
+        // 1. Update existing parameters
+        const updatedParams = reqParams.map((param: any) => {
+          const key = param?.key;
+          if (!key) return param;
+          const val = inputsForStep[key];
+          if (val === undefined) return param;
+          return { ...param, default_value: val };
+        });
+
+        // 2. Add new parameters from inputs (e.g. advanced settings)
+        const existingKeys = new Set(updatedParams.map((p: any) => p.key));
+        Object.entries(inputsForStep).forEach(([key, value]) => {
+          if (!existingKeys.has(key) && value !== undefined && value !== '') {
+            updatedParams.push({
+              key,
+              label: key,
+              default_value: value,
+            });
+          }
+        });
+
+        return { ...step, required_parameters: updatedParams } as Step;
+      });
+
+      // Ensure we have an up-to-date PlanV2 graph_spec compiled from the current steps
+      let latestPlan: any | null = graphSpec;
+      try {
+        if (!latestPlan || graphDirty) {
+          const compiled = await recompilePlanFromSteps();
+          latestPlan = compiled || null;
+        }
+      } catch (e) {
+        console.warn('[handleUpdateTemplate] Failed to recompile PlanV2 before updating template:', e);
+      }
+
+      if (!latestPlan) {
+        alert('Could not compile a workflow plan (graph_spec) from the current steps. Template was not updated.');
+        return;
+      }
+
+      // Prepare payload similar to saveWorkflow but for template
+      const templatePayload: any = {
+        id: sourceTemplateId,
+        // We don't overwrite title/description/image here as those are hardcoded in backend metadata for now,
+        // but we save the steps, graph_spec, and timeline.
+        // Use stripAllMediaFromSteps to exclude all generated media data (images/videos/audio)
+        steps: stripAllMediaFromSteps(stepsWithInputs),
+        graph_spec: latestPlan,
+        timeline: timelineState,
+      };
+
+      if (sourceTemplateVariationId) {
+        templatePayload.variation_id = sourceTemplateVariationId;
+      }
+      await updateTemplate(sourceTemplateId, templatePayload);
+      alert('Template updated successfully!');
+    } catch (e: any) {
+      console.error('Failed to update template:', e);
+      alert(`Error updating template: ${e.message}`);
+    }
+  };
+
+  const canAddKind = useMemo(() => {
+    const initial: Record<SidebarAddStepKind, boolean> = {
+      upload: true,
+      analyze_video: true,
+      generate: true,
+      style: true,
+      editor: true,
+      upscale: true,
+      video_generate: true,
+      video_style: true,
+      video_lipsync: true,
+      video_character_replace: true,
+      auto_caption: true,
+      tts: true,
+      download: true,
+    };
+
+    const currentCase = classifyWorkflowCaseFromSteps(steps || []);
+    if (!currentCase) {
+      return initial;
+    }
+
+    const baseSteps = steps || [];
+
+    const buildSimulatedStep = (kind: SidebarAddStepKind): Step | null => {
+      const id = `sim_${kind}`;
+      if (kind === 'upload') {
+        return {
+          id,
+          title: getCanonicalStepTitle('upload'),
+          description: getCanonicalStepDescription('upload'),
+          component_type: 'upload',
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'analyze_video') {
+        return {
+          id,
+          title: getCanonicalStepTitle('analyze_video'),
+          description: getCanonicalStepDescription('analyze_video'),
+          component_type: 'button_action',
+          required_parameters: [
+            { key: 'brand_description', label: 'Brand & Offer Description' },
+            { key: 'target_audience', label: 'Target Audience' },
+            { key: 'max_scenes', label: 'Max Scenes' },
+          ],
+        } as Step;
+      }
+      if (kind === 'generate') {
+        return {
+          id,
+          title: getCanonicalStepTitle('generate'),
+          description: getCanonicalStepDescription('generate'),
+          component_type: 'button_action',
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'style') {
+        return {
+          id,
+          title: getCanonicalStepTitle('style'),
+          description: getCanonicalStepDescription('style'),
+          component_type: 'button_action',
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'upscale') {
+        return {
+          id,
+          title: getCanonicalStepTitle('upscale'),
+          description: getCanonicalStepDescription('upscale'),
+          component_type: 'button_action',
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'video_generate') {
+        return {
+          id,
+          title: getCanonicalStepTitle('video_generate'),
+          description: getCanonicalStepDescription('video_generate'),
+          component_type: 'button_action',
+          media_type: 'video',
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'video_style') {
+        return {
+          id,
+          title: getCanonicalStepTitle('video_style'),
+          description: getCanonicalStepDescription('video_style'),
+          component_type: 'button_action',
+          media_type: 'video',
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'video_lipsync') {
+        return {
+          id,
+          title: getCanonicalStepTitle('video_lipsync'),
+          description: getCanonicalStepDescription('video_lipsync'),
+          component_type: 'button_action',
+          media_type: 'video',
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'video_character_replace') {
+        return {
+          id,
+          title: getCanonicalStepTitle('video_character_replace'),
+          description: getCanonicalStepDescription('video_character_replace'),
+          component_type: 'button_action',
+          media_type: 'video',
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'auto_caption') {
+        return {
+          id,
+          title: getCanonicalStepTitle('auto_caption'),
+          description: getCanonicalStepDescription('auto_caption'),
+          component_type: 'button_action',
+          media_type: 'video',
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'editor') {
+        return {
+          id,
+          title: getCanonicalStepTitle('editor'),
+          description: getCanonicalStepDescription('editor'),
+          component_type: 'button_action',
+          requires_editor_input: true,
+          required_parameters: [],
+        } as Step;
+      }
+      if (kind === 'tts') {
+        return {
+          id,
+          title: getCanonicalStepTitle('tts'),
+          description: getCanonicalStepDescription('tts'),
+          component_type: 'button_action',
+          media_type: 'audio',
+          required_parameters: [
+            { key: 'voice_id', label: 'Voice ID' },
+            { key: 'text', label: 'Script' },
+          ],
+        } as Step;
+      }
+      if (kind === 'download') {
+        return {
+          id,
+          title: getCanonicalStepTitle('download'),
+          description: getCanonicalStepDescription('download'),
+          component_type: 'download',
+          required_parameters: [],
+        } as Step;
+      }
+      return null;
+    };
+
+    const result: Record<SidebarAddStepKind, boolean> = { ...initial };
+
+    (Object.keys(result) as SidebarAddStepKind[]).forEach((kind) => {
+      if (kind === 'upload') {
+        // Upload is treated as structurally neutral – always allow adding it.
+        result[kind] = true;
+        return;
+      }
+      const sim = buildSimulatedStep(kind);
+      if (!sim) {
+        result[kind] = true;
+        return;
+      }
+      const updatedSteps = [...baseSteps, sim];
+      const nextCase = classifyWorkflowCaseFromSteps(updatedSteps);
+      result[kind] = nextCase !== null;
+    });
+
+    return result;
+  }, [steps]);
+
   const [errorSuggestions, setErrorSuggestions] = useState<string[]>([]);
   const [refiningStepId, setRefiningStepId] = useState<string | null>(null);
   const [isWorkflowValid, setIsWorkflowValid] = useState<boolean>(true); // Optimistic: assume valid until proven otherwise
   const [completedSteps, setCompletedSteps] = useState<Set<string>>(new Set()); 
   const [stepExecutionStatus, setStepExecutionStatus] = useState<Record<string, 'running' | 'success' | 'error' | null>>({});
-  const [workflowAction, setWorkflowAction] = useState<'create' | 'refine'>('refine'); 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   
@@ -98,14 +524,204 @@ export default function WorkflowPage() {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [isClearing, setIsClearing] = useState<boolean>(false);
+  const [notFound, setNotFound] = useState<boolean>(false);
+  const [workflowLoadError, setWorkflowLoadError] = useState<string | null>(null);
+  // Initialize loading to true if we have a workflow ID to fetch (not 'new')
+  const [isLoadingFromDb, setIsLoadingFromDb] = useState<boolean>(() => 
+    !!workflowIdFromUrl && workflowIdFromUrl !== 'new'
+  );
   const { isAutoSaving, autoSaveGeneratedWorkflow } = useWorkflowAutosave();
+  const persistUploadsImmediately = useCallback(async (_stepId: string) => {
+    const state = useWorkflowStore.getState() as any;
+    const currentWorkflowId = state.workflowId || workflowId;
+    if (!currentWorkflowId) return;
+    await autoSaveGeneratedWorkflow({
+      workflowId: currentWorkflowId,
+      steps: state.steps || steps,
+      perform_uploads: true,
+    } as any);
+  }, [autoSaveGeneratedWorkflow, workflowId, steps]);
   // Keep the latest materialized PlanV2 from refine/execute to enable iterative refinement
   const [graphSpec, setGraphSpec] = useState<any | null>(null);
+  // One-time guard to detect when a loaded PlanV2 graph is out of sync with the
+  // current workflow steps (e.g., saved UGC templates whose step IDs changed
+  // after the plan was compiled). When we detect that no Tool/Export nodes in
+  // the plan reference a given button_action/download step.id via
+  // metadata.ui_step_id/target_step_id/to_step_id, we mark the graph as dirty
+  // so the next execution re-compiles the plan from steps and realigns
+  // metadata.ui_step_id with the current step IDs. This prevents execute-plan-v2
+  // runs from skipping video.gen.* / voice.gen.* nodes due to step_id_ctx
+  // mismatches.
+  const [hasCheckedGraphAlignment, setHasCheckedGraphAlignment] = useState(false);
   // Upload/credits modal
   const [quotaModal, setQuotaModal] = useState<{ visible: boolean; title: string; message: string; showSignIn: boolean; showBuy: boolean }>(() => ({ visible: false, title: '', message: '', showSignIn: false, showBuy: false }));
   const hasInitializedRef = useRef(false);
-  // Confirmation modal: shown when attempting to refine after execution
-  const [confirmRestartOpen, setConfirmRestartOpen] = useState<boolean>(false);
+  
+  useEffect(() => {
+    if (hasCheckedGraphAlignment) return;
+    const g = (graphSpec as any)?.graph;
+    if (!g || !Array.isArray(g.nodes)) return;
+
+    try {
+      const actionableSteps = (steps || []).filter((s: Step) =>
+        s && (s.component_type === 'button_action' || s.component_type === 'download')
+      );
+      if (actionableSteps.length === 0) {
+        setHasCheckedGraphAlignment(true);
+        return;
+      }
+
+      const referenced = new Set<string>();
+      for (const n of (g.nodes as any[])) {
+        if (!n || typeof n !== 'object') continue;
+        const meta: any = (n.metadata ?? n.meta ?? {}) as any;
+        const sidMeta = meta.ui_step_id ?? meta.target_step_id ?? meta.step_id ?? (n as any).step_id ?? (n as any).target_step_id;
+        if (sidMeta) referenced.add(String(sidMeta));
+        const params: any = (n.params ?? {}) as any;
+        const toStep = params.to_step_id ?? params.step_id ?? params.target_step_id;
+        if (toStep) referenced.add(String(toStep));
+      }
+
+      let hasUnmapped = false;
+      for (const s of actionableSteps) {
+        const sid = String(s.id || '');
+        if (!sid) continue;
+        if (!referenced.has(sid)) {
+          hasUnmapped = true;
+          break;
+        }
+      }
+
+      if (hasUnmapped) {
+        try {
+          setGraphDirty(true);
+        } catch {}
+      }
+    } catch {}
+
+    setHasCheckedGraphAlignment(true);
+  }, [graphSpec, steps, hasCheckedGraphAlignment, setGraphDirty]);
+
+  // Track excluded input media per step (for processing steps to allow deselecting inputs)
+  const [excludedInputMediaByStep, setExcludedInputMediaByStep] = useState<Record<string, Set<string>>>({});
+  const [inputMediaOrderByStep, setInputMediaOrderByStep] = useState<Record<string, string[]>>({});
+  const [excludedPromptLineIndexesByStep, setExcludedPromptLineIndexesByStep] = useState<Record<string, Set<number>>>({});
+  const createDefaultTimeline = () => ({
+    tracks: [
+      { id: 'video', label: 'Video', clips: [] },
+      { id: 'image', label: 'Images', clips: [] },
+      { id: 'audio', label: 'Audio', clips: [] },
+    ],
+  });
+  const [timelineState, setTimelineState] = useState<any>(() => createDefaultTimeline());
+  
+  // Track an "effective" results column count (0-3) for dynamic ResultsPanel width
+  // 0 means no results yet; for layout we treat 0 like 1 column so the
+  // empty state reserves just enough space for a single preview tile.
+  const [resultsCount, setResultsCount] = useState<number>(0);
+
+  const inferMimeTypeFromMedia = (m: any): string => {
+    const rawPath = String(m?.serverFilePath || m?.uri || m?.url || '').toLowerCase();
+    // Strip query string and hash to correctly detect extension (e.g., .mp4?token=... -> .mp4)
+    let path = rawPath;
+    try {
+      const qIdx = path.indexOf('?');
+      const hIdx = path.indexOf('#');
+      const cutIdx = qIdx >= 0 && hIdx >= 0 ? Math.min(qIdx, hIdx) : qIdx >= 0 ? qIdx : hIdx;
+      if (cutIdx > 0) path = path.slice(0, cutIdx);
+    } catch {}
+    if (path.endsWith('.mp4') || path.endsWith('.webm') || path.endsWith('.mov') || path.endsWith('.m4v')) return 'video/mp4';
+    if (path.endsWith('.mp3')) return 'audio/mpeg';
+    if (path.endsWith('.wav')) return 'audio/wav';
+    if (path.endsWith('.ogg')) return 'audio/ogg';
+    if (path.endsWith('.m4a')) return 'audio/mp4';
+    if (path.endsWith('.webp')) return 'image/webp';
+    if (path.endsWith('.jpg') || path.endsWith('.jpeg')) return 'image/jpeg';
+    if (path.endsWith('.png')) return 'image/png';
+    const raw = (m && (m.type || m.mime_type)) as string | undefined;
+    if (raw && typeof raw === 'string' && raw.trim().length > 0) return raw;
+    return 'image/png';
+  };
+
+  // When leaving the workflow page, clear ephemeral client-side state
+  // (local stores and localStorage). Persisted workflows can always be
+  // rehydrated from Supabase when revisited.
+  useEffect(() => {
+    return () => {
+      try {
+        const storeState = useWorkflowStore.getState();
+        const stepsForCleanup = storeState.steps || [];
+        const selState: any = useSelectionStore.getState?.() || {};
+        const paths = new Set<string>();
+
+        const toServerWebPath = (p: string): string => {
+          if (!p) return '';
+          try {
+            if (typeof window !== 'undefined' && p.startsWith(window.location.origin)) {
+              return p.replace(window.location.origin, '');
+            }
+
+            if (p.startsWith('http://') || p.startsWith('https://')) {
+              const u = new URL(p);
+              if (typeof window !== 'undefined' && u.origin === window.location.origin && u.pathname.startsWith('/static/')) {
+                return decodeURI(u.pathname);
+              }
+
+              return p;
+            }
+          } catch {
+          }
+          return p;
+        };
+
+        const addPath = (p: any) => {
+          if (!p || typeof p !== 'string') return;
+          const serverPath = toServerWebPath(p);
+          if (!serverPath) return;
+          if (serverPath.startsWith('/static/') || serverPath.startsWith('static/') || serverPath.startsWith('static://')) {
+            paths.add(serverPath);
+          }
+        };
+
+        (stepsForCleanup || []).forEach((s: any) => {
+          const media = Array.isArray(s?.media) ? s.media : [];
+          media.forEach((m: any) => {
+            addPath(m?.serverFilePath);
+            addPath(m?.url);
+          });
+
+          const sels = Array.isArray(s?.selections) ? s.selections : [];
+          sels.forEach((sel: any) => {
+            addPath(sel?.selection_data?.binary_mask_path);
+            addPath(sel?.selection_data?.mask_path);
+            addPath(sel?.binary_mask_path);
+            addPath(sel?.mask_path);
+          });
+        });
+
+        try {
+          const byMedia: Record<string, any[]> = selState.selectionsByMediaId || {};
+          Object.values(byMedia || {}).forEach((arr: any) => {
+            const sels = Array.isArray(arr) ? (arr as any[]) : [];
+            sels.forEach((sel: any) => {
+              addPath(sel?.selection_data?.binary_mask_path);
+              addPath(sel?.selection_data?.mask_path);
+              addPath(sel?.binary_mask_path);
+              addPath(sel?.mask_path);
+            });
+          });
+        } catch {}
+
+        const arrPaths = Array.from(paths);
+        if (arrPaths.length > 0) {
+          cleanupLocalStatic(arrPaths).catch(() => {});
+        }
+      } catch {}
+
+      try { resetAppState(); } catch {}
+    };
+  }, []);
 
   // File upload hook
   const { uploadingStates, uploadErrors, handleFilesChange  } = useFileUpload({
@@ -116,6 +732,7 @@ export default function WorkflowPage() {
     steps,
     onUploadSuccess: addUploadedMediaFiles,
     onSetActiveMedia: setActiveMedia,
+    onPersistUploads: persistUploadsImmediately,
     onShowQuotaModal: setQuotaModal,
   });
 
@@ -154,11 +771,96 @@ export default function WorkflowPage() {
 
   // Helper to set node status for a step
   const setNodeStatusForStep = useCallback((stepId: string, status: 'success' | 'error' | 'running') => {
-    const nodeIds = stepNodeMap && stepNodeMap[stepId] && stepNodeMap[stepId].length > 0 ? stepNodeMap[stepId] : [stepId];
+    const nodeIds = (stepNodeMap && stepNodeMap[stepId]) || [];
     const updates: Record<string, 'success' | 'error' | 'running'> = {};
     nodeIds.forEach(nid => { updates[nid] = status; });
     setNodeStatuses(updates as any);
   }, [stepNodeMap, setNodeStatuses]);
+
+  // Merge refined steps while enforcing data retention rules:
+  // - If new steps are appended after existing media/editor steps -> preserve their media/selections
+  // - If a step is inserted before/above any media/editor step -> clear media/selections for affected steps and reset their statuses
+  const mergeStepsWithRetention = useCallback((prevSteps: Step[], nextSteps: Step[]) => {
+    const prevIds = (prevSteps || []).map(s => s.id);
+    const nextIds = (nextSteps || []).map(s => s.id);
+    let i = 0;
+    const minLen = Math.min(prevIds.length, nextIds.length);
+    while (i < minLen && prevIds[i] === nextIds[i]) i++;
+    const insertIdx = i; // first divergence index; if equals prev.length, it's an append
+
+    const prevById: Record<string, any> = {};
+    for (const s of prevSteps || []) prevById[s.id] = s as any;
+    const result: Step[] = (nextSteps || []).map(s => ({ ...s }));
+
+    // Identify steps in prev at/after insertIdx that had image data (generated media) or editor selections
+    const toClearIds = new Set<string>();
+    for (let k = insertIdx; k < prevSteps.length; k++) {
+      const ps: any = prevSteps[k];
+      const hadMedia = Array.isArray(ps?.media) && ps.media.length > 0;
+      const hadSelections = !!ps?.requires_editor_input && Array.isArray(ps?.selections) && ps.selections.length > 0;
+      if (hadMedia || hadSelections) toClearIds.add(ps.id);
+    }
+
+    // Apply preservation/clearing
+    result.forEach((ns: any, idx) => {
+      const ps: any = prevById[ns.id];
+      if (!ps) return;
+      if (idx < insertIdx) {
+        if (Array.isArray(ps.media)) ns.media = ps.media;
+        if (Array.isArray(ps.selections)) ns.selections = ps.selections;
+        if (ps.preloaded_editor_selections !== undefined) ns.preloaded_editor_selections = ps.preloaded_editor_selections;
+      } else if (toClearIds.has(ns.id)) {
+        ns.media = [];
+        ns.selections = [];
+      }
+    });
+
+    return { mergedSteps: result, insertIdx, toClearStepIds: Array.from(toClearIds) };
+  }, []);
+
+  const stripSelectionsFromMedia = useCallback((srcSteps: Step[]): Step[] => {
+    return (srcSteps || []).map((s: any) => {
+      const media = Array.isArray(s?.media) ? (s.media as any[]) : null;
+      if (!media) return s as Step;
+      const cleaned = media.map((m: any) => {
+        if (!m || typeof m !== 'object') return m;
+        if (typeof (m as any).selected === 'undefined') return m;
+        const copy: any = { ...m };
+        delete copy.selected;
+        return copy;
+      });
+      return { ...s, media: cleaned } as Step;
+    });
+  }, []);
+
+  // Helper to completely remove all generated media data from steps (for template updates)
+  const stripAllMediaFromSteps = useCallback((srcSteps: Step[]): Step[] => {
+    return (srcSteps || []).map((s: any) => {
+      const stepCopy = { ...s };
+      // Remove the media array entirely to exclude all generated outputs
+      delete stepCopy.media;
+      return stepCopy as Step;
+    });
+  }, []);
+
+  // Helper to reset node statuses for a set of steps using a given graphSpec (avoids waiting for stepNodeMap effect)
+  const resetStatusesForSteps = useCallback((gSpec: any, stepIds: string[]) => {
+    if (!gSpec || !Array.isArray(gSpec?.graph?.nodes) || !Array.isArray(stepIds) || stepIds.length === 0) return;
+    try {
+      const ids = new Set(stepIds);
+      const updates: Record<string, any> = {};
+      const nodes = gSpec.graph.nodes as any[];
+      for (const n of nodes) {
+        const nid = String(n?.id ?? n?.node_id ?? '');
+        if (!nid) continue;
+        const meta = (n?.metadata ?? n?.meta ?? {}) as any;
+        const sidRaw = meta?.ui_step_id ?? meta?.target_step_id ?? meta?.step_id ?? n?.step_id ?? n?.target_step_id;
+        const sid = sidRaw ? String(sidRaw) : '';
+        if (sid && ids.has(sid)) updates[nid] = 'idle';
+      }
+      if (Object.keys(updates).length > 0) setNodeStatuses(updates as any);
+    } catch {}
+  }, [setNodeStatuses]);
 
   // Task polling hook
   const { pollTaskStatus, clearStepPolling } = useTaskPolling({
@@ -183,9 +885,6 @@ export default function WorkflowPage() {
 
   // Track the globally current media to keep MediaLibraryPanel selection in sync
   const { currentMedia } = useMediaStore();
-
-  const refiningRef = useRef(false);
-  const autoRefineSelectionsTriggeredRef = useRef(false);
 
   // Keep step↔node mapping in sync with steps and graphSpec
   useNodeStatusSync(steps, graphSpec);
@@ -226,15 +925,50 @@ export default function WorkflowPage() {
         : (currentRequest && currentRequest.trim().length > 0)
           ? currentRequest.trim().slice(0, 80)
           : 'Untitled Workflow';
+
+      // Persist the latest user-edited inputs by copying stepInputValues
+      // into each step's required_parameters.default_value before saving.
+      const stepsWithDefaults = (steps as Step[]).map((step: Step) => {
+        const inputsForStep: Record<string, any> = (stepInputValues as any)?.[step.id] || {};
+        const reqParams = Array.isArray((step as any).required_parameters)
+          ? ((step as any).required_parameters as any[])
+          : [];
+        
+        // 1. Update existing parameters
+        const updatedParams = reqParams.map((param: any) => {
+          const key = param?.key;
+          if (!key) return param;
+          const val = inputsForStep[key];
+          if (val === undefined) return param;
+          return { ...param, default_value: val };
+        });
+
+        // 2. Add new parameters from inputs (e.g. advanced settings)
+        const existingKeys = new Set(updatedParams.map((p: any) => p.key));
+        Object.entries(inputsForStep).forEach(([key, value]) => {
+          if (!existingKeys.has(key) && value !== undefined && value !== '') {
+            updatedParams.push({
+              key,
+              label: key,
+              default_value: value,
+            });
+          }
+        });
+
+        return { ...(step as any), required_parameters: updatedParams } as Step;
+      });
+
+      const stepsForSave = stripSelectionsFromMedia(stepsWithDefaults as Step[]);
       const payload = {
         name: desiredName,
         request: {
           user_request: initialRequest || currentRequest || '',
-          refinement_requests: refinementRequests || [],
+          refinement_requests: [],
         },
-        steps: steps,
+        steps: stepsForSave,
         graph_spec: graphSpec || undefined,
         perform_uploads: true,
+        timeline: timelineState,
       } as any;
       // Try UPDATE first if we have an ID; if backend returns 404, fall back to CREATE
       let saved;
@@ -255,8 +989,75 @@ export default function WorkflowPage() {
       if (saved && saved.id) {
         useWorkflowStore.getState().setWorkflowId(saved.id);
         useWorkflowStore.getState().setWorkflowName(saved.name || desiredName);
-        // IMPORTANT: Do NOT overwrite local steps on manual save to preserve rich mask data
-        // and user edits. Backend may prune heavy payloads during upload.
+        try {
+          useWorkflowStore.getState().setHasPersistedData(true);
+          useWorkflowStore.getState().setHasUnsavedChanges(false);
+        } catch {}
+
+        // After a successful save with perform_uploads=true, the backend may offload
+        // /static/processed outputs to durable storage and rewrite media.url/serverFilePath
+        // while deleting the original local files. To avoid broken "View" links for
+        // already-executed steps, patch only media URLs from the saved workflow back
+        // into the in-memory steps while preserving rich mask/selection data.
+        try {
+          const savedStepsAny = (saved as any)?.steps;
+          if (Array.isArray(savedStepsAny) && savedStepsAny.length > 0) {
+            const currentSteps = steps as any[];
+            const mergedSteps = currentSteps.map((localStep: any) => {
+              try {
+                const sid = String(localStep?.id || '');
+                if (!sid) return localStep;
+                const savedStep = savedStepsAny.find((s: any) => String(s?.id || '') === sid);
+                if (!savedStep) return localStep;
+
+                const localMedia = Array.isArray(localStep.media) ? (localStep.media as any[]) : null;
+                const savedMedia = Array.isArray((savedStep as any).media) ? ((savedStep as any).media as any[]) : [];
+                if (!localMedia || savedMedia.length === 0) return localStep;
+
+                const savedByKey = new Map<string, any>();
+                for (const sm of savedMedia) {
+                  if (!sm) continue;
+                  const key = String(sm.id || sm.media_id || sm.serverFileId || sm.url || '').trim();
+                  if (!key) continue;
+                  if (!savedByKey.has(key)) savedByKey.set(key, sm);
+                }
+
+                const patchedMedia = localMedia.map((m: any, idx: number) => {
+                  const key = String(m?.id || m?.media_id || m?.serverFileId || m?.url || '').trim();
+                  let match = key ? savedByKey.get(key) : null;
+                  // Fallback: if no key-based match, align by index when possible.
+                  if (!match && idx < savedMedia.length) {
+                    match = savedMedia[idx];
+                  }
+                  if (!match) return m;
+                  const next = { ...m } as any;
+                  if (typeof match.url === 'string' && match.url) {
+                    next.url = match.url;
+                  }
+                  if (typeof match.serverFilePath === 'string' && match.serverFilePath) {
+                    next.serverFilePath = match.serverFilePath;
+                  }
+                  if ((match as any).storage_ref) {
+                    next.storage_ref = (match as any).storage_ref;
+                  }
+                  if (match.metadata && typeof match.metadata === 'object') {
+                    next.metadata = { ...(m.metadata || {}), ...(match.metadata || {}) };
+                  }
+                  return next;
+                });
+
+                return { ...localStep, media: patchedMedia } as Step;
+              } catch {
+                return localStep;
+              }
+            });
+
+            setWorkflowStoreSteps(mergedSteps as Step[]);
+          }
+        } catch (e) {
+          console.warn('[handleSaveWorkflow] Failed to patch media URLs from saved workflow:', e);
+        }
+
         setSaveMessage(workflowId ? 'Workflow saved successfully.' : 'Workflow updated successfully.');
         try {
           localStorage.setItem('generatedWorkflow', JSON.stringify(saved));
@@ -275,10 +1076,16 @@ export default function WorkflowPage() {
   // Autosave logic is now provided by useWorkflowAutosave()
 
   // Inpaint/ Upscale hooks
-  const { runInpaint, runUpscale } = useInpaint();
+  const { runInpaint, runUpscale, runTextToImage } = useInpaint();
+
+  // PlanV2 execution hook for action buttons
+  const { executeStep: executePlanV2Step, isExecuting: isPlanExecuting, error: planExecutionError } = usePlanV2Execution();
 
   // Selected step state for stepper sidebar layout
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  
+  // Track which prompt index is being hovered in the results panel (for glow effect on prompts)
+  const [hoveredPromptIndex, setHoveredPromptIndex] = useState<number | null>(null);
 
   // Auto-mask removed from MVP
 
@@ -321,15 +1128,16 @@ export default function WorkflowPage() {
     
     if (step.component_type === 'button_action') {
       try {
-        const hasBeforeAfterOutputs = Array.isArray((step as any).media) && ((step as any).media as any[]).some((m: any) => !!m?.before_url);
-        if (hasBeforeAfterOutputs) {
+        const hasOutputs = Array.isArray((step as any).media) && ((step as any).media as any[]).some((m: any) => !!(m?.before_url || m?.url));
+        if (hasOutputs) {
           const currentIdx = steps.findIndex(s => s.id === step.id);
           const nextConsumer = steps.slice(currentIdx + 1).find(s => (
             s.component_type === 'button_action' || s.component_type === 'download' || !!s.requires_editor_input
           ));
           if (nextConsumer) {
             const selectedCount = ((step as any).media as any[]).filter((m: any) => !!m?.selected).length;
-            if (selectedCount === 0) {
+            // For non-editor action steps, only enforce selection gating before the first successful run.
+            if (selectedCount === 0 && !completedSteps.has(step.id) && !step.requires_editor_input) {
               return false;
             }
           }
@@ -338,8 +1146,9 @@ export default function WorkflowPage() {
       if (completedSteps.has(step.id)) {
         return true;
       }
-      if (step.requires_editor_input && step.selections && step.selections.length > 0) {
-        return true;
+      if (step.requires_editor_input) {
+        // Editor-like button_action steps are complete once they have selections; no LLM validation gating.
+        return !!(step.selections && step.selections.length > 0);
       }
       if (step.title?.toLowerCase().includes('download') || step.title?.toLowerCase().includes('review')) {
         const hasStepMedia = Array.isArray((step as any).media) && (step as any).media.length > 0;
@@ -372,6 +1181,9 @@ export default function WorkflowPage() {
   };
 
   const disabledStepIds = useMemo(() => {
+    // Short-circuit: for now, do not disable any steps based on completion logic.
+    return new Set<string>();
+
     const disabledIds = new Set<string>();
     let foundIncomplete = false;
     
@@ -401,8 +1213,22 @@ export default function WorkflowPage() {
       }
     }
     
+    // Special-case: once any selections exist in the workflow, always allow the
+    // "Remove Background (AI)" step to be interactive, regardless of other
+    // completion heuristics. This ensures that closing the editor with
+    // selections immediately activates the Remove Background step.
+    // try {
+    //   const hasAnySelections = steps.some((s: any) => Array.isArray(s?.selections) && s.selections.length > 0);
+    //   if (hasAnySelections) {
+    //     const removeStep = steps.find(s => (s.title || '').toLowerCase().includes('remove background'));
+    //     if (removeStep) {
+    //       disabledIds.delete(removeStep.id);
+    //     }
+    //   }
+    // } catch {}
+
     return disabledIds;
-  }, [steps, stepUploadedMediaFiles, stepInputValues, completedSteps, nodeStatusById, stepNodeMap]);
+  }, [steps, stepUploadedMediaFiles, stepInputValues, completedSteps, nodeStatusById, stepNodeMap, validationResult]);
 
   // When node statuses are present, derive completedSteps from them to keep UI in sync with orchestrator
   useEffect(() => {
@@ -411,26 +1237,21 @@ export default function WorkflowPage() {
       setCompletedSteps(prevCompleted => {
         const next = new Set<string>();
         for (const s of steps) {
-          const ids = (stepNodeMap && stepNodeMap[s.id] && stepNodeMap[s.id].length > 0) ? stepNodeMap[s.id] : [s.id];
-          const allSuccess = ids.every(nid => nodeStatusById?.[nid] === 'success' || nodeStatusById?.[nid] === 'skipped');
-          const anyUndefined = ids.some(nid => nodeStatusById?.[nid] === undefined);
-          
-          if (allSuccess) {
-            next.add(s.id);
-          } else if (anyUndefined && prevCompleted.has(s.id)) {
-            // Preserve manually completed steps when node status is undefined
-            // This happens when steps were marked complete during execution but node statuses haven't updated yet
-            next.add(s.id);
-            console.log(`[completedSteps effect] Preserving manually completed step "${s.id}" (node status undefined)`);
-          } else {
-            // Special case: download/review steps with media should be considered complete
-            // even if node status isn't tracked (they're populated post-execution)
-            if (s.component_type === 'download' || s.title?.toLowerCase().includes('download') || s.title?.toLowerCase().includes('review')) {
-              const hasStepMedia = Array.isArray((s as any).media) && (s as any).media.length > 0;
-              const storeMediaCount = stepUploadedMediaFiles[s.id] ? Object.keys(stepUploadedMediaFiles[s.id]).length : 0;
-              if (hasStepMedia || storeMediaCount > 0) {
-                next.add(s.id);
-                console.log(`[completedSteps effect] Marking download/review step "${s.id}" as complete due to media presence`);
+          const ids = (stepNodeMap && stepNodeMap[s.id]) || [];
+          if (ids.length > 0) {
+            const allSuccess = ids.every(nid => nodeStatusById?.[nid] === 'success' || nodeStatusById?.[nid] === 'skipped');
+            if (allSuccess) {
+              next.add(s.id);
+            } else {
+              // Special case: download/review steps with media should be considered complete
+              // even if node status isn't tracked (they're populated post-execution)
+              if (s.component_type === 'download' || s.title?.toLowerCase().includes('download') || s.title?.toLowerCase().includes('review')) {
+                const hasStepMedia = Array.isArray((s as any).media) && (s as any).media.length > 0;
+                const storeMediaCount = stepUploadedMediaFiles[s.id] ? Object.keys(stepUploadedMediaFiles[s.id]).length : 0;
+                if (hasStepMedia || storeMediaCount > 0) {
+                  next.add(s.id);
+                  console.log(`[completedSteps effect] Marking download/review step "${s.id}" as complete due to media presence`);
+                }
               }
             }
           }
@@ -476,13 +1297,19 @@ export default function WorkflowPage() {
   const selectedMediaFilesForStep = useMemo(() => {
     if (!selectedStep) return [] as UploadedMediaFile[];
     const s: any = selectedStep as any;
+    // Do not show any results in the right-hand Results panel for editor
+    // steps. The editor operates on input media only; its own "results" are
+    // masks/selections, not new artifacts.
+    if (s.component_type === 'editor' && !(s.media && Array.isArray(s.media) && s.media.length > 0)) {
+      return [] as UploadedMediaFile[];
+    }
     if (s.media && Array.isArray(s.media) && s.media.length > 0) {
       return s.media.map((m: any) => ({
         id: m.id || m.name,
-        file: new File([], m.name, { type: m.type }),
+        file: new File([], m.name, { type: inferMimeTypeFromMedia(m) }),
         url: m.url,
         name: m.name,
-        type: m.type,
+        type: inferMimeTypeFromMedia(m),
         serverFilePath: m.serverFilePath,
         before_url: m.before_url,
         gen_group: (m as any)?.gen_group,
@@ -505,24 +1332,34 @@ export default function WorkflowPage() {
 
   useEffect(() => {
     const errors: Record<string, string> = {};
-    for (let i = 0; i < steps.length; i++) {
-      const step = steps[i];
-      const isBeforeAfterStep = step.component_type === 'button_action' && Array.isArray((step as any).media) && ((step as any).media as any[]).some((m: any) => !!m?.before_url);
-      if (isBeforeAfterStep) {
-        const media = Array.isArray((step as any).media) ? ((step as any).media as any[]) : [];
-        const hasOutputs = media.some((m: any) => !!(m as any)?.before_url);
-        const hasSelections = media.some((m: any) => (m as any)?.selected === true);
-        const nextConsumer = steps.slice(i + 1).find(s => (
-          s.component_type === 'button_action' || s.component_type === 'download' || !!s.requires_editor_input
-        ));
-        if (hasOutputs && !hasSelections && nextConsumer) {
-          errors[step.id] = 'Please select at least one generated image to continue.';
-        }
+    // Find the first Download step (where we surface the selection requirement)
+    const downloadIdx = steps.findIndex(s => s.component_type === 'download');
+    if (downloadIdx !== -1) {
+      // Consider only steps before the Download step
+      const preDownloadSteps = steps.slice(0, downloadIdx);
+      // Any generation outputs present across steps?
+      const hasAnyOutputs = preDownloadSteps.some((st) => (
+        st.component_type === 'button_action' &&
+        Array.isArray((st as any).media) &&
+        ((st as any).media as any[]).some((m: any) => !!(m?.before_url || m?.url))
+      ));
+      // Any selections made across any generated outputs in those steps?
+      const hasAnySelections = preDownloadSteps.some((st) => {
+        if (!(st.component_type === 'button_action' && Array.isArray((st as any).media))) return false;
+        const media = ((st as any).media as any[]) || [];
+        const stepHasOutputs = media.some((m: any) => !!(m?.before_url || m?.url));
+        if (!stepHasOutputs) return false;
+        return media.some((m: any) => (m as any)?.selected === true);
+      });
+      // Only show the warning if there are outputs but no selections anywhere before Download
+      if (hasAnyOutputs && !hasAnySelections) {
+        const downloadStepId = steps[downloadIdx].id;
+        errors[downloadStepId] = 'Please select at least one generated image to continue.';
       }
     }
     setValidationErrors(errors);
   }, [steps]);
-  
+
   const handleReset = () => {
     const { clearAllSelections } = useSelectionStore.getState(); // Changed to clearAllSelections
     const { clearMedia } = useMediaStore.getState();
@@ -530,40 +1367,157 @@ export default function WorkflowPage() {
     clearAllSelections(); // Changed to clearAllSelections
     clearMedia();
   }
+
+  const handleClearWorkflowData = () => {
+    if (!steps || steps.length === 0) return;
+    const confirmed = typeof window !== 'undefined'
+      ? window.confirm('This will remove all uploaded media, generated outputs, and masks for this workflow. This cannot be undone. Continue?')
+      : true;
+    if (!confirmed) return;
+
+    setIsClearing(true);
+    setSaveError(null);
+    setSaveMessage(null);
+
+    handleReset();
+
+    const currentSteps = useWorkflowStore.getState().steps || [];
+    const cleanedSteps: Step[] = (currentSteps || []).map((step: any) => {
+      const s: any = { ...step };
+      if (Array.isArray(s.media)) {
+        s.media = [];
+      }
+      if (Array.isArray(s.selections)) {
+        s.selections = [];
+      }
+      if ('preloaded_editor_selections' in s) {
+        s.preloaded_editor_selections = [];
+      }
+      return s as Step;
+    });
+
+    useWorkflowStore.getState().setSteps(cleanedSteps);
+    try {
+      clearStepSpecificData();
+    } catch {}
+
+    if (workflowId) {
+      (async () => {
+        try {
+          await clearWorkflowData(workflowId);
+          try {
+            setHasPersistedData(false);
+          } catch {}
+          setSaveMessage('Workflow data cleared.');
+        } catch (e: any) {
+          console.error('[handleClearWorkflowData] Failed to clear workflow data:', e);
+          setSaveError(e?.message || 'Failed to clear workflow data.');
+        } finally {
+          setIsClearing(false);
+          setTimeout(() => setSaveMessage(null), 3000);
+        }
+      })();
+    } else {
+      try {
+        setHasPersistedData(false);
+      } catch {}
+      setIsClearing(false);
+      setSaveMessage('Workflow data cleared.');
+      setTimeout(() => setSaveMessage(null), 3000);
+    }
+  };
   
   // Load workflow by ID from URL if present to avoid re-creating/saving duplicates
   useEffect(() => {
     // Do not attempt to fetch when the URL param is the sentinel 'new'
     if (!workflowIdFromUrl || workflowIdFromUrl === 'new') return;
     // Guard against StrictMode double-invoke and duplicate initializations
-    if (hasInitializedRef.current) return;
     let cancelled = false;
-    (async () => {
-      try {
-        const wf = await getWorkflow(workflowIdFromUrl);
-        if (cancelled) return;
-        if (wf && wf.id) {
-          // Derive a safe workflow name and request when request may be structured
-          const rawReq: any = (wf as any).request;
-          const fallbackName = typeof rawReq === 'string' ? rawReq : (rawReq && typeof rawReq === 'object' && typeof rawReq.user_request === 'string' ? rawReq.user_request : 'Workflow');
-          loadInitialWorkflow({
-            workflowId: wf.id,
-            workflowName: (wf as any).name || (wf as any).workflow_name || fallbackName,
-            request: rawReq || '',
-            steps: (wf as any).steps || [],
-          });
-          try {
-            localStorage.setItem('generatedWorkflow', JSON.stringify(wf));
-          } catch {}
-          hasInitializedRef.current = true;
+    
+    // Clear any previous load error before starting a new fetch
+    setWorkflowLoadError(null);
+    setIsLoadingFromDb(true);
+    getWorkflow(workflowIdFromUrl)
+      .then((wf) => {
+        if (cancelled || !wf || !wf.id) return;
+        // Derive a safe workflow name and request when request may be structured
+        const rawReq: any = (wf as any).request;
+        const fallbackName = typeof rawReq === 'string'
+          ? rawReq
+          : (rawReq && typeof rawReq === 'object' && typeof rawReq.user_request === 'string'
+            ? rawReq.user_request
+            : 'Workflow');
+        loadInitialWorkflow({
+          workflowId: wf.id,
+          workflowName: (wf as any).name || (wf as any).workflow_name || fallbackName,
+          request: rawReq || '',
+          steps: (wf as any).steps || [],
+          options: { preserveMediaAndSelections: true },
+        });
+        setStepExecutionStatus({});
+        setCompletedSteps(new Set());
+        try {
+          const incomingTimeline = (wf as any).timeline;
+          setTimelineState(incomingTimeline && typeof incomingTimeline === 'object' ? incomingTimeline : createDefaultTimeline());
+        } catch {
+          setTimelineState(createDefaultTimeline());
         }
-      } catch (e) {
-        console.error('Failed to fetch workflow by id:', e);
-      }
-    })();
+        // Rebuild the uploaded media pool for upload steps from persisted step.media
+        try {
+          const store = useWorkflowStore.getState();
+          const currentSteps = store.steps || [];
+          currentSteps.forEach((s: any) => {
+            if (s && s.component_type === 'upload' && Array.isArray(s.media) && s.media.length > 0) {
+              const mapped: UploadedMediaFile[] = (s.media as any[]).map((m: any) => {
+                const resolvedUrl = m.url || m.serverFilePath || m.uri || '';
+                return {
+                  id: m.id || m.serverFileId || m.url || m.serverFilePath || m.uri,
+                  file: undefined as any,
+                  url: resolvedUrl,
+                  name: m.name || m.original_filename || m.id || 'Upload',
+                  type: m.type || 'image',
+                  serverFilePath: m.serverFilePath || m.url || m.uri,
+                  serverFileId: m.serverFileId || m.id || m.url || m.serverFilePath || m.uri,
+                  storage_ref: m.storage_ref || m.metadata?.storage_ref,
+                  metadata: m.metadata || {},
+                };
+              });
+              if (mapped.length > 0) {
+                store.addUploadedMediaFiles(s.id, mapped);
+              }
+            }
+          });
+        } catch (e) {
+          console.warn('[WorkflowPage] Failed to rebuild upload media pool from steps:', e);
+        }
+        // Set graph_spec if available
+        if ((wf as any).graph_spec) {
+          setGraphSpec((wf as any).graph_spec);
+          setGraphSpecStore((wf as any).graph_spec);
+        }
+        try {
+          localStorage.setItem('generatedWorkflow', JSON.stringify(wf));
+        } catch {}
+        hasInitializedRef.current = true;
+        setIsLoadingFromDb(false);
+      })
+      .catch((e: any) => {
+        setIsLoadingFromDb(false);
+        if (cancelled) return;
+        // If the workflow was deleted or does not exist, mark notFound so we
+        // can render a friendly message instead of showing a dev error overlay.
+        if (e && typeof e.status === 'number' && e.status === 404) {
+          setNotFound(true);
+          hasInitializedRef.current = true;
+        } else {
+          const msg = (e && (e.message || (e.body && e.body.detail) || e.detail)) || 'Failed to load workflow. Please check your connection and try again.';
+          setWorkflowLoadError(String(msg));
+        }
+      });
+
     return () => { cancelled = true };
   }, [workflowIdFromUrl, loadInitialWorkflow]);
-  
+
   useEffect(() => {
     // Guard against StrictMode double-mount and duplicate initialization
     if (hasInitializedRef.current) return;
@@ -573,7 +1527,6 @@ export default function WorkflowPage() {
     }
     // First check if there's a pre-generated workflow from the homepage
     const generatedWorkflow = localStorage.getItem('generatedWorkflow');
-    
     if (generatedWorkflow && !initialRequest && steps.length === 0) {
       try {
         const workflowData = JSON.parse(generatedWorkflow);
@@ -586,8 +1539,17 @@ export default function WorkflowPage() {
             workflowId: workflowData.id || 'workflow_' + Date.now(),
             workflowName: workflowData.name || 'Generated Workflow',
             request: workflowData.request || '',
-            steps: workflowData.steps
+            steps: workflowData.steps || [],
+            options: { preserveMediaAndSelections: true },
           });
+          setStepExecutionStatus({});
+          setCompletedSteps(new Set());
+          try {
+            const incomingTimeline = (workflowData as any).timeline;
+            setTimelineState(incomingTimeline && typeof incomingTimeline === 'object' ? incomingTimeline : createDefaultTimeline());
+          } catch {
+            setTimelineState(createDefaultTimeline());
+          }
           
           // Clear the stored workflow after loading to prevent re-loading on refresh
           localStorage.removeItem('generatedWorkflow');
@@ -610,8 +1572,8 @@ export default function WorkflowPage() {
               }
 
               if (storedActiveMedia) {
-                const parsedActiveMedia = JSON.parse(storedActiveMedia) as { stepId: string; mediaId: string | null } | null;
-                if (parsedActiveMedia && parsedActiveMedia.stepId && parsedActiveMedia.mediaId && 
+                const parsedActiveMedia = JSON.parse(storedActiveMedia) as { stepId: string; mediaId: string };
+                if (parsedActiveMedia.stepId && parsedActiveMedia.mediaId && 
                     parsedStepMedia[parsedActiveMedia.stepId]?.[parsedActiveMedia.mediaId]) {
                   setActiveMedia(parsedActiveMedia.stepId, parsedActiveMedia.mediaId);
                 }
@@ -684,188 +1646,7 @@ export default function WorkflowPage() {
     }
   }, [initialRequest, steps, setCurrentRequest, fetchNewWorkflowPlan, loadInitialWorkflow, addUploadedMediaFiles, setActiveMedia, workflowIdFromUrl]);
 
-  useEffect(() => {
-    console.log('[WorkflowPage] Editor media file:', editorMediaFile);
-    console.log('[WorkflowPage] Active Media:', activeMedia);
-  }, [editorMediaFile, activeMedia]);
-
-  useEffect(() => {
-    if (autoRefineSelectionsTriggeredRef.current) return;
-    if (hasExecuted) return;
-    const intent = (initialRequest || currentRequest || '').toLowerCase();
-    const isRemoval = ['remove', 'remove subject', 'remove object', 'erase', 'cut out', 'cutout', 'remove background'].some(k => intent.includes(k));
-    if (!isRemoval) return;
-    let uploadCount = 0;
-    steps.filter(s => s.component_type === 'upload').forEach(s => {
-      const m = stepUploadedMediaFiles[s.id] || {};
-      uploadCount += Object.keys(m).length;
-    });
-    if (uploadCount <= 5) return;
-    const hasEditor = steps.some(s => (s.requires_editor_input === true) && (((s.editor_mode || '') + '').toLowerCase() === 'foreground_selection' || ((s.title || '') + '').toLowerCase().includes('selection')));
-    if (hasEditor) { autoRefineSelectionsTriggeredRef.current = true; return; }
-    const mediaContexts: UploadedMediaContext[] = [] as any;
-    Object.values(stepUploadedMediaFiles).forEach(stepMedia => {
-      Object.values(stepMedia).forEach((uploadedFile: any) => {
-        if (uploadedFile.serverFilePath && uploadedFile.metadata) {
-          mediaContexts.push({
-            source_step_id: steps.find(s => s.component_type === 'upload' && stepUploadedMediaFiles[s.id]?.[uploadedFile.id])?.id || '',
-            file_path_on_server: uploadedFile.serverFilePath,
-            original_file_name: uploadedFile.name,
-            media_type: uploadedFile.type,
-            width: uploadedFile.metadata.width,
-            height: uploadedFile.metadata.height,
-          } as any);
-        }
-      });
-    });
-    const minimalSteps = steps
-      .map((s) => ({
-        id: s.id,
-        title: s.title,
-        description: s.description,
-        component_type: s.component_type,
-        required_parameters: Array.isArray(s.required_parameters) ? s.required_parameters : [],
-        requires_editor_input: s.requires_editor_input ?? undefined,
-        editor_mode: s.editor_mode ?? undefined,
-        editor_prompt: s.editor_prompt ?? undefined,
-        preloaded_editor_selections: (s as any).preloaded_editor_selections ?? undefined,
-        supports_manual_mask_creation: (s as any).supports_manual_mask_creation ?? undefined,
-      }));
-    (async () => {
-      const rr = 'For this large batch removal, after upload insert: Make Selection on Exemplar (editor foreground_selection), then Remove subject/object (button_action with preview), then AI Fill Settings, Fill or Replace Background (AI), and Download. Keep existing steps and order logical.';
-      try {
-        const refinedWorkflow = await refineWorkflow({
-          original_task: initialRequest || currentRequest || '',
-          refinement_request: rr,
-          current_workflow_steps: minimalSteps as any,
-          media_contexts: mediaContexts,
-          previous_graph_spec: graphSpec || undefined,
-        } as any);
-        if (refinedWorkflow && refinedWorkflow.steps) {
-          setWorkflowStoreSteps(refinedWorkflow.steps || []);
-          if ((refinedWorkflow as any).graph_spec) {
-            setGraphSpec((refinedWorkflow as any).graph_spec);
-            try { mergeGraphSpec((refinedWorkflow as any).graph_spec); } catch {}
-          }
-          autoRefineSelectionsTriggeredRef.current = true;
-        }
-      } catch {}
-    })();
-  }, [steps, stepUploadedMediaFiles, initialRequest, currentRequest, hasExecuted, graphSpec, mergeGraphSpec, setGraphSpec, setWorkflowStoreSteps]);
-
-  const handlePrimaryAction = async () => {
-    if (workflowAction === 'create') {
-      await handleNewWorkflowRequest();
-    } else {
-      await handleRefineWorkflowRequest();
-    }
-  };
-
-  const handleRefineWorkflowRequest = async () => {
-    if (!currentRequest.trim() || refiningRef.current) return;
-
-    // Guard: Block refinement after execution -> show confirmation modal instead
-    if (useWorkflowStore.getState().hasExecuted) {
-      setConfirmRestartOpen(true);
-      return;
-    }
-
-    useWorkflowStore.setState({ isLoading: true, error: null });
-    setErrorSuggestions([]);
-    refiningRef.current = true;
-
-    // Consolidate media contexts from all upload steps
-    const mediaContexts: UploadedMediaContext[] = [];
-    Object.values(stepUploadedMediaFiles).forEach(stepMedia => {
-      Object.values(stepMedia).forEach((uploadedFile: any) => {
-        if (uploadedFile.serverFilePath && uploadedFile.metadata) {
-          mediaContexts.push({
-            source_step_id: steps.find((s: Step) => s.component_type === 'upload' && (stepUploadedMediaFiles as any)[s.id]?.[uploadedFile.id])?.id || '',
-            file_path_on_server: uploadedFile.serverFilePath,
-            original_file_name: uploadedFile.name,
-            media_type: uploadedFile.type,
-            width: uploadedFile.metadata.width,
-            height: uploadedFile.metadata.height,
-          });
-        }
-      });
-    });
-
-    try {
-      const minimalSteps = steps
-        .map((s) => ({
-          id: s.id,
-          title: s.title,
-          description: s.description,
-          component_type: s.component_type,
-          required_parameters: Array.isArray(s.required_parameters) ? s.required_parameters : [],
-          requires_editor_input: s.requires_editor_input ?? undefined,
-          editor_mode: s.editor_mode ?? undefined,
-          editor_prompt: s.editor_prompt ?? undefined,
-          preloaded_editor_selections: (s as any).preloaded_editor_selections ?? undefined,
-          supports_manual_mask_creation: (s as any).supports_manual_mask_creation ?? undefined,
-        }));
-
-      addRefinementRequest(currentRequest);
-      const refinedWorkflow = await refineWorkflow({
-        original_task: initialRequest || currentRequest || '',
-        refinement_request: currentRequest,
-        current_workflow_steps: minimalSteps as any,
-        media_contexts: mediaContexts,
-        previous_graph_spec: graphSpec || undefined,
-      } as any);
-
-      if (refinedWorkflow && (refinedWorkflow as any).graph_spec) {
-        setGraphSpec((refinedWorkflow as any).graph_spec);
-        try { mergeGraphSpec((refinedWorkflow as any).graph_spec); } catch {}
-        try {
-          const g = (refinedWorkflow as any).graph_spec;
-          const n = Array.isArray(g?.graph?.nodes) ? g.graph.nodes.length : 0;
-          const e = Array.isArray(g?.graph?.edges) ? g.graph.edges.length : 0;
-          console.log(`[WorkflowPage] Refine returned graph_spec with ${n} node(s).`);
-        } catch {}
-      }
-
-      if (refinedWorkflow && refinedWorkflow.steps) {
-        setWorkflowStoreSteps(refinedWorkflow.steps || []);
-        useWorkflowStore.setState({ isLoading: false });
-        // Persist refined steps + graph to DB immediately to avoid empty graph_spec rows
-        try {
-          const wfId = useWorkflowStore.getState().workflowId;
-          if (wfId) {
-            const desiredName = (useWorkflowStore.getState().workflowName || 'Untitled Workflow');
-            await updateWorkflow(wfId, {
-              name: desiredName,
-              request: {
-                user_request: initialRequest || '',
-                refinement_requests: useWorkflowStore.getState().refinementRequests || [],
-              },
-              steps: refinedWorkflow.steps,
-              graph_spec: (refinedWorkflow as any).graph_spec || graphSpec || {},
-              perform_uploads: false,
-            } as any);
-          }
-        } catch (e) {
-          console.warn('[WorkflowPage] Autosave after refine failed:', e);
-        }
-      } else if ((refinedWorkflow as any)?.success === true) {
-        // Success but no steps provided, keep current steps and just store graph
-        useWorkflowStore.setState({ isLoading: false });
-      } else if (refinedWorkflow && (refinedWorkflow as any).reason) { // WorkflowGenerationFailed
-        useWorkflowStore.setState({ error: (refinedWorkflow as any).reason, isLoading: false });
-        if ((refinedWorkflow as any).suggestions) {
-          setErrorSuggestions((refinedWorkflow as any).suggestions);
-        }
-      } else {
-        throw new Error('Invalid response from workflow refinement');
-      }
-    } catch (error: any) {
-      console.error("Error refining workflow:", error);
-      useWorkflowStore.setState({ error: error.message || 'Failed to refine workflow.', isLoading: false });
-    } finally {
-      refiningRef.current = false;
-    }
-  };
+  // Debug logs removed - they were cluttering console with null values on mount
 
   const handleNewWorkflowRequest = async () => {
     if (currentRequest.trim()) {
@@ -886,6 +1667,10 @@ export default function WorkflowPage() {
     }
   };
 
+  const handlePrimaryAction = async () => {
+    await handleNewWorkflowRequest();
+  };
+
   // The erroneously inserted handleEditStep function is removed. The correct one is below, which sets editingStepId.
   // The actual editor opening is handled by the 'openEditor' function passed to StepCard's onEdit prop.
   const handleSaveStep = (stepId: string, newTitle: string, newDescription: string) => {
@@ -898,12 +1683,880 @@ export default function WorkflowPage() {
   };
 
   const handleDeleteStep = (stepId: string) => {
+    const target = steps.find(step => step.id === stepId);
     const updatedSteps = steps.filter(step => step.id !== stepId);
+    const isUploadStep = target?.component_type === 'upload';
+    const currentCase = classifyWorkflowCaseFromSteps(steps || []);
+    if (!isUploadStep && currentCase && !classifyWorkflowCaseFromSteps(updatedSteps)) {
+      alert('Step currently not supported by this workflow, please create a new workflow around this step.');
+      return;
+    }
     setWorkflowStoreSteps(updatedSteps);
     if (editingStepId === stepId) {
       setEditingStepId(null)
     }
+    setGraphDirty(true);
+    // Persist deletion to Supabase
+    if (workflowId) {
+      autoSaveGeneratedWorkflow({ steps: updatedSteps });
+    }
   }
+
+  type SidebarAddStepKind =
+    | 'upload'
+    | 'analyze_video'
+    | 'generate'
+    | 'style'
+    | 'editor'
+    | 'upscale'
+    | 'video_generate'
+    | 'video_style'
+    | 'video_lipsync'
+    | 'video_character_replace'
+    | 'auto_caption'
+    | 'tts'
+    | 'download';
+
+  const handleAddStep = (kind: SidebarAddStepKind) => {
+    if (isTemplateWorkflow) {
+      alert('Step currently not supported by this workflow, please create a new workflow around this step.');
+      return;
+    }
+    // Prevent multiple download steps for now
+    if (kind === 'download' && steps.some(s => s.component_type === 'download')) {
+      return;
+    }
+
+    if (kind === 'analyze_video' && steps.length > 0 && isAnalyzeVideoStep(steps[steps.length - 1])) {
+      return;
+    }
+
+    // Enforce singleton core generation/stylization steps per workflow.
+    const singletonKinds: SidebarAddStepKind[] = ['generate', 'style', 'video_generate', 'video_style', 'video_lipsync', 'video_character_replace'];
+    if (singletonKinds.includes(kind)) {
+      const exists = steps.some((s: Step) => {
+        const title = (s.title || '').toLowerCase();
+        const id = (s.id || '').toLowerCase();
+        if (kind === 'generate') {
+          // Image generate (txt2img) – avoid matching video generates
+          if (title.includes('generate images') && !title.includes('video')) return true;
+          if (id.includes('generate') && !id.includes('video')) return true;
+          return false;
+        }
+        if (kind === 'style') {
+          if (title.includes('apply styles')) return true;
+          if (title.includes('style') && !title.includes('video')) return true;
+          if (id.includes('style') && !id.includes('video')) return true;
+          return false;
+        }
+        if (kind === 'video_generate') {
+          if (title.includes('generate video')) return true;
+          if (id.includes('video_generate')) return true;
+          return false;
+        }
+        if (kind === 'video_style') {
+          if (title.includes('style video')) return true;
+          if (id.includes('video_style')) return true;
+          return false;
+        }
+        if (kind === 'video_lipsync') {
+          if (title.includes('lip sync') || title.includes('lipsync')) return true;
+          if (id.includes('video_lipsync')) return true;
+          return false;
+        }
+        if (kind === 'video_character_replace') {
+          if (title.includes('character replacement')) return true;
+          if (id.includes('video_character_replace')) return true;
+          return false;
+        }
+        return false;
+      });
+
+      if (exists) {
+        return;
+      }
+    }
+
+    let newStep: Step | undefined;
+    const newId = `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+    if (kind === 'upload') {
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('upload'),
+        description: getCanonicalStepDescription('upload'),
+        component_type: 'upload',
+        required_parameters: [],
+        allowed_file_types: ['image'],
+        max_files: 8,
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'analyze_video') {
+      const previousMediaSource = [...steps].reverse().find((st) => st.component_type === 'upload');
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('analyze_video'),
+        description: getCanonicalStepDescription('analyze_video'),
+        component_type: 'button_action',
+        required_parameters: [
+          { key: 'brand_description', label: 'Brand & Offer Description', default_value: '' },
+          { key: 'target_audience', label: 'Target Audience', default_value: '' },
+          { key: 'max_scenes', label: 'Max Scenes', default_value: '20' },
+        ],
+        media_source_step_id: previousMediaSource ? previousMediaSource.id : undefined,
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'generate') {
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('generate'),
+        description: getCanonicalStepDescription('generate'),
+        component_type: 'button_action',
+        required_parameters: [
+          { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+          { key: 'model_id', label: 'Model', default_value: 'bytedance/seedream-4' },
+          { key: 'prompt', label: 'Prompt', default_value: '' },
+        ],
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'style') {
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('style'),
+        description: getCanonicalStepDescription('style'),
+        component_type: 'button_action',
+        required_parameters: [
+          { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+          { key: 'model_id', label: 'Model', default_value: 'bytedance/seedream-4' },
+          { key: 'prompt', label: 'Prompt', default_value: '' },
+        ],
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'video_generate') {
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('video_generate'),
+        description: getCanonicalStepDescription('video_generate'),
+        component_type: 'button_action',
+        media_type: 'video',
+        required_parameters: [
+          { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+          { key: 'model_id', label: 'Model', default_value: 'google/veo-3.1-fast' },
+          { key: 'prompt', label: 'Prompt', default_value: '' },
+        ],
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'video_style') {
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('video_style'),
+        description: getCanonicalStepDescription('video_style'),
+        component_type: 'button_action',
+        media_type: 'video',
+        required_parameters: [
+          { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+          { key: 'model_id', label: 'Model', default_value: 'wan-video/wan-2.5-i2v-fast' },
+          { key: 'prompt', label: 'Prompt', default_value: '' },
+        ],
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'video_lipsync') {
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('video_lipsync'),
+        description: getCanonicalStepDescription('video_lipsync'),
+        component_type: 'button_action',
+        media_type: 'video',
+        required_parameters: [
+          { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+          { key: 'model_id', label: 'Model', default_value: 'kwaivgi/kling-lip-sync' },
+          { key: 'prompt', label: 'Prompt', default_value: '' },
+        ],
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'video_character_replace') {
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('video_character_replace'),
+        description: getCanonicalStepDescription('video_character_replace'),
+        component_type: 'button_action',
+        media_type: 'video',
+        required_parameters: [
+          { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+          { key: 'model_id', label: 'Model', default_value: 'kwaivgi/kling-v2.6-motion-control' },
+          { key: 'prompt', label: 'Prompt', default_value: '' },
+        ],
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'auto_caption') {
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('auto_caption'),
+        description: getCanonicalStepDescription('auto_caption'),
+        component_type: 'button_action',
+        media_type: 'video',
+        required_parameters: [
+          { key: 'provider_id', label: 'Provider ID', default_value: 'replicate' },
+          {
+            key: 'model_id',
+            label: 'Model ID',
+            default_value:
+              'shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504',
+          },
+        ],
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'editor') {
+      // Editor-only step: opens the image editor for selections/masks
+      const previousUpload = [...steps].reverse().find(st => st.component_type === 'upload');
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('editor'),
+        description: getCanonicalStepDescription('editor'),
+        component_type: 'button_action',
+        required_parameters: [],
+        requires_editor_input: true,
+        editor_mode: 'foreground_selection',
+        editor_prompt: 'Draw a selection around the subject or object to keep or remove.',
+        media_source_step_id: previousUpload ? previousUpload.id : undefined,
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'upscale') {
+      // AI-powered image upscaling
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('upscale'),
+        description: getCanonicalStepDescription('upscale'),
+        component_type: 'button_action',
+        required_parameters: [
+          { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+          { key: 'model_id', label: 'Model', default_value: 'philz1337x/clarity-upscaler' },
+        ],
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'tts') {
+      // Voice text-to-speech generation (no uploads required)
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('tts'),
+        description: getCanonicalStepDescription('tts'),
+        component_type: 'button_action',
+        media_type: 'audio',
+        required_parameters: [
+          { key: 'voice_id', label: 'Voice ID', default_value: '' },
+          { key: 'model_id', label: 'Model ID', default_value: 'eleven_multilingual_v2' },
+          { key: 'text', label: 'Script', default_value: '' },
+        ],
+        origin: 'manual',
+      } as Step;
+    } else if (kind === 'download') {
+      // download
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('download'),
+        description: getCanonicalStepDescription('download'),
+        component_type: 'download',
+        required_parameters: [],
+        origin: 'manual',
+      } as Step;
+    }
+
+    if (newStep) {
+      const updatedSteps = [...steps, newStep];
+      const isUploadStep = newStep.component_type === 'upload';
+      const currentCase = classifyWorkflowCaseFromSteps(steps || []);
+      if (!isUploadStep && currentCase && !classifyWorkflowCaseFromSteps(updatedSteps)) {
+        alert('Step currently not supported by this workflow, please create a new workflow around this step.');
+        return;
+      }
+      setWorkflowStoreSteps(updatedSteps);
+      setGraphDirty(true);
+      // Persist new step to Supabase
+      if (workflowId) {
+        autoSaveGeneratedWorkflow({ steps: updatedSteps });
+      }
+    }
+  };
+
+  const handleMoveStepUp = (stepId: string) => {
+    const idx = steps.findIndex(s => s.id === stepId);
+    if (idx <= 0) return;
+    const reordered = [...steps];
+    const tmp = reordered[idx - 1];
+    reordered[idx - 1] = reordered[idx];
+    reordered[idx] = tmp;
+    const movedStep = steps[idx];
+    const isUploadStep = movedStep?.component_type === 'upload';
+    const currentCase = classifyWorkflowCaseFromSteps(steps || []);
+    if (!isUploadStep && currentCase && !classifyWorkflowCaseFromSteps(reordered)) {
+      alert('Step currently not supported by this workflow, please create a new workflow around this step.');
+      return;
+    }
+    setWorkflowStoreSteps(reordered);
+    setGraphDirty(true);
+    // Persist reorder to Supabase
+    if (workflowId) {
+      autoSaveGeneratedWorkflow({ steps: reordered });
+    }
+  };
+
+  const handleMoveStepDown = (stepId: string) => {
+    const idx = steps.findIndex(s => s.id === stepId);
+    if (idx === -1 || idx >= steps.length - 1) return;
+    const reordered = [...steps];
+    const tmp = reordered[idx + 1];
+    reordered[idx + 1] = reordered[idx];
+    reordered[idx] = tmp;
+    const movedStep = steps[idx];
+    const isUploadStep = movedStep?.component_type === 'upload';
+    const currentCase = classifyWorkflowCaseFromSteps(steps || []);
+    if (!isUploadStep && currentCase && !classifyWorkflowCaseFromSteps(reordered)) {
+      alert(
+        'This change would make the workflow structure unsupported. For now you can only reorder steps if the workflow stays within a supported pattern.',
+      );
+      return;
+    }
+    setWorkflowStoreSteps(reordered);
+    setGraphDirty(true);
+    // Persist reorder to Supabase
+    if (workflowId) {
+      autoSaveGeneratedWorkflow({ steps: reordered });
+    }
+  };
+
+  const handleReorderSteps = (reordered: Step[]) => {
+    if (!Array.isArray(reordered) || reordered.length !== steps.length) return;
+    const currentIds = new Set((steps || []).map(s => s.id));
+    const reorderedIds = new Set((reordered || []).map(s => s.id));
+    if (currentIds.size !== reorderedIds.size) return;
+    for (const id of currentIds) {
+      if (!reorderedIds.has(id)) return;
+    }
+    const nonUploadCurrent = (steps || []).filter(s => s.component_type !== 'upload');
+    const nonUploadReordered = (reordered || []).filter(s => s.component_type !== 'upload');
+    const sameCoreOrder =
+      nonUploadCurrent.length === nonUploadReordered.length &&
+      nonUploadCurrent.every((s, idx) => s.id === nonUploadReordered[idx].id);
+
+    const currentCase = classifyWorkflowCaseFromSteps(steps || []);
+    if (!sameCoreOrder && currentCase && !classifyWorkflowCaseFromSteps(reordered)) {
+      alert('Step currently not supported by this workflow, please create a new workflow around this step.');
+      return;
+    }
+
+    setWorkflowStoreSteps(reordered);
+    setGraphDirty(true);
+    if (workflowId) {
+      autoSaveGeneratedWorkflow({ steps: reordered });
+    }
+  };
+
+  const isAnalyzeVideoStep = (step?: Step | null): boolean => {
+    try {
+      if (!step || step.component_type !== 'button_action') return false;
+      const req = Array.isArray((step as any)?.required_parameters) ? ((step as any).required_parameters as any[]) : [];
+      const keys = new Set(req.map((p: any) => String(p?.key || '')).filter(Boolean));
+      return keys.has('max_scenes') && (keys.has('brand_description') || keys.has('target_audience'));
+    } catch {
+      return false;
+    }
+  };
+
+  const buildWorkflowSpecFromSteps = (): WorkflowSpecPayload | null => {
+    const stateNow = useWorkflowStore.getState() as any;
+    const stepsNow: Step[] = Array.isArray(stateNow?.steps) ? (stateNow.steps as Step[]) : (steps || []);
+    const stepInputValuesNow: Record<string, any> = (stateNow?.stepInputValues as any) || (stepInputValues as any) || {};
+
+    const sourceSteps = (stepsNow || []).filter(s => {
+      const title = (s.title || '').toLowerCase();
+      if (title.includes('execute workflow') || title === 'execute') return false;
+      return true;
+    });
+
+    if (sourceSteps.length === 0) return null;
+
+    const specSteps: WorkflowStepSpecPayload[] = [];
+
+    const inferSpecKindForStep = (step: Step, index: number, allSteps: Step[]): WorkflowStepKind => {
+      const title = (step.title || '').toLowerCase();
+      const desc = (step.description || '').toLowerCase();
+      const idLower = (step.id || '').toLowerCase();
+      const hasUploadBefore = allSteps.slice(0, index).some((s) => s.component_type === 'upload');
+      const isCharacterReplacement =
+        title.includes('character replacement') ||
+        idLower.includes('video_character_replace') ||
+        desc.includes('character replacement');
+
+      if (step.component_type === 'upload') return 'upload';
+      if (step.component_type === 'download' || title.includes('download')) return 'download';
+      if (step.requires_editor_input) return 'custom_tool';
+      if (isAnalyzeVideoStep(step)) return 'analyze_video';
+
+      const paramKeys = Array.isArray(step.required_parameters)
+        ? (step.required_parameters as any[]).map((p) => String((p as any)?.key || ''))
+        : [];
+
+      // Audio/TTS classification: detect TTS steps by presence of voice_id + text parameters
+      if (
+        step.component_type === 'button_action' &&
+        paramKeys.includes('voice_id') &&
+        paramKeys.includes('text')
+      ) {
+        return 'tts';
+      }
+
+      // Auto caption classification: video button actions whose title/description mention
+      // captions or subtitles.
+      if (step.component_type === 'button_action') {
+        const looksLikeAutoCaption =
+          title.includes('auto caption') ||
+          title.includes('auto-caption') ||
+          title.includes('subtitles') ||
+          title.includes('subtitle') ||
+          desc.includes('auto caption') ||
+          desc.includes('auto-caption') ||
+          desc.includes('subtitles') ||
+          desc.includes('subtitle');
+        if (looksLikeAutoCaption) {
+          return 'auto_caption';
+        }
+      }
+
+      if (step.component_type === 'button_action' && step.media_type === 'video') {
+        const looksLikeVideoStyle =
+          title.includes('style video') ||
+          title.includes('stylize video') ||
+          title.includes('video style') ||
+          desc.includes('style video') ||
+          desc.includes('stylize video') ||
+          desc.includes('video style') ||
+          idLower.includes('video_style');
+        const looksLikeVideoGenerate =
+          title.includes('generate video') ||
+          title.includes('create video') ||
+          title.includes('text to video') ||
+          desc.includes('generate video') ||
+          desc.includes('create video') ||
+          desc.includes('text prompts') ||
+          idLower.includes('video_generate');
+        if (isCharacterReplacement) {
+          return 'video_style';
+        }
+        if (looksLikeVideoStyle) {
+          return 'video_style';
+        }
+        if (looksLikeVideoGenerate) {
+          return 'video_generate';
+        }
+        return hasUploadBefore ? 'video_style' : 'video_generate';
+      }
+
+      if (step.component_type === 'button_action') {
+        const looksLikeGenerate =
+          title.includes('generate image') ||
+          title.includes('generate images') ||
+          title.includes('create image') ||
+          title.includes('text to image');
+
+        if (looksLikeGenerate) {
+          return 'generate';
+        }
+
+        if (
+          title.includes('remove background') ||
+          title.includes('remove object') ||
+          title.includes('erase') ||
+          desc.includes('remove unwanted')
+        ) {
+          // Retired: removal operations must be handled in the editor.
+          return 'custom_tool';
+        }
+        if (title.includes('upscale') || desc.includes('upscale') || (desc.includes('enhance') && desc.includes('resolution'))) return 'upscale';
+        if (title.includes('blend') || desc.includes('blend') || desc.includes('composite')) return 'blend';
+        const looksLikeStyle =
+          title.includes('apply styles') ||
+          title.includes('style') ||
+          desc.includes('style') ||
+          idLower.includes('style');
+
+        if (looksLikeStyle) {
+          return 'style';
+        }
+
+        return hasUploadBefore ? 'style' : 'generate';
+      }
+
+      return 'custom_tool';
+    };
+
+    sourceSteps.forEach((step, index) => {
+      const kind = inferSpecKindForStep(step, index, sourceSteps);
+      const prevSpec = specSteps.length > 0 ? specSteps[specSteps.length - 1] : null;
+      const input_from = prevSpec && kind !== 'upload' && kind !== 'generate' ? [prevSpec.id] : [];
+
+      if (kind === 'upload') {
+        specSteps.push({
+          id: step.id,
+          kind: 'upload',
+          title: step.title || getCanonicalStepTitle('upload'),
+          description: step.description || getCanonicalStepDescription('upload'),
+          input_from: [],
+          ui: {
+            component_type: 'upload',
+            props: {
+              max_files: typeof step.max_files === 'number' ? step.max_files : 8,
+              allowed_file_types: Array.isArray(step.allowed_file_types) && step.allowed_file_types.length > 0
+                ? step.allowed_file_types
+                : ['image'],
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'analyze_video') {
+        specSteps.push({
+          id: step.id,
+          kind: 'analyze_video',
+          title: step.title || getCanonicalStepTitle('analyze_video'),
+          description: step.description || getCanonicalStepDescription('analyze_video'),
+          input_from,
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: 'Analyze reference',
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'generate') {
+        specSteps.push({
+          id: step.id,
+          kind: 'generate',
+          title: step.title || getCanonicalStepTitle('generate'),
+          description: step.description || getCanonicalStepDescription('generate'),
+          input_from: [],
+          tool: {
+            name: 'image.gen.text_to_image_batch',
+            params: {
+              provider_id: `\${step.${step.id}.provider_id}`,
+              model_id: `\${step.${step.id}.model_id}`,
+              prompt: `\${step.${step.id}.prompt}`,
+            },
+          },
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: 'Generate images',
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'style') {
+        const inputsForStep = (stepInputValuesNow as any)[step.id] || {};
+        const blendFlagKey = `blend_images_${step.id}`;
+        const blendEnabledRaw = inputsForStep[blendFlagKey];
+        const blendEnabled = blendEnabledRaw === 'true' || blendEnabledRaw === true;
+
+        const toolName = blendEnabled
+          ? 'image.gen.blend_images_batch'
+          : 'image.gen.text_to_image_batch';
+
+        const buttonLabel = blendEnabled ? 'Blend images' : 'Generate styles';
+
+        specSteps.push({
+          id: step.id,
+          kind: 'style',
+          title: step.title || getCanonicalStepTitle('style'),
+          description: step.description || getCanonicalStepDescription('style'),
+          input_from,
+          tool: {
+            name: toolName,
+            params: {
+              provider_id: `\${step.${step.id}.provider_id}`,
+              model_id: `\${step.${step.id}.model_id}`,
+              prompt: `\${step.${step.id}.prompt}`,
+            },
+          },
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: buttonLabel,
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'video_generate') {
+        const hasUploadBeforeForVideo = sourceSteps.slice(0, index).some((s) => s.component_type === 'upload');
+        const videoToolName = hasUploadBeforeForVideo
+          ? 'video.gen.image_to_video_batch'
+          : 'video.gen.text_to_video_batch';
+        specSteps.push({
+          id: step.id,
+          kind: 'video_generate',
+          title: step.title || getCanonicalStepTitle('video_generate'),
+          description: step.description || getCanonicalStepDescription('video_generate'),
+          input_from: hasUploadBeforeForVideo ? input_from : [],
+          tool: {
+            name: videoToolName,
+            params: {
+              provider_id: `\${step.${step.id}.provider_id}`,
+              model_id: `\${step.${step.id}.model_id}`,
+              prompt: `\${step.${step.id}.prompt}`,
+            },
+          },
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: 'Generate video',
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'auto_caption') {
+        specSteps.push({
+          id: step.id,
+          kind: 'auto_caption',
+          title: step.title || getCanonicalStepTitle('auto_caption'),
+          description: step.description || getCanonicalStepDescription('auto_caption'),
+          input_from,
+          tool: {
+            name: 'video.gen.auto_caption_batch',
+            params: {
+              provider_id: `\${step.${step.id}.provider_id}`,
+              model_id: `\${step.${step.id}.model_id}`,
+            },
+          },
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: 'Auto caption video',
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'video_style') {
+        const title = (step.title || '').toLowerCase();
+        const desc = (step.description || '').toLowerCase();
+        const idLower = (step.id || '').toLowerCase();
+        const isCharacterReplacement =
+          title.includes('character replacement') ||
+          idLower.includes('video_character_replace') ||
+          desc.includes('character replacement');
+
+        const isLipsyncStep =
+          title.includes('lip sync') ||
+          title.includes('lipsync') ||
+          idLower.includes('video_lipsync') ||
+          desc.includes('lip sync') ||
+          desc.includes('lipsync');
+
+        const toolName = isCharacterReplacement
+          ? 'video.gen.video_to_video_kling_motion'
+          : isLipsyncStep
+            ? 'video.gen.video_lipsync_batch'
+            : 'video.gen.image_to_video_batch';
+
+        const defaultTitle = isCharacterReplacement
+          ? getCanonicalStepTitle('video_character_replace')
+          : isLipsyncStep
+            ? getCanonicalStepTitle('video_lipsync')
+            : getCanonicalStepTitle('video_style');
+
+        const defaultDescription = isCharacterReplacement
+          ? getCanonicalStepDescription('video_character_replace')
+          : isLipsyncStep
+            ? getCanonicalStepDescription('video_lipsync')
+            : getCanonicalStepDescription('video_style');
+
+        const buttonLabel = isCharacterReplacement
+          ? 'Character replacement'
+          : isLipsyncStep
+            ? 'Lip sync video'
+            : 'Generate video';
+
+        specSteps.push({
+          id: step.id,
+          kind: 'video_style',
+          title: step.title || defaultTitle,
+          description: step.description || defaultDescription,
+          input_from,
+          tool: {
+            name: toolName,
+            params: {
+              provider_id: `\${step.${step.id}.provider_id}`,
+              model_id: `\${step.${step.id}.model_id}`,
+              prompt: `\${step.${step.id}.prompt}`,
+            },
+          },
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: buttonLabel,
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'blend') {
+        specSteps.push({
+          id: step.id,
+          kind: 'blend',
+          title: step.title || 'Blend / Composite Images',
+          description: step.description || 'Blend or composite multiple images into a single result.',
+          input_from,
+          tool: {
+            name: 'image.gen.blend_images_batch',
+            params: {
+              provider_id: `\${step.${step.id}.provider_id}`,
+              model_id: `\${step.${step.id}.model_id}`,
+              prompt: `\${step.${step.id}.prompt}`,
+            },
+          },
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: 'Blend images',
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'upscale') {
+        specSteps.push({
+          id: step.id,
+          kind: 'upscale',
+          title: step.title || getCanonicalStepTitle('upscale'),
+          description: step.description || getCanonicalStepDescription('upscale'),
+          input_from,
+          tool: {
+            name: 'image.gen.upscale_batch',
+            params: {
+              provider_id: `\${step.${step.id}.provider_id}`,
+              model_id: `\${step.${step.id}.model_id}`,
+            },
+          },
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: 'Upscale images',
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'tts') {
+        const storeState = useWorkflowStore.getState() as any;
+        const inputsForStep = (storeState.stepInputValues || {})[step.id] || {};
+        const isVoiceChange = inputsForStep['voice_change_mode'] === 'true';
+
+        specSteps.push({
+          id: step.id,
+          kind: 'tts',
+          title: step.title || getCanonicalStepTitle('tts'),
+          description: step.description || getCanonicalStepDescription('tts'),
+          input_from: [],
+          tool: {
+            name: isVoiceChange ? 'voice.gen.speech_to_speech' : 'voice.gen.text_to_speech',
+            params: isVoiceChange
+              ? {
+                  voice_id: `\${step.${step.id}.voice_id}`,
+                  model_id: `\${step.${step.id}.model_id}`,
+                }
+              : {
+                  voice_id: `\${step.${step.id}.voice_id}`,
+                  model_id: `\${step.${step.id}.model_id}`,
+                  text: `\${step.${step.id}.text}`,
+                },
+          },
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: isVoiceChange ? 'Change voice' : 'Generate audio',
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'download') {
+        specSteps.push({
+          id: step.id,
+          kind: 'download',
+          title: step.title || getCanonicalStepTitle('download'),
+          description: step.description || getCanonicalStepDescription('download'),
+          input_from,
+          ui: {
+            component_type: 'download',
+            props: {},
+          },
+        });
+        return;
+      }
+
+      // Fallback/custom tool (e.g. editor or info-only steps)
+      specSteps.push({
+        id: step.id,
+        kind: 'custom_tool',
+        title: step.title || 'Custom step',
+        description: step.description || '',
+        input_from,
+        ui: {
+          component_type: 'button_action',
+          props: {
+            role: step.requires_editor_input ? 'editor' : undefined,
+          },
+        },
+      });
+    });
+
+    return {
+      id: workflowId || 'manual_recompiled',
+      name: workflowName || 'Manual Workflow',
+      version: 1,
+      steps: specSteps,
+    };
+  };
+
+  const recompilePlanFromSteps = async (): Promise<any | null> => {
+    const spec = buildWorkflowSpecFromSteps();
+    if (!spec) return null;
+
+    try {
+      console.log('[Workflow] Recompiling PlanV2 from current steps...', spec);
+      const result = await compileWorkflowSpec(spec);
+      const plan = result.plan || null;
+      if (!plan) {
+        throw new Error('Compiled plan is missing.');
+      }
+      setGraphSpec(plan);
+      setGraphSpecStore(plan);
+      setGraphDirty(false);
+      if (result.warning) {
+        console.warn('[Workflow] compile-spec warning:', result.warning);
+      }
+      return plan;
+    } catch (e: any) {
+      console.error('[Workflow] Failed to compile workflow spec from steps:', e);
+      try {
+        useWorkflowStore.getState().setError(e?.message || 'Failed to compile workflow plan from current steps.');
+      } catch {}
+      return null;
+    }
+  };
 
   const handleChangeType = (targetId: string, newType: Step['component_type']) => {
     const updated = steps.map(s => {
@@ -938,10 +2591,214 @@ export default function WorkflowPage() {
       return { ...base, required_parameters: [] } as Step;
     });
     setWorkflowStoreSteps(updated);
+    setGraphDirty(true);
   };
 
   const handleInputChange = (stepId: string, parameterKey: string, value: string) => {
     setStepInputValue(stepId, parameterKey, value);
+  };
+
+  const getAnalysisTargetSteps = (analysisStepId: string): { imageStep?: Step; videoStep?: Step } => {
+    const stepIndex = steps.findIndex((s) => s.id === analysisStepId);
+    const remainingSteps = stepIndex >= 0 ? steps.slice(stepIndex + 1) : steps;
+
+    let imageStep: Step | undefined;
+    let videoStep: Step | undefined;
+
+    for (const candidate of remainingSteps) {
+      if (!candidate || candidate.component_type !== 'button_action' || candidate.requires_editor_input) break;
+      if (isAnalyzeVideoStep(candidate)) break;
+      const req = Array.isArray((candidate as any)?.required_parameters) ? ((candidate as any).required_parameters as any[]) : [];
+      const keys = new Set(req.map((p: any) => String(p?.key || '')).filter(Boolean));
+      if (!keys.has('prompt')) break;
+      const mediaType = String((candidate as any)?.media_type || '').toLowerCase();
+      if (mediaType === 'video') {
+        if (!videoStep) videoStep = candidate;
+      } else {
+        if (!imageStep) imageStep = candidate;
+      }
+    }
+
+    return { imageStep, videoStep };
+  };
+
+  const runAnalyzeVideoStep = async (stepId: string): Promise<boolean> => {
+    const excludedIds = excludedInputMediaByStep[stepId] || new Set<string>();
+    const inputMedia = getInputMediaForStep(stepId);
+    const candidateMedia = inputMedia.filter((media) => !excludedIds.has(media.id));
+    const fallbackMedia = candidateMedia.length > 0 ? candidateMedia : inputMedia;
+
+    if (!fallbackMedia || fallbackMedia.length === 0) {
+      console.warn('[VideoCloning] No upstream reference media found for analysis');
+      try { alert('Please upload or select reference media above this step before running analysis.'); } catch {}
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+      setNodeStatusForStep(stepId, 'error');
+      return false;
+    }
+
+    const videoMedia = fallbackMedia.filter((media: any) => {
+      const type = String(media?.type || '').toLowerCase();
+      const path = String(media?.serverFilePath || media?.url || '').toLowerCase();
+      return type === 'video' || type.startsWith('video/') || path.endsWith('.mp4') || path.endsWith('.mov') || path.endsWith('.webm') || path.endsWith('.m4v');
+    });
+    const imageMedia = fallbackMedia.filter((media: any) => {
+      const type = String(media?.type || '').toLowerCase();
+      const path = String(media?.serverFilePath || media?.url || media?.name || '').toLowerCase();
+      const isVideo = type === 'video' || type.startsWith('video/') || path.endsWith('.mp4') || path.endsWith('.mov') || path.endsWith('.webm') || path.endsWith('.m4v');
+      const isAudio = type === 'audio' || type.startsWith('audio/') || path.endsWith('.mp3') || path.endsWith('.wav') || path.endsWith('.m4a') || path.endsWith('.ogg');
+      return !isVideo && !isAudio;
+    });
+
+    if (videoMedia.length > 0 && imageMedia.length > 0) {
+      console.warn('[VideoCloning] Mixed image/video inputs are not supported for a single analysis step');
+      try { alert('Analyze Reference Media can process either images or videos, not both in one step. Add another analysis step after this one and the downstream image/video steps.'); } catch {}
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+      setNodeStatusForStep(stepId, 'error');
+      return false;
+    }
+
+    if (videoMedia.length > 1) {
+      console.warn('[VideoCloning] Multiple videos selected for analysis');
+      try { alert('Analyze Reference Media currently supports one video at a time. Please keep a single video in this analysis step.'); } catch {}
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+      setNodeStatusForStep(stepId, 'error');
+      return false;
+    }
+
+    const toAnalyzeReferenceUri = (media: any): string => {
+      const storageRef = media?.storage_ref || media?.metadata?.storage_ref;
+      if (storageRef && typeof storageRef === 'object') {
+        const bucket = String((storageRef as any).bucket || '').trim();
+        const key = String((storageRef as any).key || '').trim().replace(/^\/+/, '');
+        if (bucket && key) return `/storage/v1/object/sign/${bucket}/${key}`;
+      }
+      return String(media?.serverFilePath || media?.url || '').trim();
+    };
+
+    const videoUri: string | undefined = videoMedia[0] ? toAnalyzeReferenceUri(videoMedia[0]) || undefined : undefined;
+    const imageUris: string[] = imageMedia
+      .map((media: any) => toAnalyzeReferenceUri(media))
+      .filter(Boolean);
+
+    if (!videoUri && imageUris.length === 0) {
+      console.warn('[VideoCloning] Could not determine usable reference media paths');
+      try { alert('Could not determine valid reference media paths. Try re-uploading the selected media.'); } catch {}
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+      setNodeStatusForStep(stepId, 'error');
+      return false;
+    }
+
+    const isVideoAnalysis = Boolean(videoUri);
+
+    const storeState: any = useWorkflowStore.getState();
+    const inputsForStep: Record<string, any> =
+      (storeState.stepInputValues && storeState.stepInputValues[stepId]) || {};
+    const brandDescription: string = inputsForStep['brand_description'] || '';
+    const targetAudience: string = inputsForStep['target_audience'] || '';
+    const maxScenesRaw: any = inputsForStep['max_scenes'];
+    let maxScenes = 10;
+    if (typeof maxScenesRaw === 'string' && maxScenesRaw.trim()) {
+      const parsed = parseInt(maxScenesRaw.trim(), 10);
+      if (!Number.isNaN(parsed) && parsed > 0) maxScenes = parsed;
+    } else if (typeof maxScenesRaw === 'number' && maxScenesRaw > 0) {
+      maxScenes = maxScenesRaw;
+    }
+
+    setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'running' }));
+    setNodeStatusForStep(stepId, 'running');
+
+    try {
+      const response = await fetch('/api/video-clone/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(videoUri ? { video_uri: videoUri } : {}),
+          ...(imageUris.length > 0 ? { image_uris: imageUris } : {}),
+          brand_description: brandDescription,
+          target_audience: targetAudience,
+          max_scenes: maxScenes,
+          workflow_id: workflowId,
+          step_id: stepId,
+        })
+      });
+
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        let errorMsg = data.message || data.error || data.detail || 'Analysis failed';
+        if (typeof errorMsg === 'object') {
+          try { errorMsg = JSON.stringify(errorMsg); } catch {}
+        }
+        throw new Error(String(errorMsg));
+      }
+
+      const analysis = (data && data.analysis) || {};
+      const scenes: any[] = Array.isArray((analysis as any).scenes) ? (analysis as any).scenes : [];
+      const globalStyle: any = (analysis as any).global_style || {};
+
+      const imageLines: string[] = [];
+      const videoLines: string[] = [];
+
+      for (const scene of scenes) {
+        if (!scene || typeof scene !== 'object') continue;
+        const num = typeof (scene as any).scene_number === 'number' ? (scene as any).scene_number : undefined;
+        const label = typeof (scene as any).label === 'string' ? (scene as any).label : '';
+        const imagePrompt = typeof (scene as any).image_prompt === 'string' ? (scene as any).image_prompt : '';
+        const videoPrompt = typeof (scene as any).video_prompt === 'string' ? (scene as any).video_prompt : '';
+        const prefix =
+          num != null
+            ? `Scene ${num}${label ? ` - ${label}` : ''}`
+            : label || 'Scene';
+        if (imagePrompt) {
+          imageLines.push(`${prefix}: ${imagePrompt}`);
+        }
+        if (videoPrompt) {
+          videoLines.push(`${prefix}: ${videoPrompt}`);
+        }
+      }
+
+      const imagePromptText = imageLines.join('\n');
+      const videoPromptText = videoLines.join('\n');
+
+      const aspectFromAnalysis =
+        typeof (globalStyle as any).aspect_ratio === 'string' &&
+        (globalStyle as any).aspect_ratio.trim()
+          ? (globalStyle as any).aspect_ratio.trim()
+          : isVideoAnalysis ? '9:16' : '';
+
+      const { imageStep, videoStep } = getAnalysisTargetSteps(stepId);
+
+      if (imageStep) {
+        if (imagePromptText) {
+          handleInputChange(imageStep.id, 'prompt', imagePromptText);
+        }
+        if (aspectFromAnalysis) {
+          handleInputChange(imageStep.id, 'aspect_ratio', aspectFromAnalysis);
+        }
+      }
+
+      if (isVideoAnalysis && videoStep) {
+        if (videoPromptText) {
+          handleInputChange(videoStep.id, 'prompt', videoPromptText);
+        }
+        if (aspectFromAnalysis) {
+          handleInputChange(videoStep.id, 'aspect_ratio', aspectFromAnalysis);
+        }
+      }
+
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
+      setNodeStatusForStep(stepId, 'success');
+      setCompletedSteps(prev => new Set(prev).add(stepId));
+      return true;
+    } catch (err: any) {
+      console.error('[VideoCloning] Analysis error:', err);
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+      setNodeStatusForStep(stepId, 'error');
+      try {
+        const msg = err instanceof Error ? err.message : String(err);
+        alert(`Analysis failed: ${msg}`);
+      } catch {}
+      return false;
+    }
   };
 
   // Define FileUploadResponse interface (assuming structure from workflowService.ts)
@@ -949,7 +2806,63 @@ export default function WorkflowPage() {
   // Task polling logic now handled by useTaskPolling hook
 
   const handleFileDelete = (stepId: string, fileId: string) => {
+    if (!String(fileId || '').trim()) {
+      console.warn('[handleFileDelete] Skipping delete for empty media identifier');
+      return;
+    }
+
+    try {
+      if (typeof window !== 'undefined') {
+        (window as any).__midflowSuppressMediaErrorUntil = Date.now() + 12000;
+        (window as any).__midflowMediaErrorHandled = false;
+      }
+    } catch {}
+
+    // Clear any selections/masks for this media
+    try {
+      const selectionStore = useSelectionStore.getState();
+      selectionStore.clearSelectionsForMedia(fileId);
+    } catch (e) {
+      console.warn('[handleFileDelete] Failed to clear selections for media:', e);
+    }
+
+    // Remove from store (this now also removes from step.media across all steps)
     removeUploadedMediaFile(stepId, fileId);
+
+    const storeState = useWorkflowStore.getState() as any;
+    const updatedSteps = storeState.steps as Step[];
+    const hasPersistedData = storeState.hasPersistedData === true;
+
+    if (workflowId && hasPersistedData) {
+      // Persist deletion to Supabase. The local state is already updated by
+      // removeUploadedMediaFile above; we only need the backend to persist
+      // the removal so future reloads don't bring the deleted media back.
+      (async () => {
+        try {
+          const result = await clearWorkflowMedia(workflowId, fileId);
+          if (Array.isArray((result as any)?.steps)) {
+            useWorkflowStore.setState({
+              steps: (result as any).steps as Step[],
+              hasPersistedData: true,
+            } as any);
+          }
+          if ((result as any)?.graph_spec) {
+            setGraphSpec((result as any).graph_spec);
+            mergeGraphSpec((result as any).graph_spec);
+          }
+          const returnedTimeline = (result as any)?.timeline;
+          if (returnedTimeline && typeof returnedTimeline === 'object') {
+            setTimelineState(returnedTimeline);
+          }
+        } catch (e) {
+          console.error('[handleFileDelete] Failed to clear media in Supabase:', e);
+        }
+      })();
+    } else if (workflowId) {
+      // For workflows that have not yet persisted media/masks, autosave the
+      // template-only steps so future reloads reflect the deletion.
+      autoSaveGeneratedWorkflow({ steps: updatedSteps });
+    }
   };
 
   const handleMediaToggleSelection = (stepId: string, mediaId: string) => {
@@ -967,35 +2880,91 @@ export default function WorkflowPage() {
     
     const currentIdx = stepIdx;
     const nextConsumerIdx = nextSteps.slice(currentIdx + 1).findIndex((s: Step) => (
-      s.component_type === 'button_action' || s.component_type === 'download' || !!s.requires_editor_input
+      // Next step that may consume images as inputs (generation/inpaint/editor),
+      // but NOT the download step which already aggregates selected outputs separately.
+      s.component_type === 'button_action' || !!s.requires_editor_input
     ));
     const absoluteNextConsumerIdx = nextConsumerIdx >= 0 ? (currentIdx + 1 + nextConsumerIdx) : -1;
     const selectedMedia = updated.filter((m: any) => (m as any)?.selected);
 
+    // Update download step to reflect current selection state across all steps
     const downloadStepIdx = nextSteps.findIndex((s: Step) => s.component_type === 'download');
     if (downloadStepIdx !== -1) {
+      // Collect ALL selected media from ALL steps (not just the one being toggled)
+      const allSelectedAfters: any[] = [];
+      nextSteps.forEach((st: any, idx: number) => {
+        if (idx === downloadStepIdx) return; // Skip the download step itself
+        const stepMedia = Array.isArray(st?.media) ? st.media : [];
+        const selectedInStep = stepMedia.filter((m: any) => !!m?.selected && !!(m?.before_url || m?.url));
+        allSelectedAfters.push(...selectedInStep);
+      });
+      
+      // Dedupe by URL
+      const seen = new Set<string>();
+      const combined = allSelectedAfters.filter((m: any) => {
+        const key = String(m?.url || m?.id || '');
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      
+      console.log(`[handleMediaToggleSelection] Updating download step: ${combined.length} selected items`);
+      
+      // Explicitly replace download step media (don't merge)
       nextSteps[downloadStepIdx] = {
         ...nextSteps[downloadStepIdx],
-        media: selectedMedia,
+        media: combined,
       } as Step;
     }
 
     try {
       if (absoluteNextConsumerIdx !== -1) {
         const nextConsumer = nextSteps[absoluteNextConsumerIdx];
-        const files = selectedMedia.map((m: any) => ({
+        
+        // Collect ALL currently selected media from ALL steps to sync to next consumer
+        // (not just from the step being toggled, to handle deselections correctly)
+        const allCurrentlySelected: any[] = [];
+        nextSteps.forEach((st: any, idx: number) => {
+          if (idx === downloadStepIdx || idx >= absoluteNextConsumerIdx) return;
+          const stepMedia = Array.isArray(st?.media) ? st.media : [];
+          const selectedInStep = stepMedia.filter((m: any) => !!m?.selected && !!m?.url);
+          allCurrentlySelected.push(...selectedInStep);
+        });
+        
+        const files = allCurrentlySelected.map((m: any) => ({
           id: m.id || m.name,
-          file: new File([], m.name || (m.id || 'image.png'), { type: m.type || 'image/png' }),
+          file: new File([], m.name || (m.id || 'image.png'), { type: inferMimeTypeFromMedia(m) }),
           url: m.url,
           name: m.name || (m.id || 'image.png'),
-          type: m.type || 'image/png',
+          type: inferMimeTypeFromMedia(m),
           serverFilePath: m.serverFilePath || m.url,
           gen_group: m.gen_group,
           selected: true,
           metadata: { ...(m.metadata || {}), source_before_url: m.before_url },
         }));
+        
+        console.log(`[handleMediaToggleSelection] Syncing to next consumer "${nextConsumer.id}": ${files.length} selected items`);
+        
+        // Replace (not merge) the uploaded media for the next consumer step
         if (files.length > 0) {
-          try { addUploadedMediaFiles(nextConsumer.id, files as any); } catch {}
+          try { 
+            // Clear existing first, then add new selection
+            const store = useWorkflowStore.getState();
+            const currentUploaded = store.stepUploadedMediaFiles[nextConsumer.id] || {};
+            Object.keys(currentUploaded).forEach(key => {
+              store.removeUploadedMediaFile(nextConsumer.id, key);
+            });
+            addUploadedMediaFiles(nextConsumer.id, files as any);
+          } catch {}
+        } else {
+          // If nothing selected, clear the next consumer's inputs
+          try {
+            const store = useWorkflowStore.getState();
+            const currentUploaded = store.stepUploadedMediaFiles[nextConsumer.id] || {};
+            Object.keys(currentUploaded).forEach(key => {
+              store.removeUploadedMediaFile(nextConsumer.id, key);
+            });
+          } catch {}
         }
       }
     } catch {}
@@ -1003,749 +2972,1382 @@ export default function WorkflowPage() {
     setWorkflowStoreSteps(nextSteps);
   };
 
-  const handleActionClick = async (stepId: string, step: Step) => {
-    console.log(`Action clicked for step ${stepId}`, step);
+  // Compute input media for a step from previous steps
+  // This determines what media a processing step will receive as input
+  const getInputMediaForStep = useCallback((stepId: string): UploadedMediaFile[] => {
+    const stepIdx = steps.findIndex(s => s.id === stepId);
+    if (stepIdx <= 0) return [];
     
-    // Mark button action step as completed
-    // Immediately set the status to 'running' for feedback
-    setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'running' }));
-    setNodeStatusForStep(stepId, 'running');
+    const currentStep = steps[stepIdx];
+    // Only compute for processing steps (button_action) that are not editors
+    if (currentStep.component_type !== 'button_action' || currentStep.requires_editor_input) {
+      return [];
+    }
+    const titleLower = typeof (currentStep as any).title === 'string'
+      ? (currentStep as any).title.toLowerCase()
+      : '';
+    const descLower = typeof (currentStep as any).description === 'string'
+      ? (currentStep as any).description.toLowerCase()
+      : '';
+    const idLower = (currentStep?.id || '').toLowerCase();
+    const preferredSourceStepId = String((currentStep as any)?.media_source_step_id || '').trim();
+    const req = Array.isArray((currentStep as any)?.required_parameters) ? ((currentStep as any).required_parameters as any[]) : [];
+    const paramKeys = new Set(req.map((p: any) => String(p?.key || '')).filter(Boolean));
+    const isAnalysisStep = paramKeys.has('max_scenes') && (paramKeys.has('brand_description') || paramKeys.has('target_audience'));
+    const isAudioStep = (currentStep as any)?.media_type === 'audio';
+    const isAutoCaptionStep = currentStep && currentStep.component_type === 'button_action'
+      && (
+        titleLower.includes('auto caption') ||
+        titleLower.includes('auto-caption') ||
+        titleLower.includes('subtitles') ||
+        titleLower.includes('subtitle') ||
+        descLower.includes('auto caption') ||
+        descLower.includes('auto-caption') ||
+        descLower.includes('subtitles') ||
+        descLower.includes('subtitle')
+      );
     
-    // Check if this is a 'Generate Selections' button (check multiple possible IDs and title patterns)
-    // Auto-mask removed: no generate selections button branch
-
-    const titleLower = (step.title || '').toLowerCase();
-    const isRemoveBackgrounds = step.component_type === 'button_action' && (
-      titleLower.includes('remove background') ||
-      titleLower.includes('remove backgrounds') ||
-      titleLower.includes('remove bg') ||
-      titleLower.includes('background removal')
-    );
-    const isFillAI = step.component_type === 'button_action' && (
-      titleLower.includes('fill or replace background') ||
-      titleLower.includes('fill background') ||
-      stepId.includes('fill_background')
-    );
-    const isUpscaleAI = step.component_type === 'button_action' && (
-      titleLower.includes('upscale') ||
-      titleLower.includes('super resolution') ||
-      titleLower.includes('super-resolution') ||
-      stepId.toLowerCase().includes('upscale')
-    );
+    let result: UploadedMediaFile[] = [];
+    const seenIds = new Set<string>();
     
-    if (isRemoveBackgrounds) {
-      try {
-        if (!workflowId) throw new Error('Workflow ID is missing.');
+    // Walk backwards to find input sources
+    for (let i = stepIdx - 1; i >= 0; i--) {
+      const prevStep = steps[i] as any;
 
-        const toServerWebPath = (p?: string): string => {
-          if (!p) return '';
-          try {
-            if (p.startsWith('http')) return new URL(p).pathname;
-            if (typeof window !== 'undefined' && p.startsWith(window.location.origin)) {
-              return p.replace(window.location.origin, '');
-            }
-          } catch {}
-          return p;
-        };
-        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-        const toWebUrl = (p: string): string => {
-          if (!p) return p;
-          try {
-            if (p.startsWith('http://') || p.startsWith('https://')) return p;
-            const idx = p.indexOf('/static/');
-            if (idx >= 0) return `${apiBase}${p.slice(idx)}`;
-            if (p.startsWith('/')) return `${apiBase}${p}`;
-            return `${apiBase}/static/${p}`;
-          } catch { return p; }
-        };
-        const toStaticServerPath = (p?: string): string => {
-          const sp = toServerWebPath(p || '');
-          if (!sp) return '';
-          if (sp.startsWith('static://')) return '/static/' + sp.slice('static://'.length);
-          return sp;
-        };
-
-        const getAllowedMediaIdsForStep = (sId: string): Set<string> => {
-          const direct = stepUploadedMediaFiles[sId] || {};
-          const ids = Object.keys(direct || {});
-          if (ids.length > 0) return new Set(ids);
-          const idx = steps.findIndex(s => s.id === sId);
-          if (idx > 0) {
-            for (let i = idx - 1; i >= 0; i--) {
-              const prev = steps[i];
-              if (prev.component_type === 'upload') {
-                const m = stepUploadedMediaFiles[prev.id] || {};
-                const mids = Object.keys(m || {});
-                if (mids.length > 0) return new Set(mids);
-              }
-            }
-          }
-          return new Set<string>();
-        };
-        const findMediaById = (mediaId: string) => {
-          for (const mediaMap of Object.values(stepUploadedMediaFiles)) {
-            if (mediaMap && (mediaMap as any)[mediaId]) return (mediaMap as any)[mediaId];
-          }
-          return undefined;
-        };
-
-        const currentIdx = steps.findIndex(s => s.id === stepId);
-        const verifiedByMedia: Record<string, string[]> = {};
-        for (let i = 0; i < currentIdx; i++) {
-          const s = steps[i];
-          const sels: any[] = Array.isArray((s as any)?.selections) ? ((s as any).selections as any[]) : [];
-          for (const sel of sels) {
-            const mid = sel?.mediaId;
-            const bmp = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path || sel?.mask_path;
-            if (!mid || !bmp) continue;
-            if (!verifiedByMedia[mid]) verifiedByMedia[mid] = [];
-            const webPath = toServerWebPath(bmp);
-            if (!verifiedByMedia[mid].includes(webPath)) verifiedByMedia[mid].push(webPath);
+      if (!isAnalysisStep && preferredSourceStepId && prevStep.id !== preferredSourceStepId) {
+        continue;
+      }
+      
+      if (prevStep.component_type === 'upload') {
+        // Uploaded media from upload step
+        const uploadedMedia = stepUploadedMediaFiles[prevStep.id] || {};
+        for (const mediaFile of Object.values(uploadedMedia)) {
+          if (!seenIds.has(mediaFile.id)) {
+            seenIds.add(mediaFile.id);
+            result.push(mediaFile);
           }
         }
+        break; // Stop at first upload step
+      } else if (prevStep.component_type === 'button_action' && Array.isArray(prevStep.media) && prevStep.media.length > 0) {
+        // Output media from a previous processing step - only include SELECTED media.
+        // This matches the behavior of downloads steps which only show selected
+        // outputs, and keeps auto-caption aligned with the user's explicit
+        // selections in upstream steps.
+        const selectedMedia: any[] = prevStep.media.filter((m: any) => m && m.selected === true);
 
-        const allowedMediaIds = getAllowedMediaIdsForStep(stepId);
-        const batch = Array.from(allowedMediaIds).map((mid) => {
-          const m = findMediaById(mid);
-          const image_path = toServerWebPath((m as any)?.serverFilePath || (m as any)?.url || '');
-          const srcId = (m as any)?.metadata?.source_media_id || mid;
-          const mask_paths = (verifiedByMedia[srcId] || verifiedByMedia[mid] || []).map(u => toServerWebPath(u));
-          if (!image_path) return null as any;
-          return { image_path, mask_paths, output_path: `/static/processed/${workflowId}/${mid}/cutout.png` };
-        }).filter(Boolean) as Array<{ image_path: string; mask_paths: string[]; output_path: string }>;
-
-        if (batch.length === 0) throw new Error('No eligible media found for removal.');
-
-        const resp = await fetch('/api/vision/apply-cutouts-with-masks-batch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ batch_data: batch, workflow_id: workflowId, step_id: stepId, keep_selection: true }),
-        });
-        const data = await resp.json();
-        if (!resp.ok || !data?.success) throw new Error(data?.error || 'Remove backgrounds failed');
-
-        const outPaths: string[] = Array.isArray(data.output_paths) ? data.output_paths : [];
-        if (!outPaths.length) throw new Error('No outputs produced');
-
-        // Best-effort: wait until files are actually visible via HTTP before updating UI
-        const afterUrls = outPaths.map((p) => toWebUrl(toStaticServerPath(p)));
-        const waitUntilAvailable = async (url: string, maxMs = 4000) => {
-          const start = Date.now();
-          while (Date.now() - start < maxMs) {
-            try {
-              const r = await fetch(url, { method: 'HEAD' });
-              if (r.ok) return true;
-            } catch {}
-            await new Promise((res) => setTimeout(res, 250));
+        for (const m of selectedMedia) {
+          const id = m.id || m.name;
+          if (id && !seenIds.has(id) && (m.url || m.serverFilePath)) {
+            seenIds.add(id);
+            result.push({
+              id,
+              file: new File([], m.name || 'output.png', { type: inferMimeTypeFromMedia(m) }),
+              url: m.url || '',
+              name: m.name || 'output.png',
+              type: inferMimeTypeFromMedia(m),
+              serverFilePath: m.serverFilePath || m.url || '',
+              before_url: m.before_url,
+              selected: m.selected,
+              metadata: m.metadata,
+            });
           }
-          return false;
-        };
-        await Promise.all(afterUrls.map((u) => waitUntilAvailable(u).catch(() => false)));
-
-        const stamp = Date.now();
-        const pairs = Array.from(allowedMediaIds).map((mid, i) => {
-          const m = findMediaById(mid);
-          const beforeUrl = (m as any)?.url ? (m as any).url : toWebUrl(toServerWebPath((m as any)?.serverFilePath || ''));
-          const raw = outPaths[Math.min(i, outPaths.length - 1)] as string;
-          const afterUrl = toWebUrl(toStaticServerPath(raw)) + `?v=${stamp}`; // cache-buster
-          const srcId = (m as any)?.metadata?.source_media_id || mid;
-          return {
-            id: `removed_${mid}_${stamp}`,
-            name: `removed_${mid}_${stamp}.png`,
-            type: 'image/png',
-            url: afterUrl,
-            before_url: beforeUrl,
-            gen_group: String(stamp),
-            selected: false,
-            metadata: { op: 'cutout', source_media_id: srcId },
-          } as any;
-        });
-
-        const nextSteps = (steps || []).map((s: Step) => (s.id === stepId ? ({ ...s, media: pairs as any[] }) : s));
-        setWorkflowStoreSteps(nextSteps);
-        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
-        setNodeStatusForStep(stepId, 'success');
-      } catch (e: any) {
-        console.error('Error in Remove Backgrounds:', e);
-        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
-        setNodeStatusForStep(stepId, 'error');
+        }
+        // Continue looking for more sources if this step used selections from prior media
+      } else if (prevStep.requires_editor_input && Array.isArray(prevStep.selections) && prevStep.selections.length > 0) {
+        // Editor step with selections - find the media those selections reference
+        const mediaIds = new Set(prevStep.selections.map((s: any) => s.mediaId).filter(Boolean));
+        for (const mid of mediaIds) {
+          // Find this media in stepUploadedMediaFiles
+          for (const [sid, mediaMap] of Object.entries(stepUploadedMediaFiles)) {
+            const mf = (mediaMap as Record<string, UploadedMediaFile>)[mid as string];
+            if (mf && !seenIds.has(mf.id)) {
+              seenIds.add(mf.id);
+              result.push(mf);
+            }
+          }
+        }
       }
-    } else if (isFillAI) {
-      try {
-        if (!workflowId) throw new Error('Workflow ID is missing.');
+    }
+    
+    // For audio/TTS steps, only surface video/audio media as valid input media
+    // and hide images from the Input Media panel. This keeps the UI aligned
+    // with the fact that TTS operates on audio/video context, not images.
+    if (isAudioStep && Array.isArray(result) && result.length > 0) {
+      result = result.filter(m => {
+        const tRaw = (m as any)?.type ?? '';
+        const t = String(tRaw || '').toLowerCase();
+        if (!t) return false;
+        if (t === 'audio' || t.startsWith('audio/')) return true;
+        if (t === 'video' || t.startsWith('video/')) return true;
+        return false;
+      });
+    }
 
-        // Helpers
+    // For auto-caption steps, only surface video media as valid input media
+    // so the user can choose which video(s) to caption without seeing images.
+    if (isAutoCaptionStep && Array.isArray(result) && result.length > 0) {
+      result = result.filter(m => {
+        const tRaw = (m as any)?.type ?? '';
+        const t = String(tRaw || '').toLowerCase();
+        if (t === 'video' || t.startsWith('video/')) return true;
+
+        const path = String((m as any)?.serverFilePath || (m as any)?.url || (m as any)?.name || '').toLowerCase();
+        if (!path) return false;
+        return path.endsWith('.mp4') || path.endsWith('.webm') || path.endsWith('.mov');
+      });
+    }
+
+    const order = inputMediaOrderByStep[stepId];
+    if (order && order.length > 0) {
+      result.sort((a, b) => {
+        const ia = order.indexOf(a.id);
+        const ib = order.indexOf(b.id);
+        if (ia === -1 && ib === -1) return 0;
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      });
+    }
+
+    return result;
+  }, [steps, stepUploadedMediaFiles, inputMediaOrderByStep]);
+
+  // Toggle exclusion of input media for a step
+  const handleToggleInputMediaExclusion = useCallback((stepId: string, mediaId: string) => {
+    setExcludedInputMediaByStep(prev => {
+      const currentSet = prev[stepId] || new Set<string>();
+      const newSet = new Set(currentSet);
+      if (newSet.has(mediaId)) {
+        newSet.delete(mediaId);
+      } else {
+        newSet.add(mediaId);
+      }
+      return { ...prev, [stepId]: newSet };
+    });
+  }, []);
+
+  const handleReorderInputMedia = useCallback((stepId: string, newOrderIds: string[]) => {
+    setInputMediaOrderByStep(prev => ({
+      ...prev,
+      [stepId]: Array.isArray(newOrderIds) ? [...newOrderIds] : [],
+    }));
+  }, []);
+
+  const handleTogglePromptLineExclusion = useCallback((stepId: string, promptIndex: number) => {
+    setExcludedPromptLineIndexesByStep(prev => {
+      const currentSet = prev[stepId] || new Set<number>();
+      const newSet = new Set(currentSet);
+      if (newSet.has(promptIndex)) {
+        newSet.delete(promptIndex);
+      } else {
+        newSet.add(promptIndex);
+      }
+      return { ...prev, [stepId]: newSet };
+    });
+  }, []);
+
+  const handleActionClick = async (stepId: string, step: Step, options?: { regenTargetMediaId?: string }) => {
+    // Special handling for Video Cloning Analysis Step
+    // This step is unique as it calls a specialized endpoint rather than the generic PlanV2 executor
+    const isVideoCloningAnalysisStep = isAnalyzeVideoStep(step);
+
+    if (isVideoCloningAnalysisStep) {
+      await runAnalyzeVideoStep(stepId);
+      return;
+    }
+
+    // For all other action steps, optimistically mark the step as running so
+    // the UI can show a loading state immediately while we prepare the
+    // payload and dispatch execution to the backend.
+    setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'running' }));
+    setNodeStatusForStep(stepId, 'running');
+
+    try {
+		  // Always base recompile decision on the latest store state, not just
+		  // the closure values, so that immediate toggles (e.g. voice_change_mode)
+		  // and setGraphDirty(true) on the same click are respected.
+		  const wfState = useWorkflowStore.getState() as any;
+		  const currentWorkflowId = wfState.workflowId || workflowId;
+		  const isEmptyGraph = (v: any): boolean => {
+			  if (!v) return true;
+			  if (typeof v === 'string') {
+				  const s = v.trim();
+				  return !s || s === '{}' || s === 'null' || s === 'undefined';
+			  }
+			  if (typeof v !== 'object') return true;
+			  try {
+				  return Object.keys(v).length === 0;
+			  } catch {
+				  return true;
+			  }
+		  };
+		  let planToUse = wfState.graphSpec || graphSpec;
+		  if (isEmptyGraph(planToUse)) {
+			  planToUse = null;
+		  }
+		  const isGraphDirty = wfState.graphDirty ?? graphDirty;
+
+		  if (!currentWorkflowId) {
+			  throw new Error('Workflow is still loading. Please retry in a moment.');
+		  }
+
+		  if (!planToUse || isGraphDirty) {
+			  const compiled = await recompilePlanFromSteps();
+			  if (!compiled) {
+				  setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+				  setNodeStatusForStep(stepId, 'error');
+				  return;
+			  }
+			  planToUse = compiled;
+		  }
+		
+		// ** PlanV2 Execution Path **
+		// If graphSpec exists, use the unified PlanV2 executor for all action buttons
+		if (planToUse && currentWorkflowId) {
+      try {
+        console.log(`[handleActionClick] Using PlanV2 execution for step ${stepId}`);
+        
+        // Helper functions
         const toServerWebPath = (p?: string): string => {
           if (!p) return '';
           try {
-            if (p.startsWith('http')) return new URL(p).pathname;
+            // Handle static:// scheme -> /static/...
+            if (p.startsWith('static://')) {
+              return `/static/${p.slice('static://'.length)}`;
+            }
+            if (p.startsWith('http://') || p.startsWith('https://')) {
+              return p;
+            }
             if (typeof window !== 'undefined' && p.startsWith(window.location.origin)) {
-              return p.replace(window.location.origin, '');
+              const rel = p.replace(window.location.origin, '');
+              return decodeURI(rel);
             }
           } catch {}
-          return p;
-        };
-        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-        const toWebUrl = (p: string): string => {
-          if (!p) return p;
           try {
-            if (p.startsWith('http://') || p.startsWith('https://')) return p;
-            const idx = p.indexOf('/static/');
-            if (idx >= 0) return `${apiBase}${p.slice(idx)}`;
-            if (p.startsWith('/')) return `${apiBase}${p}`;
-            return `${apiBase}/static/${p}`;
-          } catch { return p; }
-        };
-
-        // Determine allowed media for this step (same approach as below, but local here)
-        const getAllowedMediaIdsForStep = (sId: string): Set<string> => {
-          const direct = stepUploadedMediaFiles[sId] || {};
-          const ids = Object.keys(direct || {});
-          if (ids.length > 0) return new Set(ids);
-          const idx = steps.findIndex(s => s.id === sId);
-          if (idx > 0) {
-            for (let i = idx - 1; i >= 0; i--) {
-              const prev = steps[i];
-              if (prev.component_type === 'upload') {
-                const m = stepUploadedMediaFiles[prev.id] || {};
-                const mids = Object.keys(m || {});
-                if (mids.length > 0) return new Set(mids);
-              }
-            }
+            return decodeURI(p);
+          } catch {
+            return p;
           }
-          return new Set<string>();
         };
+        
+        const toStaticUri = (p?: string): string => {
+          const sp = toServerWebPath(p);
+          if (!sp) return '';
+          if (sp.startsWith('/static/')) return `static://${sp.slice('/static/'.length)}`;
+          if (sp.startsWith('static/')) return `static://${sp.slice('static/'.length)}`;
+          return sp;
+        };
+        
+        // Build dataset assets from uploaded media
         const findMediaById = (mediaId: string) => {
+          // First check stepUploadedMediaFiles (uploaded media)
           for (const mediaMap of Object.values(stepUploadedMediaFiles)) {
             if (mediaMap && mediaMap[mediaId]) return mediaMap[mediaId];
           }
+          // Also check step.media arrays (generated media from AI steps)
+          for (const st of steps) {
+            const stepMedia = Array.isArray((st as any).media) ? (st as any).media : [];
+            const found = stepMedia.find((m: any) => m && (m.id === mediaId || m.media_id === mediaId));
+            if (found) return found;
+          }
           return undefined;
         };
+        
+        const getAllowedMediaIdsForStep = (sId: string): Set<string> => {
+          const direct = stepUploadedMediaFiles[sId] || {};
+          const ids = Object.keys(direct || {});
+          if (ids.length > 0) return new Set(ids);
+          const idx = steps.findIndex(s => s.id === sId);
+          if (idx > 0) {
+            for (let i = idx - 1; i >= 0; i--) {
+              const prev = steps[i];
+              if (prev.component_type === 'upload') {
+                const m = stepUploadedMediaFiles[prev.id] || {};
+                const mids = Object.keys(m || {});
+                if (mids.length > 0) return new Set(mids);
+              }
+            }
+          }
+          return new Set<string>();
+        };
+        
+        // Helper to detect whether this button_action step corresponds to a
+        // sequential text-to-image tool in the active PlanV2 graph. We inspect
+        // the graphSpec for a Tool node whose metadata.ui_step_id matches this
+        // step id and whose tool name is image.gen.text_to_image_sequential (or
+        // normalized variant).
+        const isSequentialT2iStep = (() => {
+          try {
+            const g = (planToUse as any)?.graph;
+            if (!g || !Array.isArray(g.nodes)) return false;
+            for (const n of g.nodes as any[]) {
+              if (!n || typeof n !== 'object') continue;
+              const uiStepId = String((n.metadata?.ui_step_id ?? '') as string);
+              if (!uiStepId || uiStepId !== stepId) continue;
+              const toolNameRaw = (n as any).tool;
+              if (!toolNameRaw) continue;
+              const tStr = String(toolNameRaw);
+              const lower = tStr.toLowerCase();
+              if (lower.endsWith('image.gen.text_to_image_sequential') || lower === 'image.gen.text_to_image_sequential') {
+                return true;
+              }
+              const norm = lower.split('.').pop();
+              if (norm === 'text_to_image_sequential') return true;
+            }
+          } catch {
+            // best-effort only
+          }
+          return false;
+        })();
 
-        // Gather verified selections from previous steps (prefer latest prior step with selections)
+        // Helper to detect whether this step's PlanV2 nodes are actually fed by
+        // the shared Scatter node. Only those steps truly require dataset.assets
+        // (and therefore input-media selection) to run. Pure text-to-image
+        // generate steps have no scatter->tool edges for their ui_step_id.
+        const usesScatterForStep = (() => {
+          try {
+            const g = (planToUse as any)?.graph;
+            if (!g || !Array.isArray(g.edges)) return false;
+            let nodeIdsForStep = (stepNodeMap && stepNodeMap[stepId]) || [];
+            if (!Array.isArray(nodeIdsForStep) || nodeIdsForStep.length === 0) {
+              const graphNodes = Array.isArray(g.nodes) ? g.nodes : [];
+              nodeIdsForStep = graphNodes
+                .filter((n: any) => String(n?.metadata?.ui_step_id || '') === stepId)
+                .map((n: any) => String(n?.id || ''))
+                .filter(Boolean);
+            }
+            if (!Array.isArray(nodeIdsForStep) || nodeIdsForStep.length === 0) return false;
+            const nodeSet = new Set(nodeIdsForStep.map(id => String(id)));
+            for (const e of g.edges as any[]) {
+              if (!e || typeof e !== 'object') continue;
+              const fromId = String((e as any).from ?? '');
+              const toId = String((e as any).to ?? '');
+              if (!fromId || !toId) continue;
+              if (fromId === 'scatter' && nodeSet.has(toId)) {
+                return true;
+              }
+            }
+          } catch {
+            // best-effort only
+          }
+          return false;
+        })();
+
+        // Helper to detect whether this step uses the Kling video-to-video
+        // motion-control tool. We use this to enforce a strict input-media
+        // requirement (exactly one image and one video) before executing.
+        const isKlingVideoToVideoStep = (() => {
+          try {
+            const g = (planToUse as any)?.graph;
+            if (!g || !Array.isArray(g.nodes)) return false;
+            for (const n of g.nodes as any[]) {
+              if (!n || typeof n !== 'object') continue;
+              const uiStepId = String((n.metadata?.ui_step_id ?? '') as string);
+              if (!uiStepId || uiStepId !== stepId) continue;
+              const toolNameRaw = (n as any).tool;
+              if (!toolNameRaw) continue;
+              const tStr = String(toolNameRaw);
+              const lower = tStr.toLowerCase();
+              if (lower === 'video.gen.video_to_video_kling_motion' || lower.endsWith('video.gen.video_to_video_kling_motion')) {
+                return true;
+              }
+              const norm = lower.split('.').pop();
+              if (norm === 'video_to_video_kling_motion') return true;
+            }
+          } catch {
+            // best-effort only
+          }
+          return false;
+        })();
+
+        // Build datasetAssets with strict priority:
+        // 1) Selected media from the immediately previous step (if any)
+        // 2) Otherwise, fall back to input images (uploaded media for this step or nearest upload step above)
+        const idxForStep = steps.findIndex(s => s.id === stepId);
+        const beforeByMediaIdServerPath: Record<string, string> = {};
+        let datasetAssets: { media_id: string; image_uri: string }[] = [];
+        const isVideoStep = (step as any)?.media_type === 'video';
+        const isAudioStep = (step as any)?.media_type === 'audio';
+
+        // Detect when the per-step Blend images toggle is enabled for this step.
+        const blendFlagKey = `blend_images_${stepId}`;
+        const storeInputsForStep = (useWorkflowStore.getState().stepInputValues || {}) as any;
+        const inputsForStep = storeInputsForStep[stepId] || {};
+        const blendEnabledRaw = inputsForStep[blendFlagKey];
+        const blendEnabled = blendEnabledRaw === 'true' || blendEnabledRaw === true;
+        const isBlendModeStep = step && step.component_type === 'button_action' && blendEnabled;
+
+        // Detect voice change mode
+        const isVoiceChange = inputsForStep['voice_change_mode'] === 'true';
+
+        const titleLower = step && typeof (step as any).title === 'string'
+          ? (step as any).title.toLowerCase()
+          : '';
+        const idLower = (step?.id || '').toLowerCase();
+        
+        // Detect composite/blend steps - these need ALL selected input media, not just
+        // outputs from the previous step. They aggregate multiple images into one call.
+        const isCompositeStep = (
+          step && step.component_type === 'button_action'
+          && (
+            titleLower.includes('composite')
+            || titleLower.includes('blend')
+            || idLower.includes('blend')
+          )
+        ) || isBlendModeStep || isVoiceChange;
+
+        // Special validation for Kling character-replacement steps: require
+        // exactly one image and one video selected in the Input Media list.
+        if (isKlingVideoToVideoStep) {
+          try {
+            const inputMediaForThisStep = getInputMediaForStep(stepId);
+            const excludedSet = excludedInputMediaByStep[stepId];
+            const included = (inputMediaForThisStep || []).filter(m => !excludedSet || !excludedSet.has(m.id));
+
+            let imageCount = 0;
+            let videoCount = 0;
+            for (const m of included as any[]) {
+              if (!m) continue;
+              const tRaw = (m as any).type ?? '';
+              const t = String(tRaw || '').toLowerCase();
+              if (!t) continue;
+              if (t === 'image' || t.startsWith('image/')) {
+                imageCount++;
+              } else if (t === 'video' || t.startsWith('video/')) {
+                videoCount++;
+              }
+            }
+
+            if (imageCount !== 1 || videoCount !== 1) {
+              console.warn(
+                `[handleActionClick] Kling video-to-video step ${stepId}: expected exactly one image and one video, got images=${imageCount}, videos=${videoCount}`,
+              );
+              try {
+                alert('Select exactly one image and one video for this step before running.');
+              } catch {}
+              setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+              setNodeStatusForStep(stepId, 'error');
+              return;
+            }
+          } catch (e) {
+            console.warn('[handleActionClick] Failed to validate input media for Kling video-to-video step:', e);
+          }
+        }
+
+        // Find nearest predecessor step that has media (skipping purely editor/instruction steps).
+        // For video steps, we intentionally skip this heuristic and instead rely on the
+        // graph-driven input media mapping below so that video_style uses storyboard
+        // images from the generate step rather than whatever the immediate previous
+        // step produced (e.g., TTS audio).
+        let prevMedia: any[] = [];
+        let prevStepId: string | undefined;
+        if (idxForStep > 0) {
+          for (let i = idxForStep - 1; i >= 0; i--) {
+             const s = steps[i] as any;
+             if (Array.isArray(s.media) && s.media.length > 0) {
+               prevMedia = s.media;
+               prevStepId = s.id;
+               break;
+             }
+          }
+        }
+
+        if (!isVideoStep && prevMedia.length > 0 && prevStepId) {
+          const selectedPrev = prevMedia.filter((m: any) => !!(m?.selected));
+          if (selectedPrev.length > 0) {
+            const assetsFromPrevSelected = selectedPrev.map((m: any, j: number) => {
+              const srcUrl = m?.url || m?.before_url || m?.original_url;
+              const image_uri = toStaticUri(srcUrl);
+              if (!image_uri) return null;
+              const mid = String(m?.id || m?.media_id || datasetAssets[j]?.media_id || `output_${j}`);
+              const serverPath = toServerWebPath(srcUrl);
+              if (serverPath) beforeByMediaIdServerPath[mid] = serverPath;
+              return { media_id: mid, image_uri };
+            }).filter(Boolean) as { media_id: string; image_uri: string }[];
+            if (assetsFromPrevSelected.length > 0) {
+              datasetAssets = assetsFromPrevSelected;
+              console.log(`[handleActionClick] Using ${assetsFromPrevSelected.length} selected media from step ${prevStepId} as dataset assets`);
+            }
+          }
+          
+          if (datasetAssets.length === 0) {
+            const assetsFromPrevAll = prevMedia.map((m: any, j: number) => {
+              const srcUrl = m?.url || m?.before_url || m?.original_url;
+              const image_uri = toStaticUri(srcUrl);
+              if (!image_uri) return null;
+              const mid = String(m?.id || m?.media_id || datasetAssets[j]?.media_id || `output_${j}`);
+              const serverPath = toServerWebPath(srcUrl);
+              if (serverPath) beforeByMediaIdServerPath[mid] = serverPath;
+              return { media_id: mid, image_uri };
+            }).filter(Boolean) as { media_id: string; image_uri: string }[];
+            if (assetsFromPrevAll.length > 0) {
+              datasetAssets = assetsFromPrevAll;
+              console.log(`[handleActionClick] No selections detected; using ${assetsFromPrevAll.length} outputs from step ${prevStepId} as dataset assets`);
+            }
+          }
+        }
+
+        // Fallback to input images if no selected media found above
+        if (datasetAssets.length === 0) {
+          const allowedMediaIds = getAllowedMediaIdsForStep(stepId);
+          datasetAssets = Array.from(allowedMediaIds).map(mid => {
+            const m = findMediaById(mid);
+            if (!m) return null;
+            const image_uri = toStaticUri(m.serverFilePath || m.url);
+            if (!image_uri) return null;
+            // Preserve original upload as before image
+            const serverPath = toServerWebPath(m.serverFilePath || m.url);
+            if (serverPath) beforeByMediaIdServerPath[mid] = serverPath;
+            return { media_id: mid, image_uri };
+          }).filter((a): a is { media_id: string; image_uri: string } => !!a);
+        }
+
+        // For composite/blend steps and video steps, rebuild datasetAssets from ALL
+        // selected input media in the UI. Unlike remove steps, these steps want ALL
+        // the images (cutouts + backgrounds) to participate in a single API call.
+        if (isCompositeStep || isVideoStep) {
+          try {
+            const inputMediaForThisStep = getInputMediaForStep(stepId);
+            const excludedSet = excludedInputMediaByStep[stepId];
+            const included = (inputMediaForThisStep || []).filter(m => !excludedSet || !excludedSet.has(m.id));
+
+            const assetsFromUi = included.map((m: any) => {
+              const image_uri = toStaticUri(m.serverFilePath || m.url);
+              if (!image_uri) return null;
+              const mid = String(m.id || m.media_id);
+              const serverPath = toServerWebPath(m.serverFilePath || m.url);
+              if (serverPath) beforeByMediaIdServerPath[mid] = serverPath;
+              return { media_id: mid, image_uri };
+            }).filter((a): a is { media_id: string; image_uri: string } => !!a);
+
+            if (assetsFromUi.length > 0) {
+              const prevCount = datasetAssets.length;
+              datasetAssets = assetsFromUi;
+              console.log(
+                `[handleActionClick] Composite/video step ${stepId}: building dataset assets from ALL UI input media: ${assetsFromUi.length} (was ${prevCount})`
+              );
+            }
+          } catch (e) {
+            console.warn('[handleActionClick] Failed to build dataset assets from UI input media for composite/video step:', e);
+          }
+        }
+
+        // Apply per-step input media exclusions from the UI for non-remove,
+        // non-composite, non-video steps that actually depend on dataset.assets
+        // via the Scatter node. Pure generate steps (no scatter->tool edges)
+        // should not be blocked when all input media are deselected.
+        if (!isCompositeStep && !isVideoStep && usesScatterForStep) {
+          try {
+            const excludedSet = excludedInputMediaByStep[stepId];
+            const inputMediaForThisStep = getInputMediaForStep(stepId);
+            if (inputMediaForThisStep && inputMediaForThisStep.length > 0 && excludedSet && excludedSet.size > 0) {
+              const allowedIds = new Set(
+                inputMediaForThisStep
+                  .filter(m => !excludedSet.has(m.id))
+                  .map(m => m.id)
+              );
+
+              if (allowedIds.size === 0) {
+                console.warn(`[handleActionClick] All input media excluded for step ${stepId}. Aborting action.`);
+                try { alert('Please select at least one input image for this step.'); } catch {}
+                setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+                setNodeStatusForStep(stepId, 'error');
+                return;
+              }
+
+              const beforeCount = datasetAssets.length;
+              datasetAssets = datasetAssets.filter(asset => allowedIds.has(asset.media_id));
+              console.log(
+                `[handleActionClick] Applied input media exclusions for step ${stepId}: ${beforeCount} -> ${datasetAssets.length} dataset assets`
+              );
+            }
+          } catch (e) {
+            console.warn('[handleActionClick] Failed to apply input media exclusions:', e);
+          }
+        }
+
+        // Finally, sort datasetAssets to match the UI input-media order when possible.
+        try {
+          const uiInputMedia = getInputMediaForStep(stepId);
+          const orderIndex: Record<string, number> = {};
+          (uiInputMedia || []).forEach((m, idx) => {
+            if (m && m.id) {
+              orderIndex[m.id] = idx;
+            }
+          });
+          if (Object.keys(orderIndex).length > 0) {
+            datasetAssets.sort((a, b) => {
+              const ia = orderIndex[a.media_id];
+              const ib = orderIndex[b.media_id];
+              if (ia === undefined && ib === undefined) return 0;
+              if (ia === undefined) return 1;
+              if (ib === undefined) return -1;
+              return ia - ib;
+            });
+          }
+        } catch (e) {
+          console.warn('[handleActionClick] Failed to sort dataset assets by UI input-media order:', e);
+        }
+
+        console.log(`[handleActionClick] Built ${datasetAssets.length} dataset assets`);
+
+        // If this action was triggered via Regenerate on a specific output
+        // image, and this is an image-based generation/stylization step
+        // (non-video, non-audio, non-remove), override datasetAssets to use
+        // the clicked generated image itself as the input asset. This enables
+        // iterative refinement based on an existing output instead of always
+        // reusing the original/before image, even for composite/blend steps
+        // where the normal execution path would aggregate multiple input
+        // images.
+        //
+        // IMPORTANT: For pure sequential text-to-image steps (where the PlanV2
+        // graph uses image.gen.text_to_image_sequential for this ui_step_id),
+        // we intentionally *skip* this override so that Regenerate re-executes
+        // the same sequential chain semantics (init_from_prev / init_from_index)
+        // using the current prompts, rather than treating the clicked output as
+        // a new standalone init image.
+        const regenTargetMediaId = options?.regenTargetMediaId;
+        if (
+          regenTargetMediaId &&
+          !isVideoStep &&
+          !isAudioStep
+        ) {
+          try {
+            const thisStepMedia: any[] = Array.isArray((step as any)?.media)
+              ? ((step as any).media as any[])
+              : [];
+            const target = thisStepMedia.find(
+              (m: any) => m && String(m.id) === String(regenTargetMediaId),
+            );
+            if (target) {
+              const srcUrl: string =
+                target.url ||
+                target.serverFilePath ||
+                target.uri ||
+                target.before_url ||
+                target.original_url ||
+                '';
+              const image_uri = toStaticUri(srcUrl);
+              if (image_uri) {
+                const mid = String(target.id || target.media_id || regenTargetMediaId);
+                const serverPath = toServerWebPath(srcUrl);
+                if (serverPath) {
+                  beforeByMediaIdServerPath[mid] = serverPath;
+                }
+
+                // Build a dataset asset for this regenerate action. For
+                // sequential text-to-image steps, we also forward the original
+                // t2i_prompt_index/t2i_item_index from the media metadata so
+                // the backend can re-run only that specific prompt line.
+                const asset: any = { media_id: mid, image_uri };
+                try {
+                  const tMeta: any = (target as any)?.metadata || {};
+                  if (tMeta && typeof tMeta === 'object') {
+                    if (tMeta.t2i_prompt_index !== undefined && tMeta.t2i_prompt_index !== null) {
+                      asset.t2i_prompt_index = tMeta.t2i_prompt_index;
+                    } else if (tMeta.t2i_item_index !== undefined && tMeta.t2i_item_index !== null) {
+                      asset.t2i_prompt_index = tMeta.t2i_item_index;
+                    } else if (typeof tMeta.source_media_id === 'string') {
+                      const m = String(tMeta.source_media_id).match(/_(\d+)$/);
+                      if (m && m[1] != null) {
+                        const cand = Number(m[1]);
+                        if (Number.isFinite(cand) && cand >= 0) {
+                          asset.t2i_prompt_index = cand;
+                        }
+                      }
+                    }
+                  }
+                } catch {
+                  // best-effort only; regen will still work, just without
+                  // precise prompt-line targeting
+                }
+
+                try {
+                  if (asset.t2i_prompt_index === undefined || asset.t2i_prompt_index === null) {
+                    const idStr = String(target.id || '');
+                    const m2 = idStr.match(/_(\d+)$/);
+                    if (m2 && m2[1] != null) {
+                      const cand2 = Number(m2[1]);
+                      if (Number.isFinite(cand2) && cand2 >= 0) {
+                        asset.t2i_prompt_index = cand2;
+                      }
+                    }
+                  }
+                } catch {}
+
+                asset.regen = true;
+
+                // For regenerate, we intentionally treat this as an
+                // image-to-image style operation: the clicked image
+                // becomes the sole dataset asset/input image. This
+                // ensures downstream tools see an init image instead
+                // of running as pure text-to-image or as a multi-image
+                // blend.
+                datasetAssets = [asset];
+                console.log(
+                  `[handleActionClick] Regenerate: overriding dataset assets for step ${stepId} to use generated media ${mid}`,
+                );
+              }
+            }
+          } catch (e) {
+            console.warn(
+              '[handleActionClick] Failed to override dataset assets for regenerate:',
+              e,
+            );
+          }
+        }
+
+        // Build mapping from original media ids to style output media ids (via metadata.source_media_id)
+        const styleChildrenBySource: Record<string, string[]> = {};
+        for (const s of steps as any[]) {
+          const mediaArr: any[] = Array.isArray((s as any)?.media) ? ((s as any).media as any[]) : [];
+          for (const m of mediaArr) {
+            const srcId = m?.metadata?.source_media_id;
+            const mId = m?.id;
+            if (!srcId || !mId) continue;
+            if (!styleChildrenBySource[srcId]) styleChildrenBySource[srcId] = [];
+            if (!styleChildrenBySource[srcId].includes(mId)) styleChildrenBySource[srcId].push(mId);
+          }
+        }
+        
+        // Build verified masks from selections in previous steps (keyed by the mediaId
+        // used in the editor, typically the original upload's media id).
+        // Shape mirrors /api/workflow/execute: values are either static:// URIs
+        // or objects { mask_data, binary_mask_path?: string } so the backend can
+        // reconstruct missing mask PNGs from RLE data.
         const currentIdx = steps.findIndex(s => s.id === stepId);
-        const verifiedByMedia: Record<string, string[]> = {};
+        const verifiedMasksByMedia: Record<string, Array<string | { mask_data: any; binary_mask_path?: string }>> = {};
         for (let i = 0; i < currentIdx; i++) {
           const s = steps[i];
           const sels: any[] = Array.isArray(s?.selections) ? (s.selections as any[]) : [];
           for (const sel of sels) {
-            const mid = sel?.mediaId;
-            const bmp = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path;
-            if (!mid || !bmp) continue;
-            if (!verifiedByMedia[mid]) verifiedByMedia[mid] = [];
-            const webPath = toServerWebPath(bmp);
-            if (!verifiedByMedia[mid].includes(webPath)) verifiedByMedia[mid].push(webPath);
+            const midRaw = sel?.mediaId || sel?.media_id;
+            const mid = typeof midRaw === 'number' ? String(midRaw) : String(midRaw || '');
+            const pRaw = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path || sel?.mask_path;
+            const md = sel?.mask_data || sel?.selection_data?.mask_data;
+            if (!mid || (!pRaw && !md)) continue;
+            if (!verifiedMasksByMedia[mid]) verifiedMasksByMedia[mid] = [];
+            const pStatic = pRaw ? toStaticUri(pRaw) : '';
+            if (md && typeof md === 'object') {
+              const entry: { mask_data: any; binary_mask_path?: string } = { mask_data: md };
+              if (pStatic) entry.binary_mask_path = pStatic;
+              verifiedMasksByMedia[mid].push(entry);
+            } else if (pStatic) {
+              if (!verifiedMasksByMedia[mid].includes(pStatic)) verifiedMasksByMedia[mid].push(pStatic);
+            }
           }
         }
 
-        // ROBUST: Always find original upload step media, never rely on Fill step's own media
-        const currentStepIdx = steps.findIndex(s => s.id === stepId);
-        let uploadStepMedia: Record<string, UploadedMediaFile> = {};
-        for (let i = currentStepIdx - 1; i >= 0; i--) {
-          if (steps[i].component_type === 'upload') {
-            uploadStepMedia = stepUploadedMediaFiles[steps[i].id] || {};
-            if (Object.keys(uploadStepMedia).length > 0) {
-              console.log(`[Fill Step] Found ${Object.keys(uploadStepMedia).length} original images from upload step "${steps[i].id}"`);
+        // Also merge in any selections currently held in the global selection store.
+        // This is critical for flows where the editor is working on a mediaId that
+        // has not yet been persisted into step.selections (e.g., stylized outputs).
+        //
+        // IMPORTANT: When a mediaId already has masks coming from persisted
+        // step.selections above, we treat those as the source of truth and do NOT
+        // add a second copy from the selection store for the same media. This
+        // prevents duplicate masks (and therefore duplicate cutout outputs) for a
+        // single logical selection.
+        try {
+          const selState: any = useSelectionStore.getState?.() || {};
+          const byMedia: Record<string, any[]> = selState.selectionsByMediaId || {};
+          for (const [midKey, sels] of Object.entries(byMedia)) {
+            const arr: any[] = Array.isArray(sels) ? (sels as any[]) : [];
+            const mid = String(midKey || '');
+            // If this mediaId already has masks from step.selections, skip merging
+            // from the store to avoid duplicate masks for the same image.
+            if (mid && Array.isArray(verifiedMasksByMedia[mid]) && verifiedMasksByMedia[mid].length > 0) {
+              continue;
+            }
+            for (const sel of arr) {
+              const pRaw = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path || sel?.mask_path;
+              const md = sel?.mask_data || sel?.selection_data?.mask_data;
+              if (!mid || (!pRaw && !md)) continue;
+              if (!verifiedMasksByMedia[mid]) verifiedMasksByMedia[mid] = [];
+              const pStatic = pRaw ? toStaticUri(pRaw) : '';
+              if (md && typeof md === 'object') {
+                const entry: { mask_data: any; binary_mask_path?: string } = { mask_data: md };
+                if (pStatic) entry.binary_mask_path = pStatic;
+                verifiedMasksByMedia[mid].push(entry);
+              } else if (pStatic) {
+                if (!verifiedMasksByMedia[mid].includes(pStatic)) verifiedMasksByMedia[mid].push(pStatic);
+              }
+            }
+          }
+        } catch (e) {
+          console.warn('[handleActionClick] Failed to merge selections from selection store into verifiedMasksByMedia:', e);
+        }
+
+        try {
+          for (const [srcId, children] of Object.entries(styleChildrenBySource)) {
+            const existing = verifiedMasksByMedia[srcId];
+            const hasExisting = Array.isArray(existing) && existing.length > 0;
+            if (hasExisting) continue;
+            const childList: string[] = Array.isArray(children) ? (children as string[]) : [];
+            for (const childId of childList) {
+              const childMasks = verifiedMasksByMedia[childId];
+              if (Array.isArray(childMasks) && childMasks.length > 0) {
+                verifiedMasksByMedia[srcId] = childMasks.slice();
+                break;
+              }
+            }
+          }
+        } catch (e) {
+          console.warn('[handleActionClick] Failed to propagate masks from derived media to source:', e);
+        }
+
+        // Align masks to the dataset asset media_ids being sent to the backend.
+        // For stylization flows, datasetAssets contain style output IDs, but the
+        // masks are keyed by the original upload IDs. For each dataset asset,
+        // look up its original source id (if any) and attach masks under the
+        // asset's own media_id so execute_plan_v2_dag sees them in
+        // run_ctx.verified_masks_by_media keyed by dataset_assets[].media_id.
+        const expandedMasksByMedia: Record<string, Array<string | { mask_data: any; binary_mask_path?: string }>> = {};
+        for (const asset of datasetAssets) {
+          const assetId = asset?.media_id;
+          if (!assetId) continue;
+
+          // Find the original id for this asset via styleChildrenBySource mapping
+          let origId: string = assetId;
+          for (const [srcId, children] of Object.entries(styleChildrenBySource)) {
+            if ((children || []).includes(assetId)) {
+              origId = srcId;
               break;
             }
           }
-        }
-        
-        const allowedMediaIdsArr = Object.keys(uploadStepMedia);
-        console.log(`[Fill Step] Using ${allowedMediaIdsArr.length} original images as input:`, allowedMediaIdsArr);
-        
-        if (allowedMediaIdsArr.length === 0) {
-          throw new Error('No original input images found. Please upload images first.');
-        }
-        
-        // Prefer values from this step; if missing, search previous steps for settings (e.g., AI Fill Settings)
-        const localVals = stepInputValues[stepId] || {};
-        const findPreviousSettings = () => {
-          const idx = steps.findIndex(s => s.id === stepId);
-          let out: any = {};
-          for (let i = idx - 1; i >= 0; i--) {
-            const s = steps[i];
-            const v = stepInputValues[s.id] || {};
-            if (v.provider_id && !out.provider_id) out.provider_id = v.provider_id;
-            if (v.model_id && !out.model_id) out.model_id = v.model_id;
-            if ((v.prompt || v.description) && !out.prompt) out.prompt = v.prompt || v.description;
-            if (v.prompt_per_image && !out.prompt_per_image) out.prompt_per_image = v.prompt_per_image;
-            if (v.options && !out.options) out.options = v.options;
-            if (out.provider_id && out.model_id && out.prompt) break;
-          }
-          return out;
-        };
-        const prevVals = findPreviousSettings();
-        const provider_id = String((localVals.provider_id || prevVals.provider_id || 'replicate')).trim();
-        const model_id = String((localVals.model_id || prevVals.model_id || 'bytedance/seededit-3.0')).trim();
-        const prompt = String((localVals.prompt || localVals.description || prevVals.prompt || '')).trim();
-        const prompt_per_image_raw = String((localVals.prompt_per_image || prevVals.prompt_per_image || '') || '');
-        const mergedOptions = (localVals.options || prevVals.options || undefined) as any;
 
-        const stamp = Date.now();
-        let perImageList = prompt_per_image_raw
-          .split(/\r?\n|,/)
-          .map((s: string) => s.trim())
-          .filter((s: string) => s.length > 0);
-        // Fallback: if user typed multiple prompts into the single Prompt box, split that
-        if (perImageList.length === 0) {
-          const splitFromPrompt = (prompt || '')
-            .split(/\r?\n|,/)
-            .map((s: string) => s.trim())
-            .filter((s: string) => s.length > 0);
-          if (splitFromPrompt.length > 1) {
-            console.log('[Fill Step] Using multi-line Prompt as per-image prompts');
-            perImageList = splitFromPrompt;
+          const masksForAsset = (verifiedMasksByMedia[origId] || verifiedMasksByMedia[assetId] || []);
+          if (Array.isArray(masksForAsset) && masksForAsset.length > 0) {
+            expandedMasksByMedia[assetId] = masksForAsset;
           }
         }
 
-        const items = allowedMediaIdsArr.map((mid, idx) => {
-          const m = uploadStepMedia[mid]; // Use direct lookup from upload step
-          if (!m) {
-            console.warn(`[Fill Step] Media ${mid} not found in upload step, skipping`);
-            return null;
-          }
-          const image_uri = toServerWebPath(m?.serverFilePath || m?.url || '');
-          if (!image_uri) {
-            console.warn(`[Fill Step] No valid image_uri for media ${mid}, skipping`);
-            return null;
-          }
-          console.log(`[Fill Step] Including input image: ${mid} -> ${image_uri}`);
-          const mask_uris = (verifiedByMedia[mid] || []).map(u => toServerWebPath(u));
-          const output_uri = `static://processed/${workflowId}/${mid}/filled_${stamp}.png`;
-          const itemPrompt = perImageList[idx] || prompt || undefined;
-          return { image_uri, mask_uris, output_uri, prompt: itemPrompt } as any;
-        }).filter((it): it is { image_uri: string; mask_uris: string[]; output_uri: string } => 
-          !!it && !!it.image_uri
-        );
+        console.log(`[handleActionClick] Expanded masks for ${Object.keys(expandedMasksByMedia).length} dataset assets`);
 
-        if (items.length === 0) {
-          throw new Error('No valid input images found for inpainting. Please ensure images are uploaded.');
+        // Build step-scoped input values for this action, merging defaults from
+        // required_parameters. In addition to the current step, we also supply
+        // inputs for *all* steps so that any ${step.<id>.<key>} placeholders in
+        // the PlanV2 graph (e.g. ${step.step_2_style.provider_id}) can be
+        // resolved when executing downstream steps.
+
+        // 1) Start with the current step's inputs (including any unsaved edits
+        // from the UI) and apply its defaults.
+        const currentStepInputs: Record<string, any> = { ...(stepInputValues[stepId] || {}) };
+        const reqParams = Array.isArray(step.required_parameters) ? step.required_parameters : [];
+        for (const p of reqParams as any[]) {
+          const key = String((p?.key ?? '') as string);
+          const defVal = p?.default_value;
+          if (key && currentStepInputs[key] == null && defVal != null) {
+            currentStepInputs[key] = String(defVal);
+          }
         }
-        
-        console.log(`[Fill Step] Sending ${items.length} items to inpaint with model ${model_id}:`, 
-          items.map(it => it.image_uri));
-
-        const resp = await runInpaint({
-          provider_id,
-          model_id,
-          prompt,
-          prompt_per_image: prompt_per_image_raw,
-          items,
-          workflow_id: workflowId,
-          step_id: stepId,
-          options: mergedOptions,
-        });
-
-        if (!resp?.success) throw new Error('Inpaint failed');
-
-        const outPaths: string[] = (resp as any).output_paths || (resp as any).web_paths || [];
-        if (!Array.isArray(outPaths) || outPaths.length === 0) {
-          throw new Error('No outputs produced');
+        // Normalize prompt keys for the active step
+        if (currentStepInputs['prompts'] == null && typeof currentStepInputs['prompt'] === 'string') {
+          currentStepInputs['prompts'] = currentStepInputs['prompt'];
+        }
+        if (currentStepInputs['prompt'] == null && typeof currentStepInputs['prompts'] === 'string') {
+          currentStepInputs['prompt'] = currentStepInputs['prompts'];
         }
 
-        // Build before/after pairs and attach to step.media
-        const inputPaths: string[] = Array.isArray((resp as any).input_paths) ? (resp as any).input_paths : [];
-        const pairs = allowedMediaIdsArr.map((mid: string, i: number) => {
-          const m = findMediaById(mid);
-          const beforeRaw = inputPaths[Math.min(i, inputPaths.length - 1)] || (m?.serverFilePath || m?.url || '');
-          const beforeUrl = toWebUrl(toServerWebPath(String(beforeRaw)));
-          const raw = outPaths[Math.min(i, outPaths.length - 1)] as string;
-          const afterUrl = toWebUrl(raw);
-          const usedPrompt = ((items[i] as any)?.prompt as string | undefined) || prompt;
-          return {
-            id: `filled_${mid}_${stamp}`,
-            name: `filled_${mid}_${stamp}.png`,
-            type: 'image/png',
-            url: afterUrl,
-            before_url: beforeUrl,
-            gen_group: String(stamp),
-            selected: false,
-            metadata: { provider_id, model_id, prompt: usedPrompt },
-          } as any;
-        });
-
-        const nextSteps = (steps || []).map((s: Step) => {
-          if (s.id !== stepId) return s;
-          const existing = Array.isArray((s as any).media) ? ((s as any).media as any[]) : [];
-          const merged = [...existing, ...pairs];
-          const seen = new Set<string>();
-          const deduped = merged.filter((m: any) => {
-            const key = String(m?.url || m?.serverFilePath || m?.id || '');
-            if (!key) return false;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          });
-          return { ...s, media: deduped as any[] } as Step;
-        });
-        setWorkflowStoreSteps(nextSteps);
-        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
-        setNodeStatusForStep(stepId, 'success');
-      } catch (e: any) {
-        console.error('Error in Fill/Replace Background (AI):', e);
-        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
-        setNodeStatusForStep(stepId, 'error');
-      }
-    } else if (isUpscaleAI) {
-      try {
-        if (!workflowId) throw new Error('Workflow ID is missing.');
-
-        const toServerWebPath = (p?: string): string => {
-          if (!p) return '';
+        // 2) Build a full stepInputsToSend map covering every step in the
+        // workflow. For each step, merge any existing UI inputs from
+        // stepInputValues with its required_parameters.defaults. This ensures
+        // that templates like ${step.step_2_style.provider_id} always have a
+        // concrete value, even when executing a later step such as
+        // later steps.
+        const _applyPromptLineFilter = (sid: string, baseInputs: Record<string, any>): Record<string, any> => {
           try {
-            if (p.startsWith('http')) return new URL(p).pathname;
-            if (typeof window !== 'undefined' && p.startsWith(window.location.origin)) {
-              return p.replace(window.location.origin, '');
-            }
-          } catch {}
-          return p;
+            const excluded = excludedPromptLineIndexesByStep[sid];
+            if (!excluded || excluded.size === 0) return baseInputs;
+
+            const rawPrompt = typeof baseInputs['prompt'] === 'string' ? String(baseInputs['prompt']) : '';
+            if (!rawPrompt || !rawPrompt.includes('\n')) return baseInputs;
+
+            const lines = rawPrompt
+              .split(/\r?\n/)
+              .map(s => s.trim())
+              .filter(s => s.length > 0);
+
+            if (lines.length <= 1) return baseInputs;
+
+            const filtered = lines.filter((_, idx) => !excluded.has(idx));
+            const nextPrompt = filtered.join('\n');
+
+            // Apply to both keys if present/used.
+            const next = { ...baseInputs };
+            next['prompt'] = nextPrompt;
+            if (typeof next['prompts'] === 'string') next['prompts'] = nextPrompt;
+            return next;
+          } catch {
+            return baseInputs;
+          }
         };
+
+        const stepInputsToSend: Record<string, Record<string, any>> = {};
+        for (const s of steps as any[]) {
+          if (!s || !s.id) continue;
+          const sid = String(s.id);
+          let baseInputs: Record<string, any> = { ...(stepInputValues[sid] || {}) };
+          const sReqParams = Array.isArray(s.required_parameters) ? (s.required_parameters as any[]) : [];
+          for (const p of sReqParams) {
+            const key = String((p?.key ?? '') as string);
+            const defVal = p?.default_value;
+            if (key && baseInputs[key] == null && defVal != null) {
+              baseInputs[key] = String(defVal);
+            }
+          }
+          baseInputs = _applyPromptLineFilter(sid, baseInputs);
+          stepInputsToSend[sid] = baseInputs;
+        }
+
+        // 3) Finally, overwrite the current step's entry with the
+        // currentStepInputs we just normalized, so any live edits win over
+        // stored/default values.
+        stepInputsToSend[stepId] = _applyPromptLineFilter(stepId, currentStepInputs);
+
+        // Capture the model_id used for this generation so UI rows stay stable even if the picker changes later
+        const modelIdForGeneration: string = String(currentStepInputs['model_id'] || '').trim();
+        // For pure generation steps (text-to-image) that do not depend on
+        // the scatter node and are not blend/composite or video/audio steps,
+        // we should ensure datasetAssets is empty unless we are performing a
+        // specific regeneration. This prevents the backend from seeing
+        // upstream upload assets and confusing them for init_images.
+        if (!isVideoStep && !isAudioStep && !usesScatterForStep && !isCompositeStep && !options?.regenTargetMediaId) {
+          datasetAssets = [];
+        }
+        // Execute via PlanV2
+        const result = await executePlanV2Step({
+          stepId,
+          datasetAssets,
+          stepInputValues: stepInputsToSend,
+          verifiedMasksByMedia: expandedMasksByMedia,
+          beforeByMediaIdServerPath,
+          planOverride: planToUse,
+        });
+        
+        if (!result.success) {
+          const errMsg = String(result.error || 'PlanV2 execution failed');
+          const lower = errMsg.toLowerCase();
+          let friendly = errMsg;
+          if (lower.includes('init image inputs')) {
+            friendly = 'The selected model does not support using a previous image as input. Please choose a model that supports image input or enter a single prompt.';
+          } else if (lower.includes('image is required')) {
+            friendly = 'The selected model requires an image input. Please upload an image or choose a model that can generate from text alone.';
+          }
+          try { alert(friendly); } catch {}
+          setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+          setNodeStatusForStep(stepId, 'error');
+          return;
+        }
+        const warningMessage = (result as any).warning;
+        if (typeof warningMessage === 'string' && warningMessage.trim()) {
+          try { alert(warningMessage.trim()); } catch {}
+        }
+        
+        // Extract artifacts from successful result
+        const artifacts = (result as any).artifacts || [];
+        console.log(`[handleActionClick] PlanV2 execution succeeded, processing ${artifacts.length} artifacts`);
+
+        // Refetch workflow to get Supabase URLs persisted by attach_artifacts_to_workflow.
+        // The backend uploads cutout/processed images to Supabase and saves URLs to DB,
+        // but artifacts returned here still have static:// URIs. Fetching fresh data
+        // ensures we use the durable Supabase URLs instead of now-deleted local files.
+        let serverPersistedMedia: any[] | null = null;
+        try {
+          const currentWfId = useWorkflowStore.getState().workflowId;
+          if (currentWfId) {
+            const freshWorkflow = await getWorkflow(currentWfId);
+            const freshSteps = Array.isArray(freshWorkflow.steps) ? freshWorkflow.steps : [];
+            const freshStep = freshSteps.find((s: any) => s?.id === stepId);
+            if (freshStep && Array.isArray((freshStep as any).media)) {
+              serverPersistedMedia = (freshStep as any).media;
+              console.log(`[handleActionClick] Fetched ${serverPersistedMedia?.length || 0} server-persisted media items for step ${stepId}`);
+            }
+          }
+        } catch (refetchErr) {
+          console.warn('[handleActionClick] Failed to refetch workflow for Supabase URLs:', refetchErr);
+        }
+
+        // Build a quick lookup from artifact URI -> artifact type so we can
+        // preserve the true media type (image/png, video/mp4, audio/mpeg, etc)
+        // when shaping UI media items from ui/export artifacts.
+        const artifactTypeByUri = new Map<string, string>();
+        artifacts.forEach((a: any) => {
+          if (!a) return;
+          const uri: string = typeof a.uri === 'string' ? a.uri : '';
+          if (!uri || artifactTypeByUri.has(uri)) return;
+          const t = String(a.type || '').toLowerCase();
+          if (!t || t === 'ui/export') return;
+          artifactTypeByUri.set(uri, t);
+        });
+
+        // Process artifacts and update step.media
         const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+        const supabaseBase = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
         const toWebUrl = (p: string): string => {
           if (!p) return p;
           try {
             if (p.startsWith('http://') || p.startsWith('https://')) return p;
-            const idx = p.indexOf('/static/');
-            if (idx >= 0) return `${apiBase}${p.slice(idx)}`;
-            if (p.startsWith('/')) return `${apiBase}${p}`;
-            return `${apiBase}/static/${p}`;
+            if (supabaseBase && (p.startsWith('/storage/v1/') || p.startsWith('storage/v1/'))) {
+              const rel = p.startsWith('/') ? p : `/${p}`;
+              return `${supabaseBase.replace(/\/$/, '')}${rel}`;
+            }
+            if (p.startsWith('static://')) return `${apiBase}/static/${p.slice('static://'.length)}`;
+            if (p.startsWith('static/')) return `${apiBase}/static/${p.slice('static/'.length)}`;
+            if (p.startsWith('/static/')) return `${apiBase}${p}`;
+            if (p.startsWith('http://localhost:8000/static/') || p.startsWith('http://127.0.0.1:8000/static/')) {
+              try {
+                const u = new URL(p);
+                return `${apiBase}${u.pathname}`;
+              } catch {
+                return p;
+              }
+            }
+            return p;
           } catch { return p; }
         };
-
-        // Find original upload media before this step
-        const currentStepIdx = steps.findIndex(s => s.id === stepId);
-        let uploadStepMedia: Record<string, UploadedMediaFile> = {};
-        for (let i = currentStepIdx - 1; i >= 0; i--) {
-          if (steps[i].component_type === 'upload') {
-            uploadStepMedia = stepUploadedMediaFiles[steps[i].id] || {};
-            if (Object.keys(uploadStepMedia).length > 0) break;
+        
+        // Extract media from ui/export artifacts for this step
+        const exportArtifacts = artifacts.filter((a: any) => 
+          a && a.type === 'ui/export' && a.metadata?.target_step_id === stepId
+        );
+        
+        let outputMedia: any[] = [];
+        
+        // Prefer server-persisted media (with Supabase URLs) over building from artifacts.
+        // This ensures cutout/processed images use durable URLs instead of deleted local files.
+        if (serverPersistedMedia && serverPersistedMedia.length > 0) {
+          // Filter to only include media marked as server_persisted (from this execution)
+          const newlyPersisted = serverPersistedMedia.filter((m: any) => 
+            m?.metadata?.server_persisted === true
+          );
+          if (newlyPersisted.length > 0) {
+            outputMedia = newlyPersisted.map((m: any) => ({
+              ...m,
+              // Ensure URL fields are set correctly from server response
+              url: m.url || m.serverFilePath,
+              selected: false,
+              metadata: {
+                ...(m.metadata || {}),
+                // Prefer backend-provided model_id, but fall back to the model used for this execution
+                model_id: (m.metadata && (m.metadata as any).model_id) ? (m.metadata as any).model_id : (modelIdForGeneration || undefined),
+              },
+            }));
+            console.log(`[handleActionClick] Using ${outputMedia.length} server-persisted media items with Supabase URLs`);
           }
         }
-        const allowedMediaIdsArr = Object.keys(uploadStepMedia);
-        if (allowedMediaIdsArr.length === 0) throw new Error('No input images found. Please upload images first.');
+        
+        // Fallback: build from artifacts if no server-persisted media available
+        if (outputMedia.length === 0 && exportArtifacts.length > 0) {
+          const stamp = Date.now();
+          exportArtifacts.forEach((art: any, idx: number) => {
+            const mediaUris = Array.isArray(art.metadata?.media) ? art.metadata.media : [];
+            // Prefer backend-provided model_id, but fall back to the model_id used for this execution
+            const modelIdFromArtifact = (art.metadata?.model_id as string | undefined) || modelIdForGeneration || undefined;
+            mediaUris.forEach((uri: string, idx: number) => {
+              const mid = datasetAssets[idx]?.media_id || `output_${idx}`;
+              const m = findMediaById(mid);
+              const beforeUrl = m
+                ? toWebUrl(toServerWebPath(m.serverFilePath || m.url))
+                : (beforeByMediaIdServerPath[mid] ? toWebUrl(beforeByMediaIdServerPath[mid]) : '');
+              const beforeUri = m
+                ? toStaticUri(m.serverFilePath || m.url)
+                : (beforeByMediaIdServerPath[mid] ? toStaticUri(beforeByMediaIdServerPath[mid]) : '');
+              const afterUrl = toWebUrl(uri);
+              // Normalize serverFilePath to /static/... format for consistent lookup
+              let normalizedServerFilePath = uri;
+              if (uri.startsWith('static://')) {
+                normalizedServerFilePath = `/static/${uri.slice('static://'.length)}`;
+              } else if (uri.startsWith('/static/')) {
+                normalizedServerFilePath = uri;
+              } else if (uri.startsWith('static/')) {
+                normalizedServerFilePath = `/${uri}`;
+              }
 
-        const localVals = stepInputValues[stepId] || {};
-        const provider_id = String((localVals.provider_id || 'replicate')).trim();
-        const model_id = String((localVals.model_id || 'philz1337x/clarity-upscaler')).trim();
-        const mergedOptions: any = { ...(localVals.options || {}) };
-        // Include scale from step settings if present
-        if (localVals.scale && !isNaN(Number(localVals.scale))) {
-          mergedOptions.scale = Number(localVals.scale);
+              const baseId = `${stepId}_${mid}_${stamp}`;
+
+              // Determine media type/extension from underlying artifact type
+              const artifactTypeLower = artifactTypeByUri.get(uri) || '';
+              const tLower = artifactTypeLower.toLowerCase();
+              let fileExt = 'png';
+              let mimeType = 'image/png';
+
+              if (tLower.startsWith('audio/')) {
+                mimeType = artifactTypeLower || 'audio/mpeg';
+                if (tLower === 'audio/wav' || tLower === 'audio/x-wav') {
+                  fileExt = 'wav';
+                } else if (tLower === 'audio/ogg') {
+                  fileExt = 'ogg';
+                } else if (tLower === 'audio/mpeg' || tLower === 'audio/mp3') {
+                  fileExt = 'mp3';
+                } else {
+                  fileExt = 'audio';
+                }
+              } else if (tLower.startsWith('video/')) {
+                mimeType = artifactTypeLower || 'video/mp4';
+                fileExt = 'mp4';
+              } else if (tLower === 'image/jpeg' || tLower === 'image/jpg') {
+                mimeType = artifactTypeLower;
+                fileExt = 'jpg';
+              } else if (tLower === 'image/webp') {
+                mimeType = artifactTypeLower;
+                fileExt = 'webp';
+              } else if (isVideoStep) {
+                // Fallback for legacy video steps that may not have explicit type
+                mimeType = 'video/mp4';
+                fileExt = 'mp4';
+              } else if (isAudioStep) {
+                // Fallback for legacy audio/TTS steps where artifact type was not
+                // captured (should be rare once backend always sets audio/mpeg)
+                mimeType = 'audio/mpeg';
+                fileExt = 'mp3';
+              }
+
+              const baseMetadata: any = {
+                step_id: stepId,
+                source_media_id: mid,
+                model_id: modelIdFromArtifact,
+              };
+
+              // Forward any sequential T2I context from artifact metadata so the
+              // frontend can understand which prompt/index and init image were
+              // used for each output.
+              const artMeta: any = (art.metadata || {}) as any;
+              if (artMeta && typeof artMeta === 'object') {
+                if (artMeta.t2i_item_index !== undefined) baseMetadata.t2i_item_index = artMeta.t2i_item_index;
+                if (artMeta.t2i_prompt_index !== undefined) baseMetadata.t2i_prompt_index = artMeta.t2i_prompt_index;
+                if (typeof artMeta.t2i_prompt_at_generation === 'string') baseMetadata.t2i_prompt_at_generation = artMeta.t2i_prompt_at_generation;
+                if (artMeta.t2i_init_from_prev !== undefined) baseMetadata.t2i_init_from_prev = artMeta.t2i_init_from_prev;
+                if (artMeta.t2i_init_from_index !== undefined) baseMetadata.t2i_init_from_index = artMeta.t2i_init_from_index;
+                if (typeof artMeta.t2i_init_image_uri === 'string' && artMeta.t2i_init_image_uri) {
+                  baseMetadata.t2i_init_image_uri = artMeta.t2i_init_image_uri;
+                }
+              }
+
+              outputMedia.push({
+                id: baseId,
+                name: `${baseId}.${fileExt}`,
+                filename: `${baseId}.${fileExt}`,
+                serverFilePath: normalizedServerFilePath,
+                type: mimeType,
+                uri,
+                url: afterUrl,
+                before_uri: beforeUri,
+                before_url: beforeUrl,
+                gen_group: String(stamp),
+                selected: false,
+                metadata: baseMetadata,
+              });
+            });
+          });
         }
-
-        const stamp = Date.now();
-        const items = allowedMediaIdsArr.map((mid) => {
-          const m = uploadStepMedia[mid];
-          if (!m) return null as any;
-          const image_uri = toServerWebPath(m?.serverFilePath || m?.url || '');
-          if (!image_uri) return null as any;
-          const output_uri = `static://processed/${workflowId}/${mid}/upscaled_${stamp}.png`;
-          return { image_uri, output_uri } as any;
-        }).filter(Boolean) as Array<{ image_uri: string; output_uri: string }>;
-
-        const resp = await runUpscale({
-          provider_id,
-          model_id,
-          items,
-          workflow_id: workflowId,
-          step_id: stepId,
-          options: mergedOptions,
-        });
-        if (!resp?.success) throw new Error('Upscale failed');
-
-        const outPaths: string[] = (resp as any).output_paths || [];
-        if (!Array.isArray(outPaths) || outPaths.length === 0) {
-          throw new Error('No outputs produced');
-        }
-
-        // Build before/after pairs for UI
-        const pairs = allowedMediaIdsArr.map((mid: string, i: number) => {
-          const m = uploadStepMedia[mid];
-          const beforeUrl = toWebUrl(toServerWebPath(m?.serverFilePath || m?.url || ''));
-          const raw = outPaths[Math.min(i, outPaths.length - 1)] as string;
-          const afterUrl = toWebUrl(raw);
-          return {
-            id: `upscaled_${mid}_${stamp}`,
-            name: `upscaled_${mid}_${stamp}.png`,
-            type: 'image/png',
-            url: afterUrl,
-            before_url: beforeUrl,
-            gen_group: String(stamp),
-            selected: false,
-            metadata: { provider_id, model_id, source_media_id: mid },
-          } as any;
-        });
-
-        const nextSteps = (steps || []).map((s: Step) => {
+        
+        console.log(`[handleActionClick] Extracted ${outputMedia.length} output media items`);
+        
+        // Update step.media with outputs (always append, deduping by url/id)
+        let nextSteps = steps.map(s => {
           if (s.id !== stepId) return s;
-          const existing = Array.isArray((s as any).media) ? ((s as any).media as any[]) : [];
-          const merged = [...existing, ...pairs];
+          const existing = Array.isArray((s as any).media) ? (s as any).media : [];
+          const merged = [...existing, ...outputMedia];
+          // Dedupe by url
           const seen = new Set<string>();
+          const buildMediaDedupKey = (m: any): string => {
+            if (!m) return '';
+            const storageRefKey = (m as any)?.storage_ref?.key || (m as any)?.metadata?.storage_ref?.key;
+            if (storageRefKey) return `storage:${String(storageRefKey)}`;
+            const uri = typeof (m as any)?.uri === 'string' ? (m as any).uri : '';
+            if (uri) return `uri:${uri}`;
+            const serverPath = typeof (m as any)?.serverFilePath === 'string' ? (m as any).serverFilePath : '';
+            if (serverPath) return `server:${serverPath}`;
+            const rawUrl = typeof (m as any)?.url === 'string' ? (m as any).url : '';
+            if (rawUrl) {
+              try {
+                if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+                  const u = new URL(rawUrl);
+                  return `url:${u.origin}${u.pathname}`;
+                }
+              } catch {
+                // ignore URL parse errors and fall back to rawUrl
+              }
+              return `url:${rawUrl}`;
+            }
+            const id = (m as any)?.id != null ? String((m as any).id) : '';
+            if (id) return `id:${id}`;
+            return '';
+          };
           const deduped = merged.filter((m: any) => {
-            const key = String(m?.url || m?.serverFilePath || m?.id || '');
-            if (!key) return false;
-            if (seen.has(key)) return false;
+            const key = buildMediaDedupKey(m);
+            if (!key || seen.has(key)) return false;
             seen.add(key);
             return true;
           });
-          return { ...s, media: deduped as any[] } as Step;
+          return { ...s, media: deduped } as Step;
         });
-        setWorkflowStoreSteps(nextSteps);
-        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
-        setNodeStatusForStep(stepId, 'success');
-      } catch (e: any) {
-        console.error('Error in Upscale Images (AI):', e);
-        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
-        setNodeStatusForStep(stepId, 'error');
-      }
-    } else if (step.component_type === 'button_action') {
-      // Generic step execution for other button actions
-      // Build proper execution context with media, selections, etc. from previous steps
-      try {
-        if (!workflowId) {
-          throw new Error("Workflow ID is missing.");
-        }
-
-        // Helper functions (same as in handleExecuteWorkflow)
-        const toServerWebPath = (p?: string): string => {
-          if (!p) return '';
-          try {
-            if (p.startsWith('http')) return new URL(p).pathname;
-            if (typeof window !== 'undefined' && p.startsWith(window.location.origin)) {
-              return p.replace(window.location.origin, '');
-            }
-          } catch {}
-          return p;
-        };
-
-        const getAllowedMediaIdsForStep = (sId: string): Set<string> => {
-          const direct = stepUploadedMediaFiles[sId] || {};
-          const ids = Object.keys(direct || {});
-          if (ids.length > 0) return new Set(ids);
-          const idx = steps.findIndex(s => s.id === sId);
-          if (idx > 0) {
-            for (let i = idx - 1; i >= 0; i--) {
-              const prev = steps[i];
-              if (prev.component_type === 'upload') {
-                const m = stepUploadedMediaFiles[prev.id] || {};
-                const mids = Object.keys(m || {});
-                if (mids.length > 0) return new Set(mids);
-              }
-            }
-          }
-          return new Set<string>();
-        };
-
-        const isAutoMaskPath = (p?: string) => {
-          if (!p) return false;
-          try {
-            const path = toServerWebPath(p);
-            return typeof path === 'string' && path.includes('/auto_mask/');
-          } catch {
-            return typeof p === 'string' && p.includes('/auto_mask/');
-          }
-        };
-
-        const findMediaById = (mediaId: string) => {
-          for (const mediaMap of Object.values(stepUploadedMediaFiles)) {
-            if (mediaMap && mediaMap[mediaId]) return mediaMap[mediaId];
-          }
-          return undefined;
-        };
-
-        const findSourceStepIdForMedia = (mediaId: string): string | undefined => {
-          const uploadStep = steps.find(
-            s => s.component_type === 'upload' && !!(stepUploadedMediaFiles[s.id]?.[mediaId])
+        const dlIdxAfterPlan = nextSteps.findIndex((s: Step) => s.component_type === 'download');
+        if (dlIdxAfterPlan !== -1) {
+          const allSelectedAfters = ([] as any[]).concat(
+            ...nextSteps.map((st: any) => (Array.isArray(st?.media) ? st.media : []).filter((m: any) => !!m?.selected && !!(m?.before_url || m?.url)))
           );
-          return uploadStep?.id;
-        };
-
-        // Build execution data for this step (include context from previous steps)
-        const directMedia = stepUploadedMediaFiles[stepId] 
-          ? Object.values(stepUploadedMediaFiles[stepId]) 
-          : [];
-        
-        const allowedMediaIds = getAllowedMediaIdsForStep(stepId);
-        
-        // Process selections: filter to current uploaded media, drop auto_mask-only paths without RLE
-        const rawSelections: any[] = Array.isArray(step.selections) ? (step.selections as any[]) : [];
-        const filtered = rawSelections.filter((sel: any) => {
-          const mid = sel?.mediaId;
-          if (mid && allowedMediaIds.size > 0 && !allowedMediaIds.has(mid)) return false;
-          const path = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path || sel?.mask_path;
-          const hasRLE = !!(sel?.mask_data || sel?.selection_data?.mask_data);
-          if (!hasRLE && isAutoMaskPath(path)) return false;
-          return true;
-        });
-
-        const mappedSelections = filtered.map((sel: any) => {
-          const mid = sel.mediaId;
-          const rle = sel?.mask_data || sel?.selection_data?.mask_data;
-          const bmp = sel?.selection_data?.binary_mask_path || sel?.binary_mask_path;
-          if (rle || bmp) {
-            const out: any = { mediaId: mid };
-            if (rle) out.mask_data = rle;
-            if (bmp) out.binary_mask_path = bmp;
-            return out;
-          }
-          if (['x', 'y', 'width', 'height'].every(k => k in sel)) {
-            const { x, y, width, height } = sel;
-            return { mediaId: mid, x, y, width, height };
-          }
-          return mid ? { mediaId: mid, ...sel } : sel;
-        });
-
-        // Deduplicate selections
-        const seen = new Set<string>();
-        const processedSelections: any[] = [];
-        for (const s of mappedSelections) {
-          let key = '';
-          if (s && typeof s === 'object') {
-            if (s.binary_mask_path) key = `${s.mediaId}|mask|${toServerWebPath(s.binary_mask_path)}`;
-            else if (s.mask_data) key = `${s.mediaId}|rle|${JSON.stringify(s.mask_data)}`;
-            else if ('x' in s && 'y' in s) key = `${s.mediaId}|bbox|${s.x},${s.y},${s.width},${s.height}`;
-            else key = `${s.mediaId}|other|${JSON.stringify(s)}`;
-          } else {
-            key = JSON.stringify(s);
-          }
-          if (!seen.has(key)) {
-            seen.add(key);
-            processedSelections.push(s);
-          }
+          const seenDl = new Set<string>();
+          const combined = allSelectedAfters.filter((m: any) => {
+            const key = String(m?.url || m?.id || '');
+            if (!key || seenDl.has(key)) return false;
+            seenDl.add(key);
+            return true;
+          });
+          nextSteps[dlIdxAfterPlan] = { ...nextSteps[dlIdxAfterPlan], media: combined } as Step;
         }
+        setWorkflowStoreSteps(nextSteps);
+        
+        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
+        setCompletedSteps(prev => new Set(prev).add(stepId));
+        // Node status already updated by SSE events in usePlanV2Execution
 
-        // Get media referenced by selections
-        const selectionMediaIds = Array.from(
-          new Set((processedSelections || [])
-            .map((s: any) => s.mediaId)
-            .filter((mid: any) => !!mid && (allowedMediaIds.size === 0 || allowedMediaIds.has(mid as string)))
-          )
-        ) as string[];
+        try {
+          const state = useWorkflowStore.getState();
+          const wfId = state.workflowId;
+          const hasPersisted = (state as any).hasPersistedData === true;
+          if (wfId && hasPersisted) {
+            (async () => {
+              try {
+                const desiredName = (state.workflowName && state.workflowName.trim().length > 0)
+                  ? state.workflowName.trim()
+                  : (state.currentRequest && state.currentRequest.trim().length > 0)
+                    ? state.currentRequest.trim().slice(0, 80)
+                    : 'Untitled Workflow';
 
-        const selectionMedia = selectionMediaIds
-          .map(id => findMediaById(id))
-          .filter(Boolean)
-          .map((m: any) => ({
-            ...m,
-            serverFilePath: toServerWebPath(m.serverFilePath || m.url),
-          }));
+                // Persist latest user-edited inputs by copying stepInputValues
+                // into each step's required_parameters.default_value before saving.
+                const inputsMap: Record<string, Record<string, any>> = (state as any).stepInputValues || {};
+                const stepsWithDefaults = (nextSteps as Step[]).map((step: Step) => {
+                  const inputsForStep: Record<string, any> = inputsMap[step.id] || {};
+                  const reqParams = Array.isArray((step as any).required_parameters)
+                    ? ((step as any).required_parameters as any[])
+                    : [];
+                  if (reqParams.length === 0) {
+                    return step;
+                  }
+                  const updatedParams = reqParams.map((param: any) => {
+                    const key = param?.key;
+                    if (!key) return param;
+                    const val = inputsForStep[key];
+                    if (val === undefined) return param;
+                    return { ...param, default_value: val };
+                  });
+                  return { ...(step as any), required_parameters: updatedParams } as Step;
+                });
 
-        const normalizedDirectMedia = directMedia.map((m: any) => ({
-          ...m,
-          serverFilePath: toServerWebPath(m.serverFilePath || m.url),
-        }));
+                const stepsForSave = stripSelectionsFromMedia(stepsWithDefaults as Step[]);
+                const payload: any = {
+                  name: desiredName,
+                  request: {
+                    user_request: state.initialRequest || state.currentRequest || '',
+                    refinement_requests: state.refinementRequests || [],
+                  },
+                  steps: stepsForSave,
+                  graph_spec: state.graphSpec || undefined,
+                  perform_uploads: true,
+                };
+                const saved = await updateWorkflow(wfId, payload);
+                try {
+                  state.setHasUnsavedChanges(false);
+                  state.setHasPersistedData(true);
+                } catch {}
 
-        // Deduplicate media by id
-        const mediaById: Record<string, any> = {};
-        [...normalizedDirectMedia, ...selectionMedia].forEach((m: any) => {
-          if (m?.id) mediaById[m.id] = m;
-        });
-        const combinedMedia = Object.values(mediaById);
+                // After auto-save with perform_uploads=true, the backend may offload
+                // /static/processed outputs to durable storage and rewrite media.url
+                // and serverFilePath while deleting the original local files. Patch
+                // the in-memory steps so previews and the fullscreen viewer use the
+                // durable URLs instead of now-missing /static paths.
+                try {
+                  const savedStepsAny = (saved as any)?.steps;
+                  if (Array.isArray(savedStepsAny) && savedStepsAny.length > 0) {
+                    const mergedSteps = (nextSteps as any[]).map((localStep: any) => {
+                      try {
+                        const sid = String(localStep?.id || '');
+                        if (!sid) return localStep;
+                        const savedStep = savedStepsAny.find((s: any) => String(s?.id || '') === sid);
+                        if (!savedStep) return localStep;
 
-        // Infer media_source_step_id if possible
-        let media_source_step_id: string | undefined;
-        if (selectionMediaIds.length > 0) {
-          media_source_step_id = findSourceStepIdForMedia(selectionMediaIds[0]);
-        }
+                        const localMedia = Array.isArray(localStep.media) ? (localStep.media as any[]) : null;
+                        const savedMedia = Array.isArray((savedStep as any).media) ? ((savedStep as any).media as any[]) : [];
+                        if (!localMedia || savedMedia.length === 0) return localStep;
 
-        console.log(`[handleActionClick] Executing step ${stepId} with context:`, {
-          media: combinedMedia.length,
-          selections: processedSelections.length,
-          media_source_step_id
-        });
+                        const savedByKey = new Map<string, any>();
+                        for (const sm of savedMedia) {
+                          if (!sm) continue;
+                          const key = String(sm.id || sm.media_id || sm.serverFileId || sm.url || '').trim();
+                          if (!key) continue;
+                          if (!savedByKey.has(key)) savedByKey.set(key, sm);
+                        }
 
-        // Call executeWorkflowStep with the proper context
-        const result = await executeWorkflowStep(
-          workflowId,
-          stepId,
-          combinedMedia,
-          stepInputValues[stepId] || {},
-          [], // previous_results (could be enhanced later)
-        );
+                        const patchedMedia = localMedia.map((m: any, idx: number) => {
+                          const key = String(m?.id || m?.media_id || m?.serverFileId || m?.url || '').trim();
+                          let match = key ? savedByKey.get(key) : null;
+                          // Fallback: if no key-based match, align by index when possible.
+                          if (!match && idx < savedMedia.length) {
+                            match = savedMedia[idx];
+                          }
+                          if (!match) return m;
+                          const next = { ...m } as any;
+                          if (typeof match.url === 'string' && match.url) {
+                            next.url = match.url;
+                          }
+                          if (typeof match.serverFilePath === 'string' && match.serverFilePath) {
+                            next.serverFilePath = match.serverFilePath;
+                          }
+                          if ((match as any).storage_ref) {
+                            next.storage_ref = (match as any).storage_ref;
+                          }
+                          if (match.metadata && typeof match.metadata === 'object') {
+                            next.metadata = { ...(m.metadata || {}), ...(match.metadata || {}) };
+                          }
+                          return next;
+                        });
 
-        if (result.task_id) {
-          // Start polling for async task
-          pollTaskStatus(result.task_id, stepId);
-        } else if (result.success) {
-          // Handle synchronous success
-          setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
-          setCompletedSteps(prev => new Set(prev).add(stepId));
-          setNodeStatusForStep(stepId, 'success');
-          try {
-            const resSteps = (result as any)?.steps;
-            if (Array.isArray(resSteps) && resSteps.length > 0) {
-              const normalizedSteps: Step[] = resSteps.map((s: any, idx: number) => ({
-                id: s.id || s.step_id || `step_${idx + 1}`,
-                title: s.title ?? s.name ?? '',
-                description: s.description ?? '',
-                component_type: s.component_type || (typeof s.title === 'string' && s.title.toLowerCase().includes('download') ? 'download' : (s.component_type || 'button_action')),
-                required_parameters: Array.isArray(s.required_parameters) ? s.required_parameters : [],
-                requires_editor_input: !!s.requires_editor_input,
-                editor_mode: s.editor_mode || undefined,
-                editor_prompt: s.editor_prompt || undefined,
-                selections: Array.isArray(s.selections) ? s.selections : [],
-                // Normalize uploaded_media -> media for UI consumption
-                media: Array.isArray(s.uploaded_media) ? s.uploaded_media : (Array.isArray(s.media) ? s.media : []),
-                // Drop uploaded_media field in UI shape
-                uploaded_media: undefined as any,
-              } as any));
+                        return { ...localStep, media: patchedMedia } as Step;
+                      } catch {
+                        return localStep;
+                      }
+                    });
 
-              const downloadFromBackend = normalizedSteps.find(ns => ns.component_type === 'download')
-                || normalizedSteps.find(ns => typeof ns.title === 'string' && ns.title.toLowerCase().includes('download'))
-                || normalizedSteps[normalizedSteps.length - 1];
-              const uiDownloadStep = steps.find(s => s.component_type === 'download' || (typeof s.title === 'string' && s.title.toLowerCase().includes('download')));
-
-              const updatedSteps: Step[] = steps.map(s => {
-                if (downloadFromBackend && uiDownloadStep && s.id === uiDownloadStep.id) {
-                  return {
-                    ...s,
-                    component_type: 'download',
-                    media: Array.isArray((downloadFromBackend as any)?.media) ? (downloadFromBackend as any).media : [],
-                  } as Step;
-                } else if (downloadFromBackend && !uiDownloadStep && s.id === (downloadFromBackend as any).id) {
-                  return {
-                    ...s,
-                    component_type: 'download',
-                    media: Array.isArray((downloadFromBackend as any)?.media) ? (downloadFromBackend as any).media : [],
-                  } as Step;
+                    setWorkflowStoreSteps(mergedSteps as Step[]);
+                  }
+                } catch (patchErr) {
+                  console.warn('[handleActionClick] Failed to patch media URLs from auto-saved workflow:', patchErr);
                 }
-                return s;
-              });
-              setWorkflowStoreSteps(updatedSteps);
-
-              if (downloadFromBackend && Array.isArray((downloadFromBackend as any)?.media) && (downloadFromBackend as any).media.length > 0) {
-                const dlList = (downloadFromBackend as any).media as any[];
-                const mappedDl = dlList.map((m: any) => ({
-                  id: m.id || m.serverFileId || m.url,
-                  file: undefined as any,
-                  url: m.url || m.serverFilePath || m.path || m.uri || '',
-                  name: m.name || (m.url || m.serverFilePath || m.path || m.uri || '').split('/').pop() || 'output.png',
-                  type: m.type || 'image/png',
-                  serverFilePath: m.serverFilePath || m.url || m.path || m.uri || '',
-                  before_url: m.before_url || undefined,
-                  serverFileId: m.serverFileId || m.id || m.url,
-                  metadata: m.metadata || {},
-                }));
-                const targetDownloadStepId = (uiDownloadStep?.id) || (downloadFromBackend as any).id;
-                try { useWorkflowStore.getState().addUploadedMediaFiles(targetDownloadStepId, mappedDl); } catch {}
-                try { setHasExecuted(true); } catch {}
+              } catch (e) {
+                console.warn('[handleActionClick] Auto-save of workflow data after PlanV2 run failed:', e);
               }
-            }
-          } catch (e) {
-            console.warn('[handleActionClick] Failed to seed download step media from step execution result:', e);
+            })();
           }
-        } else {
-          // Handle synchronous failure
-          throw new Error(result.error || 'Step execution failed');
-        }
+        } catch {}
+
+        console.log(`[handleActionClick] PlanV2 execution complete for step ${stepId}`);
+        return;
       } catch (error: any) {
-        console.error(`Error executing action for step ${stepId}:`, error);
+        console.error(`[handleActionClick] PlanV2 execution error for step ${stepId}:`, error);
         setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
         setNodeStatusForStep(stepId, 'error');
+        // Do not fall back to legacy heuristics; surface error and exit
+        return;
       }
     }
+    } catch (preflightError: any) {
+      console.error(`[handleActionClick] Pre-execution error for step ${stepId}:`, preflightError);
+      setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+      setNodeStatusForStep(stepId, 'error');
+      return;
+    }
   };
+
+  const handleRegenerateMedia = useCallback(
+    (stepId: string, mediaId: string) => {
+      const step = steps.find(s => s.id === stepId);
+      if (!step) return;
+      void handleActionClick(stepId, step, { regenTargetMediaId: mediaId });
+    },
+    [steps, handleActionClick],
+  );
 
   // Editor handlers (openEditor, confirmEditor, cancelEditor) are now provided by useWorkflowEditor hook.
   const openEditor = (step: Step) => {
@@ -1753,28 +4355,127 @@ export default function WorkflowPage() {
       console.warn("[WorkflowPage] Attempted to open editor for a step that doesn't require it:", step.title);
       return;
     }
-    const storeActiveMedia = useWorkflowStore.getState().activeMedia;
-    const storeStepUploadedMediaFiles = useWorkflowStore.getState().stepUploadedMediaFiles;
+
+    const store = useWorkflowStore.getState();
+    const storeActiveMedia = store.activeMedia;
+    const storeStepUploadedMediaFiles = (store.stepUploadedMediaFiles || {}) as Record<string, Record<string, UploadedMediaFile>>;
     let initialMediaFileForEditor: UploadedMediaFile | null = null;
-    if (storeActiveMedia && storeActiveMedia.stepId === step.id && storeActiveMedia.mediaId) {
-      initialMediaFileForEditor = storeStepUploadedMediaFiles[step.id]?.[storeActiveMedia.mediaId] || null;
+
+    // 1) If this editor step already has persisted selections, prefer to open
+    //    on the media that actually owns those selections (by mediaId).
+    try {
+      const selectionMediaIds: string[] = Array.from(
+        new Set<string>(
+          (Array.isArray((step as any).selections) ? (step as any).selections : [])
+            .map((sel: any) => sel && typeof sel.mediaId === 'string' ? sel.mediaId : null)
+            .filter((mid: string | null | undefined): mid is string => !!mid)
+        )
+      );
+
+      if (selectionMediaIds.length > 0) {
+        const mediaSourceStepId = (step as any).media_source_step_id as string | undefined;
+        const candidateStepIds: string[] = [];
+
+        // Most likely source: explicit media_source_step_id for this editor
+        if (mediaSourceStepId && storeStepUploadedMediaFiles[mediaSourceStepId]) {
+          candidateStepIds.push(mediaSourceStepId);
+        }
+
+        // Also consider this editor step's own uploaded media bucket, if any
+        if (storeStepUploadedMediaFiles[step.id]) {
+          candidateStepIds.push(step.id);
+        }
+
+        // Fallback: search all steps that currently have uploaded media
+        for (const sid of Object.keys(storeStepUploadedMediaFiles)) {
+          if (!candidateStepIds.includes(sid)) {
+            candidateStepIds.push(sid);
+          }
+        }
+
+        outer: for (const mid of selectionMediaIds) {
+          for (const sid of candidateStepIds) {
+            const mediaMap = (storeStepUploadedMediaFiles as Record<string, Record<string, UploadedMediaFile>>)[sid] || {};
+            const file = mediaMap[mid as string];
+            if (file && file.id && (file.url || file.serverFilePath)) {
+              initialMediaFileForEditor = file as UploadedMediaFile;
+              break outer;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[WorkflowPage] Failed to resolve media for existing selections when opening editor:', e);
     }
+
+    // 2) If no media could be resolved from selections, fall back to the
+    //    previous heuristics (active media, media_source_step_id, then back-search).
     if (!initialMediaFileForEditor) {
-      const currentStepIndex = steps.findIndex(s => s.id === step.id);
-      if (currentStepIndex > -1) {
-        for (let i = currentStepIndex; i >= 0; i--) {
-          const prevStep = steps[i];
-          if (prevStep.component_type === 'upload') {
-            const prevStepMedia = storeStepUploadedMediaFiles[prevStep.id];
-            if (prevStepMedia && Object.keys(prevStepMedia).length > 0) {
-              const firstMediaIdInPrevStep = Object.keys(prevStepMedia)[0];
-              initialMediaFileForEditor = prevStepMedia[firstMediaIdInPrevStep] || null;
+      if (storeActiveMedia && storeActiveMedia.stepId === step.id && storeActiveMedia.mediaId) {
+        initialMediaFileForEditor = storeStepUploadedMediaFiles[step.id]?.[storeActiveMedia.mediaId] || null;
+      }
+
+      if (!initialMediaFileForEditor) {
+        const currentStepIndex = steps.findIndex(s => s.id === step.id);
+        
+        // First check media_source_step_id if specified (e.g., editor step after generate)
+        const mediaSourceStepId = (step as any).media_source_step_id;
+        if (mediaSourceStepId) {
+          // Check stepUploadedMediaFiles for the source step
+          const sourceStepMedia = storeStepUploadedMediaFiles[mediaSourceStepId];
+          if (sourceStepMedia && Object.keys(sourceStepMedia).length > 0) {
+            const firstMediaId = Object.keys(sourceStepMedia)[0];
+            initialMediaFileForEditor = sourceStepMedia[firstMediaId] || null;
+          }
+          // Also check step.media array (for generate steps that populate media after execution)
+          if (!initialMediaFileForEditor) {
+            const sourceStep = steps.find(s => s.id === mediaSourceStepId);
+            if (sourceStep && Array.isArray((sourceStep as any).media) && (sourceStep as any).media.length > 0) {
+              const firstMedia = (sourceStep as any).media[0];
+              // Convert to UploadedMediaFile format
+              initialMediaFileForEditor = {
+                id: firstMedia.id || `${mediaSourceStepId}_0`,
+                name: firstMedia.name || firstMedia.filename || 'generated.png',
+                type: firstMedia.type || 'image/png',
+                url: firstMedia.url || firstMedia.uri || '',
+                serverFilePath: firstMedia.serverFilePath || firstMedia.uri || '',
+                preview: firstMedia.url || firstMedia.uri || '',
+              } as any;
+            }
+          }
+        }
+        
+        // Fallback: search backwards for upload steps OR steps with media
+        if (!initialMediaFileForEditor && currentStepIndex > -1) {
+          for (let i = currentStepIndex - 1; i >= 0; i--) {
+            const prevStep = steps[i];
+            // Check upload steps
+            if (prevStep.component_type === 'upload') {
+              const prevStepMedia = storeStepUploadedMediaFiles[prevStep.id];
+              if (prevStepMedia && Object.keys(prevStepMedia).length > 0) {
+                const firstMediaIdInPrevStep = Object.keys(prevStepMedia)[0];
+                initialMediaFileForEditor = prevStepMedia[firstMediaIdInPrevStep] || null;
+                if (initialMediaFileForEditor) break;
+              }
+            }
+            // Check any step that has media (e.g., generate step after execution)
+            if (Array.isArray((prevStep as any).media) && (prevStep as any).media.length > 0) {
+              const firstMedia = (prevStep as any).media[0];
+              initialMediaFileForEditor = {
+                id: firstMedia.id || `${prevStep.id}_0`,
+                name: firstMedia.name || firstMedia.filename || 'generated.png',
+                type: firstMedia.type || 'image/png',
+                url: firstMedia.url || firstMedia.uri || '',
+                serverFilePath: firstMedia.serverFilePath || firstMedia.uri || '',
+                preview: firstMedia.url || firstMedia.uri || '',
+              } as any;
               if (initialMediaFileForEditor) break;
             }
           }
         }
       }
     }
+
     if (initialMediaFileForEditor) {
       openEditorFromHook(step, initialMediaFileForEditor);
     } else {
@@ -1882,88 +4583,11 @@ export default function WorkflowPage() {
   }, [steps.length, initialRequest, currentRequest]);
   
   useEffect(() => {
-    // Clear previous validation timeout
+    // Auto-validation disabled: do not call validateExecution automatically.
     if (validationTimeoutRef.current) {
       clearTimeout(validationTimeoutRef.current);
     }
-
-    // Only auto-validate if:
-    // 1. Workflow has been initialized
-    // 2. We have steps and a workflow intent
-    // 3. Initial load has settled (workflowReadyForValidationRef is true)
-    // 4. NOT currently executing (execution does its own validation)
-    if (!workflowReadyForValidationRef.current) {
-      return;
-    }
-    
-    if (steps.length === 0 || (!initialRequest && !currentRequest)) {
-      return;
-    }
-    
-    // Skip auto-validation during execution - manual validation already runs on execute
-    if (isExecuting) {
-      console.log('[Workflow] Skipping auto-validation during execution');
-      return;
-    }
-
-    // Skip auto-validation while a validation request is already in-flight
-    if (isValidating) {
-      console.log('[Workflow] Skipping auto-validation while validating');
-      return;
-    }
-    
-    // Skip auto-validation while the editor is open to avoid validating during navigation/edits
-    if (isEditorOpen) {
-      console.log('[Workflow] Skipping auto-validation while editor is open');
-      return;
-    }
-    
-    // Skip one validation cycle after successful execution to avoid confusing warnings
-    if (skipNextValidationRef.current) {
-      console.log('[Workflow] Skipping auto-validation after successful execution');
-      skipNextValidationRef.current = false;
-      return;
-    }
-
-    // Create a hash of the validation-relevant state to avoid redundant calls
-    const statusCounts = (() => {
-      const counts: Record<string, number> = { pending: 0, running: 0, success: 0, error: 0 };
-      Object.values(normalizedNodeStatusById || {}).forEach(st => {
-        if (!st) return;
-        counts[st] = (counts[st] || 0) + 1;
-      });
-      return counts;
-    })();
-    const stateHash = JSON.stringify({
-      stepCount: steps.length,
-      mediaCount: Object.values(stepUploadedMediaFiles).reduce((sum, media) => sum + Object.keys(media || {}).length, 0),
-      selectionCount: steps.reduce((sum, s) => sum + (s.selections?.length || 0), 0),
-      hasGraphSpec: !!graphSpec,
-      nodeStatus: statusCounts,
-    });
-
-    // Skip if state hasn't meaningfully changed
-    if (stateHash === lastValidatedHashRef.current) {
-      return;
-    }
-
-    // Debounce validation by 1.5 seconds to avoid excessive LLM calls during rapid changes
-    validationTimeoutRef.current = setTimeout(() => {
-      console.log('[Workflow] Auto-validating workflow state...');
-      lastValidatedHashRef.current = stateHash;
-      
-      validateExecution().catch((error) => {
-        console.error('[Workflow] Auto-validation error:', error);
-        // On error, assume valid (optimistic) to not block user
-        setIsWorkflowValid(true);
-      });
-    }, 1500);
-
-    return () => {
-      if (validationTimeoutRef.current) {
-        clearTimeout(validationTimeoutRef.current);
-      }
-    };
+    return;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [steps, stepUploadedMediaFiles, stepInputValues, graphSpec, initialRequest, currentRequest, normalizedNodeStatusById, isExecuting, isValidating, isEditorOpen]);
 
@@ -2007,18 +4631,57 @@ export default function WorkflowPage() {
       console.warn('[Workflow] Validation warnings:', validation.warnings);
     }
 
+    const analysisSteps = steps.filter((step) => isAnalyzeVideoStep(step));
+    for (const analysisStep of analysisSteps) {
+      const { imageStep, videoStep } = getAnalysisTargetSteps(analysisStep.id);
+      const currentStepInputs = (useWorkflowStore.getState() as any)?.stepInputValues || stepInputValues || {};
+      const imagePromptValue = imageStep ? String((currentStepInputs[imageStep.id] || {}).prompt || '').trim() : '';
+      const videoPromptValue = videoStep ? String((currentStepInputs[videoStep.id] || {}).prompt || '').trim() : '';
+      if (completedSteps.has(analysisStep.id) || imagePromptValue || videoPromptValue) {
+        continue;
+      }
+      const ok = await runAnalyzeVideoStep(analysisStep.id);
+      if (!ok) {
+        setExecutionResult({
+          success: false,
+          message: 'Workflow execution stopped at the analysis step.',
+          error: 'Analyze Reference Media failed. Fix the upstream reference media or analysis inputs and retry.',
+        });
+        setIsExecuting(false);
+        return;
+      }
+    }
+
     // Local helpers
     const toServerWebPath = (p?: string): string => {
       if (!p) return '';
       try {
-        if (p.startsWith('http')) {
-          return new URL(p).pathname;
+        // Handle static:// scheme -> /static/...
+        if (p.startsWith('static://')) {
+          return `/static/${p.slice('static://'.length)}`;
+        }
+        // For HTTP(S) URLs, normalize same-origin /static paths but
+        // preserve full remote URLs (e.g., Supabase signed URLs with ?token).
+        if (p.startsWith('http://') || p.startsWith('https://')) {
+          const u = new URL(p);
+          if (typeof window !== 'undefined' && u.origin === window.location.origin && u.pathname.startsWith('/static/')) {
+            return decodeURI(u.pathname);
+          }
+          // Remote host or non-/static same-origin: keep full URL
+          return p;
         }
         if (typeof window !== 'undefined' && p.startsWith(window.location.origin)) {
-          return p.replace(window.location.origin, '');
+          const rel = p.replace(window.location.origin, '');
+          return decodeURI(rel);
         }
-      } catch {}
-      return p;
+      } catch {
+        // Fall through to safe default below
+      }
+      try {
+        return decodeURI(p);
+      } catch {
+        return p;
+      }
     };
 
     // Helper: for a given step, determine its allowed media IDs.
@@ -2051,8 +4714,15 @@ export default function WorkflowPage() {
     };
 
     const findMediaById = (mediaId: string) => {
+      // First check stepUploadedMediaFiles (uploaded media)
       for (const mediaMap of Object.values(stepUploadedMediaFiles)) {
         if (mediaMap && mediaMap[mediaId]) return mediaMap[mediaId];
+      }
+      // Also check step.media arrays (generated media from AI steps)
+      for (const st of steps) {
+        const stepMedia = Array.isArray((st as any).media) ? (st as any).media : [];
+        const found = stepMedia.find((m: any) => m && (m.id === mediaId || m.media_id === mediaId));
+        if (found) return found;
       }
       return undefined;
     };
@@ -2063,6 +4733,8 @@ export default function WorkflowPage() {
       );
       return uploadStep?.id;
     };
+
+    const latestStepInputValues = (((useWorkflowStore.getState() as any)?.stepInputValues) || stepInputValues || {}) as Record<string, any>;
 
     const workflowExecutionData = steps.map(step => {
       // Start with media directly attached to this step via UI
@@ -2124,13 +4796,13 @@ export default function WorkflowPage() {
       }
 
       // If this step has selections but no direct media, attach media referenced by selections
-      const selectionMediaIds = Array.from(
-        new Set((processedSelections || [])
-          .map((s: any) => s.mediaId)
-          .filter((mid: any) => !!mid && (allowedMediaIds.size === 0 || allowedMediaIds.has(mid as string)))
+      const selectionMediaIds: string[] = Array.from(
+        new Set<string>(
+          (processedSelections || [])
+            .map((s: any) => String(s.mediaId || ''))
+            .filter((mid: string) => !!mid && (allowedMediaIds.size === 0 || allowedMediaIds.has(mid)))
         )
-      ) as string[];
-
+      );
       const selectionMedia = selectionMediaIds
         .map(id => findMediaById(id))
         .filter(Boolean)
@@ -2145,7 +4817,7 @@ export default function WorkflowPage() {
         serverFilePath: toServerWebPath(m.serverFilePath || m.url),
       }));
 
-      // Deduplicate by id
+      // Dedupe by id
       const mediaById: Record<string, any> = {};
       [...normalizedDirectMedia, ...selectionMedia].forEach((m: any) => {
         if (m?.id) mediaById[m.id] = m;
@@ -2163,7 +4835,7 @@ export default function WorkflowPage() {
         title: step.title,
         description: step.description,
         component_type: step.component_type,
-        parameters: stepInputValues[step.id] || {},
+        parameters: latestStepInputValues[step.id] || {},
         uploaded_media: combinedMedia,
         selections: processedSelections,
         ...(media_source_step_id ? { media_source_step_id } : {}),
@@ -2176,14 +4848,30 @@ export default function WorkflowPage() {
       if (!workflowId) {
         throw new Error("Workflow ID is not set.");
       }
+      const wfState = useWorkflowStore.getState() as any;
+      const isEmptyGraph = (v: any): boolean => {
+        if (!v) return true;
+        if (typeof v === 'string') {
+          const s = v.trim();
+          return !s || s === '{}' || s === 'null' || s === 'undefined';
+        }
+        if (typeof v !== 'object') return true;
+        try {
+          return Object.keys(v).length === 0;
+        } catch {
+          return true;
+        }
+      };
+      const latestGraphSpec = wfState?.graphSpec || graphSpec;
+      const graphSpecToSend = isEmptyGraph(latestGraphSpec) ? undefined : latestGraphSpec;
       const result = await executeWorkflow(
         workflowId,
         workflowExecutionData,
         undefined,
         {
           refinement_request: currentRequest || undefined,
-          previous_graph_spec: graphSpec || undefined,
-          graph_spec: graphSpec || undefined,
+          previous_graph_spec: graphSpecToSend,
+          graph_spec: graphSpecToSend,
         }
       );
       if (result.success && result.steps) {
@@ -2200,7 +4888,6 @@ export default function WorkflowPage() {
           editor_mode: s.editor_mode,
           editor_prompt: s.editor_prompt,
           preloaded_editor_selections: s.preloaded_editor_selections ?? [],
-          supports_manual_mask_creation: s.supports_manual_mask_creation ?? undefined,
           selections: Array.isArray(s.selections) ? s.selections : [],
           media_source_step_id: s.media_source_step_id,
           allowed_file_types: s.allowed_file_types,
@@ -2210,21 +4897,13 @@ export default function WorkflowPage() {
 
         // Identify the download step in backend payload
         const downloadFromBackend = normalizedSteps.find(ns => ns.component_type === 'download')
-          || normalizedSteps.find(ns => typeof ns.title === 'string' && ns.title.toLowerCase().includes('download'))
           || normalizedSteps[normalizedSteps.length - 1];
 
-        // Identify the UI download step (by type or title) to ensure we map media to the visible step
-        const uiDownloadStep = steps.find(s => s.component_type === 'download' 
-          || (typeof s.title === 'string' && s.title.toLowerCase().includes('download')));
+        // Identify the UI download step by type
+        const uiDownloadStep = steps.find(s => s.component_type === 'download');
 
-        // Identify a likely review/editor step (even if it currently has no media)
-        const reviewEditorStep = normalizedSteps.find(ns => ns.requires_editor_input === true)
-          || normalizedSteps.find(ns => typeof ns.title === 'string' && (
-               ns.title.toLowerCase().includes('verify') ||
-               ns.title.toLowerCase().includes('review') ||
-               ns.title.toLowerCase().includes('edit') ||
-               ns.title.toLowerCase().includes('refine')
-             ));
+        // Identify a review/editor step strictly by requires_editor_input
+        const reviewEditorStep = normalizedSteps.find(ns => ns.requires_editor_input === true);
 
         // Prefer media on the review/editor step; otherwise fall back to download step media
         const reviewMediaList: any[] = Array.isArray((reviewEditorStep as any)?.media) && (reviewEditorStep as any).media.length > 0
@@ -2258,7 +4937,13 @@ export default function WorkflowPage() {
         // If backend requested verification of auto masks, update steps and return early without marking executed
         if ((result as any).requires_verification === true) {
           setWorkflowStoreSteps(updatedSteps);
-          try { if ((result as any).graph_spec) { setGraphSpec((result as any).graph_spec); mergeGraphSpec((result as any).graph_spec); } } catch {}
+          try { 
+            if ((result as any).graph_spec) { 
+              setGraphSpec((result as any).graph_spec); 
+              setGraphSpecStore((result as any).graph_spec);
+              mergeGraphSpec((result as any).graph_spec); 
+            } 
+          } catch {}
 
           // Auto-open the verification editor on the first suggested media to reduce one click
           try {
@@ -2300,7 +4985,7 @@ export default function WorkflowPage() {
               file: undefined as any,
               url: m.url,
               name: m.name,
-              type: m.type || 'image/png',
+              type: inferMimeTypeFromMedia(m),
               serverFilePath: m.serverFilePath || m.url,
               serverFileId: m.serverFileId || m.id || m.url,
               metadata: m.metadata || {},
@@ -2315,7 +5000,7 @@ export default function WorkflowPage() {
               file: undefined as any,
               url: m.url,
               name: m.name,
-              type: m.type || 'image/png',
+              type: inferMimeTypeFromMedia(m),
               serverFilePath: m.serverFilePath || m.url,
               serverFileId: m.serverFileId || m.id || m.url,
               metadata: m.metadata || {},
@@ -2329,7 +5014,13 @@ export default function WorkflowPage() {
 
         console.log("[WorkflowPage] Backend execution successful. Patched download and review steps (if present).");
         // Stash graph_spec to support subsequent refine passes
-        try { if ((result as any).graph_spec) { setGraphSpec((result as any).graph_spec); mergeGraphSpec((result as any).graph_spec); } } catch {}
+        try { 
+          if ((result as any).graph_spec) { 
+            setGraphSpec((result as any).graph_spec); 
+            setGraphSpecStore((result as any).graph_spec);
+            mergeGraphSpec((result as any).graph_spec); 
+          } 
+        } catch {}
         setWorkflowStoreSteps(updatedSteps);
         // Mark all mapped nodes as success to reflect execution completion
         try {
@@ -2374,7 +5065,7 @@ export default function WorkflowPage() {
         } catch {}
         setExecutionResult({
           success: false,
-          message: result.message || 'An error occurred during execution.',
+          message: 'An error occurred during execution.',
           error: result.error,
         });
       }
@@ -2403,6 +5094,84 @@ export default function WorkflowPage() {
     };
   }, [dropdownRef]);
 
+  if (notFound) {
+    return (
+      <div 
+        className="min-h-screen flex flex-col items-center justify-center px-4"
+        style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}
+      >
+        <h1 className="text-2xl font-semibold mb-2" style={{ color: 'var(--editor-text-primary)' }}>Workflow not found</h1>
+        <p className="text-sm mb-4 text-center max-w-md" style={{ color: 'var(--editor-text-muted)' }}>
+          The workflow you tried to open doesn&apos;t exist or was deleted. Check the URL
+          or go back to your workflow list.
+        </p>
+        <button
+          onClick={() => router.push('/dashboard')}
+          className="px-4 py-2 rounded-md text-white text-sm font-medium transition-colors duration-200"
+          style={{ background: 'var(--editor-accent)' }}
+        >
+          Back to my workflows
+        </button>
+      </div>
+    );
+  }
+
+  if (workflowLoadError && steps.length === 0 && !isLoading && !isLoadingFromDb) {
+    return (
+      <div
+        className="min-h-screen flex flex-col items-center justify-center px-4"
+        style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}
+      >
+        <h1 className="text-2xl font-semibold mb-2" style={{ color: 'var(--editor-text-primary)' }}>Failed to load workflow</h1>
+        <p className="text-sm mb-4 text-center max-w-md" style={{ color: 'var(--editor-text-muted)' }}>
+          {workflowLoadError}
+        </p>
+        <div className="flex items-center gap-3 flex-wrap justify-center">
+          <button
+            onClick={() => {
+              if (typeof window !== 'undefined') {
+                window.location.reload();
+              }
+            }}
+            className="px-4 py-2 rounded-md text-white text-sm font-medium transition-colors duration-200"
+            style={{ background: 'var(--editor-accent)' }}
+          >
+            Reload page
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Show loading state while fetching workflow data
+  if ((isLoading || isLoadingFromDb) && steps.length === 0) {
+    return (
+      <div className="min-h-screen flex flex-col" style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}>
+        <Header onReset={handleReset} />
+        
+        <div className="relative z-10 flex-1 flex items-center justify-center">
+          <div className="flex flex-col items-center gap-4">
+            {/* Animated loader */}
+            <div className="relative">
+              <div 
+                className="w-16 h-16 rounded-full border-4 animate-spin" 
+                style={{ borderColor: 'var(--editor-border)', borderTopColor: 'var(--editor-gradient-start)' }}
+              />
+              <div 
+                className="absolute inset-0 w-16 h-16 rounded-full border-4 border-transparent animate-spin" 
+                style={{ animationDirection: 'reverse', animationDuration: '1.5s', borderRightColor: 'var(--editor-gradient-end)' }} 
+              />
+            </div>
+            <div className="text-center">
+              <p className="text-lg font-medium mb-1" style={{ color: 'var(--editor-text-primary)' }}>Loading workflow...</p>
+              <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>Fetching your workflow data</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
       <style jsx global>{`
@@ -2412,16 +5181,28 @@ export default function WorkflowPage() {
       `}</style>
       <main 
         className={`
-          ${isEditorOpen ? 'h-screen' : 'min-h-screen'} 
-          flex flex-col bg-white dark:bg-gray-900 text-gray-900 dark:text-white transition-colors duration-200
+          h-screen
+          flex flex-col transition-colors duration-200 relative overflow-hidden
         `}
+        style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}
       >
         <Header onReset={handleReset} />
         
-        <div className={`flex flex-1 ${isEditorOpen ? 'overflow-hidden' : ''}`}>
-          {/* Left stepper sidebar when editor is closed */}
+        <div className={`relative z-10 flex flex-1 min-h-0 ${isEditorOpen ? 'overflow-hidden' : ''}`}>
+          {/* Column 1: Compact stepper sidebar (numbers only) when editor is closed */}
           {!isEditorOpen && (
-            <div className="hidden md:block md:w-[30%] lg:w-[25%] min-w-[240px] max-w-[520px] shrink-0 border-r border-gray-200 dark:border-gray-800 overflow-y-auto">
+          <div 
+            className="relative hidden md:flex w-16 shrink-0 overflow-visible z-30" 
+            style={{ borderRight: '1px solid var(--editor-border)', background: 'var(--editor-bg-secondary)' }}
+          >
+            <GlowingEffect
+              spread={22}
+              proximity={72}
+              inactiveZone={0.24}
+              borderWidth={1}
+              movementDuration={0.22}
+            />
+            <div className="relative z-10 w-full">
               <StepperSidebar
                 steps={steps}
                 selectedStepId={selectedStepId}
@@ -2433,18 +5214,36 @@ export default function WorkflowPage() {
                 uploadErrors={uploadErrors}
                 stepUploadedMediaFiles={stepUploadedMediaFiles}
                 completedSteps={completedSteps}
+                onAddStep={isTemplateWorkflow ? undefined : handleAddStep}
+                onMoveStepUp={handleMoveStepUp}
+                onMoveStepDown={handleMoveStepDown}
+                onReorderSteps={handleReorderSteps}
+                compact={true}
+                canAddKind={canAddKind}
               />
             </div>
+          </div>
           )}
 
           {/* Editor Section - on the LEFT when open */}
           {isEditorOpen && editorMediaFile && currentEditorStep && (
-            <div className="w-[70%] h-full bg-white dark:bg-gray-900 shadow-xl">
+            <div className="w-full md:w-[70%] h-full" style={{ background: 'var(--editor-bg-primary)' }}>
               <ModernEditor 
                 mediaFile={editorMediaFile}
                 currentStepId={currentEditorStep?.id || ''}
                 activeTool={editorActiveTool}
                 initialSelections={editorInitialSelections || undefined}
+                timeline={timelineState}
+                onTimelineChange={(updater: (prev: any) => any) => {
+                  setTimelineState((prev: any) => {
+                    try {
+                      if (typeof updater === 'function') {
+                        return updater(prev);
+                      }
+                    } catch {}
+                    return typeof updater === 'object' && updater !== null ? updater : prev;
+                  });
+                }}
                 onConfirm={async () => {
                   try {
                     // Cancel any pending auto-validation debounce
@@ -2456,17 +5255,135 @@ export default function WorkflowPage() {
                       clearTimeout(postEditorValidationTimeoutRef.current);
                     }
                     await confirmEditor();
-                    await autoSaveGeneratedWorkflow();
-                    // Only validate immediately for steps that require editor input
-                    if (currentEditorStep?.requires_editor_input) {
-                      // Ensure the next auto-validation cycle is skipped to avoid duplicate calls
-                      skipNextValidationRef.current = true;
-                      // Delay manual validation by 1 second from editor close
-                      postEditorValidationTimeoutRef.current = setTimeout(() => {
-                        // Fire-and-forget; in-flight guard prevents duplicates
-                        void validateExecution();
-                      }, 1000);
+
+                    try {
+                      const state = useWorkflowStore.getState() as any;
+                      const wfId = state.workflowId as string | undefined;
+
+                      const desiredName = (state.workflowName && state.workflowName.trim().length > 0)
+                        ? state.workflowName.trim()
+                        : (state.currentRequest && state.currentRequest.trim().length > 0)
+                          ? state.currentRequest.trim().slice(0, 80)
+                          : 'Untitled Workflow';
+
+                      const inputsMap: Record<string, Record<string, any>> = (state as any).stepInputValues || {};
+                      const currentSteps = (state.steps || []) as Step[];
+                      const stepsWithDefaults = (currentSteps as Step[]).map((step: Step) => {
+                        const inputsForStep: Record<string, any> = inputsMap[step.id] || {};
+                        const reqParams = Array.isArray((step as any).required_parameters)
+                          ? ((step as any).required_parameters as any[])
+                          : [];
+                        if (reqParams.length === 0) return step;
+                        const updatedParams = reqParams.map((param: any) => {
+                          const key = param?.key;
+                          if (!key) return param;
+                          const val = inputsForStep[key];
+                          if (val === undefined) return param;
+                          return { ...param, default_value: val };
+                        });
+                        return { ...(step as any), required_parameters: updatedParams } as Step;
+                      });
+
+                      const stepsForSave = stripSelectionsFromMedia(stepsWithDefaults as Step[]);
+                      const payload: any = {
+                        name: desiredName,
+                        request: {
+                          user_request: state.initialRequest || state.currentRequest || '',
+                          refinement_requests: state.refinementRequests || [],
+                        },
+                        steps: stepsForSave,
+                        graph_spec: state.graphSpec || undefined,
+                        perform_uploads: true,
+                        timeline: timelineState,
+                      };
+
+                      // On editor confirm, persist the confirmed output (step.media) to Supabase.
+                      // This is the only time editor-derived images should be stored remotely.
+                      let saved: any;
+                      if (wfId) {
+                        try {
+                          saved = await updateWorkflow(wfId, payload);
+                        } catch (err: any) {
+                          if ((err instanceof HttpError && err.status === 404) || (typeof err?.status === 'number' && err.status === 404) || (typeof err?.message === 'string' && err.message.includes('404'))) {
+                            saved = await saveWorkflow(payload);
+                          } else {
+                            throw err;
+                          }
+                        }
+                      } else {
+                        saved = await saveWorkflow(payload);
+                      }
+
+                      try {
+                        if (saved && Array.isArray((saved as any)?.steps)) {
+                          const savedStepsAny = (saved as any).steps as any[];
+                          const localSteps = (state.steps || []) as any[];
+                          const mergedSteps = localSteps.map((localStep: any) => {
+                            try {
+                              const sid = String(localStep?.id || '');
+                              if (!sid) return localStep;
+                              const savedStep = savedStepsAny.find((s: any) => String(s?.id || '') === sid);
+                              if (!savedStep) return localStep;
+
+                              const localMedia = Array.isArray(localStep.media) ? (localStep.media as any[]) : null;
+                              const savedMedia = Array.isArray((savedStep as any).media) ? ((savedStep as any).media as any[]) : [];
+                              if (!localMedia || savedMedia.length === 0) return localStep;
+
+                              const savedByKey = new Map<string, any>();
+                              for (const sm of savedMedia) {
+                                if (!sm) continue;
+                                const key = String(sm.id || sm.media_id || sm.serverFileId || sm.url || '').trim();
+                                if (!key) continue;
+                                if (!savedByKey.has(key)) savedByKey.set(key, sm);
+                              }
+
+                              const patchedMedia = localMedia.map((m: any, idx: number) => {
+                                const key = String(m?.id || m?.media_id || m?.serverFileId || m?.url || '').trim();
+                                let match = key ? savedByKey.get(key) : null;
+                                if (!match && idx < savedMedia.length) {
+                                  match = savedMedia[idx];
+                                }
+                                if (!match) return m;
+                                const next = { ...m } as any;
+                                if (typeof match.url === 'string' && match.url) {
+                                  next.url = match.url;
+                                }
+                                if (typeof match.serverFilePath === 'string' && match.serverFilePath) {
+                                  next.serverFilePath = match.serverFilePath;
+                                }
+                                if ((match as any).storage_ref) {
+                                  next.storage_ref = (match as any).storage_ref;
+                                }
+                                if (match.metadata && typeof match.metadata === 'object') {
+                                  next.metadata = { ...(m.metadata || {}), ...(match.metadata || {}) };
+                                }
+                                return next;
+                              });
+
+                              return { ...localStep, media: patchedMedia } as Step;
+                            } catch {
+                              return localStep;
+                            }
+                          });
+
+                          setWorkflowStoreSteps(mergedSteps as Step[]);
+                        }
+                      } catch (patchErr) {
+                        console.warn('[WorkflowPage] Failed to patch media URLs after editor confirm save:', patchErr);
+                      }
+
+                      try {
+                        if (saved && (saved as any).id) {
+                          state.setWorkflowId((saved as any).id);
+                          state.setWorkflowName((saved as any).name || desiredName);
+                        }
+                        state.setHasUnsavedChanges(false);
+                        state.setHasPersistedData(true);
+                      } catch {}
+                    } catch (persistErr) {
+                      console.warn('[WorkflowPage] Persist after editor confirm failed:', persistErr);
                     }
+                    // No auto-validation on editor close; step completion is based solely on selections.
                   } catch (e) {
                     console.warn('[WorkflowPage] Autosave/validation after confirm failed:', e);
                   }
@@ -2482,13 +5399,7 @@ export default function WorkflowPage() {
                       clearTimeout(postEditorValidationTimeoutRef.current);
                     }
                     cancelEditor();
-                    // Only validate after close for steps that require editor input
-                    if (currentEditorStep?.requires_editor_input) {
-                      skipNextValidationRef.current = true;
-                      postEditorValidationTimeoutRef.current = setTimeout(() => {
-                        void validateExecution();
-                      }, 1000);
-                    }
+                    // No auto-validation on editor cancel; workflow gating is handled via simple selection checks.
                   } catch (e) {
                     console.warn('[WorkflowPage] Validation after cancel failed:', e);
                   }
@@ -2501,106 +5412,113 @@ export default function WorkflowPage() {
 
           {/* Right content area - MediaLibraryPanel when editor is open, workflow steps otherwise */}
           {isEditorOpen && editorMediaFile && currentEditorStep ? (
-            <div className="w-[30%] h-full bg-gray-800 dark:bg-gray-900 border-l border-gray-700 dark:border-gray-800 overflow-y-auto">
-              <MediaLibraryPanel 
-                steps={steps}
-                stepUploadedMediaFiles={stepUploadedMediaFiles}
-                currentEditorStepId={currentEditorStep?.id || ''}
-                activeMedia={(() => {
-                  const activeId = currentMedia?.id || editorMediaFile?.id;
-                  if (!activeId) return null;
-                  const map = stepUploadedMediaFiles || {};
-                  for (const sid of Object.keys(map)) {
-                    if (map[sid]?.[activeId]) {
-                      return { stepId: sid, mediaId: activeId };
-                    }
-                  }
-                  return { stepId: currentEditorStep?.id || '', mediaId: activeId };
-                })()}
+            <div 
+              className="relative hidden md:flex w-[30%] h-full backdrop-blur-sm flex-col overflow-hidden"
+              style={{ background: 'color-mix(in srgb, var(--editor-bg-primary) 90%, transparent)', borderLeft: '1px solid var(--editor-border)' }}
+            >
+              <GlowingEffect
+                spread={24}
+                proximity={76}
+                inactiveZone={0.22}
+                borderWidth={1}
+                movementDuration={0.22}
               />
+              <div className="relative z-10 flex-1 overflow-y-auto">
+                <MediaLibraryPanel 
+                  steps={steps}
+                  stepUploadedMediaFiles={stepUploadedMediaFiles}
+                  currentEditorStepId={currentEditorStep?.id || ''}
+                  activeMedia={(() => {
+                    const activeId = currentMedia?.id || editorMediaFile?.id;
+                    if (!activeId) return null;
+                    const map = stepUploadedMediaFiles || {};
+                    for (const sid of Object.keys(map)) {
+                      if (map[sid]?.[activeId]) {
+                        return { stepId: sid, mediaId: activeId };
+                      }
+                    }
+                    return { stepId: currentEditorStep?.id || '', mediaId: activeId };
+                  })()}
+                />
+              </div>
             </div>
           ) : (
-          <div 
-            className="flex-1 p-6 overflow-y-auto transition-all duration-300 ease-in-out"
-          >
-        <WorkflowControls
-          currentRequest={currentRequest}
-          initialRequest={initialRequest}
-          workflowAction={workflowAction}
-          isDropdownOpen={isDropdownOpen}
-          isLoading={isLoading}
-          isSaving={isSaving}
-          stepsCount={steps.length}
-          hasExecuted={hasExecuted}
-          saveError={saveError}
-          saveMessage={saveMessage}
-          dropdownRef={dropdownRef}
-          onChangeRequest={(val) => setCurrentRequest(val)}
-          onPrimaryAction={handlePrimaryAction}
-          onToggleDropdown={() => setIsDropdownOpen(!isDropdownOpen)}
-          onSelectAction={(action) => {
-            if (action === 'refine' && hasExecuted) {
-              setIsDropdownOpen(false);
-              setConfirmRestartOpen(true);
-              return;
-            }
-            setWorkflowAction(action);
-            setIsDropdownOpen(false);
-          }}
-          onSave={handleSaveWorkflow}
-        />
-        <ConfirmModal
-          open={confirmRestartOpen}
-          title="Start over?"
-          description={<span>Refining after execution will clear your current results and you will lose all progress. You will need to start from the beginning.</span>}
-          confirmText="Start Over"
-          cancelText="Cancel"
-          destructive
-          onConfirm={() => {
-            try {
-              const prevReq = useWorkflowStore.getState().currentRequest;
-              clearWorkflow();
-              useWorkflowStore.getState().setCurrentRequest(prevReq);
-              setWorkflowAction('create');
-              useWorkflowStore.getState().setError('Refinement is disabled after execution. Starting a new workflow.');
-            } finally {
-              setConfirmRestartOpen(false);
-            }
-          }}
-          onCancel={() => setConfirmRestartOpen(false)}
-        />
-        {workflowError ? (
-          <div className="mt-2 p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-700 rounded-md text-red-700 dark:text-red-300 text-sm">
-            <p><strong>Error:</strong> {workflowError}</p>
-            {errorSuggestions.length > 0 && (
-              <ul className="list-disc list-inside mt-1">
-                {errorSuggestions.map((s, i) => <li key={i}>{s}</li>)}
-              </ul>
-            )}
-          </div>
-        ) : null}
-        
-        
-            
+            <>
+            {/* Column 2: Step card configuration (middle - flexes to fill remaining space) */}
+            <div 
+              className="flex-1 h-full py-4 px-2 md:py-6 md:px-4 overflow-y-auto scrollbar-hide bg-transparent"
+            >
+              <WorkflowControls
+                currentRequest={currentRequest}
+                initialRequest={initialRequest}
+                workflowAction="create"
+                isDropdownOpen={isDropdownOpen}
+                isLoading={isLoading}
+                isSaving={isSaving}
+                isClearing={isClearing}
+                stepsCount={steps.length}
+                hasExecuted={hasExecuted}
+                hasUnsavedChanges={hasUnsavedChanges}
+                saveError={saveError}
+                saveMessage={saveMessage}
+                dropdownRef={dropdownRef}
+                onChangeRequest={(value) => setCurrentRequest(value)}
+                onPrimaryAction={handlePrimaryAction}
+                onToggleDropdown={() => setIsDropdownOpen(!isDropdownOpen)}
+                onSelectAction={() => {}}
+                onSave={handleSaveWorkflow}
+                onClearData={handleClearWorkflowData}
+                onUpdateTemplate={sourceTemplateId ? handleUpdateTemplate : undefined}
+              />
+
             <div className="space-y-4 mb-8">
               {visibleSteps.length > 0 && isEditorOpen ? (
                 visibleSteps.map((step, index) => {
                   if (!step) return null;
 
-                  const mediaFilesForStep = step.media && step.media.length > 0
-                    ? step.media.map((m: any) => ({
-                        id: m.id || m.name,
-                        file: new File([], m.name, { type: m.type }),
-                        url: m.url,
-                        name: m.name,
-                        type: m.type,
-                        serverFilePath: m.serverFilePath,
-                        before_url: m.before_url,
-                        gen_group: (m as any)?.gen_group,
-                        selected: (m as any)?.selected,
-                        metadata: (m as any)?.metadata,
-                      } as UploadedMediaFile))
-                    : (stepUploadedMediaFiles[step.id] ? Object.values(stepUploadedMediaFiles[step.id]) : []);
+                  let mediaFilesForStep: UploadedMediaFile[] = [];
+                  const hasStepMedia = Array.isArray((step as any).media) && (step as any).media.length > 0;
+
+                  if (step.component_type === 'upload') {
+                    // Upload steps: show uploaded media for that step
+                    mediaFilesForStep = stepUploadedMediaFiles[step.id]
+                      ? Object.values(stepUploadedMediaFiles[step.id])
+                      : [];
+                  } else if (step.component_type === 'button_action' || step.component_type === 'download') {
+                    // Generation / processing and download steps: show only media generated for that step
+                    mediaFilesForStep = hasStepMedia
+                      ? (step.media as any[]).map((m: any) => ({
+                          id: m.id || m.name,
+                          file: new File([], m.name, { type: inferMimeTypeFromMedia(m) }),
+                          url: m.url,
+                          name: m.name,
+                          type: inferMimeTypeFromMedia(m),
+                          serverFilePath: m.serverFilePath,
+                          before_url: m.before_url,
+                          gen_group: (m as any)?.gen_group,
+                          selected: (m as any)?.selected,
+                          metadata: (m as any)?.metadata,
+                        } as UploadedMediaFile))
+                      : [];
+                  } else {
+                    // Other steps (editor/input/info): prefer their own media, otherwise fall back to uploaded media
+                    mediaFilesForStep = hasStepMedia
+                      ? (step.media as any[]).map((m: any) => ({
+                          id: m.id || m.name,
+                          file: new File([], m.name, { type: inferMimeTypeFromMedia(m) }),
+                          url: m.url,
+                          name: m.name,
+                          type: inferMimeTypeFromMedia(m),
+                          serverFilePath: m.serverFilePath,
+                          before_url: m.before_url,
+                          gen_group: (m as any)?.gen_group,
+                          selected: (m as any)?.selected,
+                          metadata: (m as any)?.metadata,
+                        } as UploadedMediaFile))
+                      : (stepUploadedMediaFiles[step.id]
+                          ? Object.values(stepUploadedMediaFiles[step.id])
+                          : []);
+                  }
 
                   if (step.component_type === 'download') {
                     console.log(`[WorkflowPage] Rendering 'download' StepCard (${step.title}). Props being passed:`,
@@ -2619,6 +5537,12 @@ export default function WorkflowPage() {
                       mediaFilesForStep={mediaFilesForStep}
                       activeMediaFileForStep={activeMedia && activeMedia.stepId === step.id && activeMedia.mediaId && stepUploadedMediaFiles[step.id]?.[activeMedia.mediaId] ? stepUploadedMediaFiles[step.id][activeMedia.mediaId] : null}
                       onSetActiveMediaForStep={(mediaId: string) => setActiveMedia(step.id, mediaId)}
+                      inputMediaForStep={getInputMediaForStep(step.id)}
+                      excludedInputMediaIds={excludedInputMediaByStep[step.id]}
+                      onToggleInputMediaExclusion={(mediaId) => handleToggleInputMediaExclusion(step.id, mediaId)}
+                      onReorderInputMedia={(newOrderIds) => handleReorderInputMedia(step.id, newOrderIds)}
+                      excludedPromptLineIndexes={excludedPromptLineIndexesByStep[step.id]}
+                      onTogglePromptLineExclusion={(promptIndex) => handleTogglePromptLineExclusion(step.id, promptIndex)}
                       inputValues={stepInputValues[step.id] || {}}
                       onInputChange={(paramKey: string, value: string) => handleInputChange(step.id, paramKey, value)}
                       onFilesChange={(files) => handleFilesChange(step.id, files)}
@@ -2640,6 +5564,7 @@ export default function WorkflowPage() {
                       isActionLoading={!!uploadingStates[step.id]}
                       actionError={uploadErrors[step.id] || null}
                       executionStatus={stepExecutionStatus[step.id] || null}
+                      hoveredPromptIndex={selectedStepId === step.id ? hoveredPromptIndex : null}
                     />
                   );
                 })
@@ -2652,6 +5577,12 @@ export default function WorkflowPage() {
                     mediaFilesForStep={selectedMediaFilesForStep}
                     activeMediaFileForStep={selectedActiveMediaFileForStep}
                     onSetActiveMediaForStep={(mediaId: string) => setActiveMedia(selectedStep.id, mediaId)}
+                    inputMediaForStep={getInputMediaForStep(selectedStep.id)}
+                    excludedInputMediaIds={excludedInputMediaByStep[selectedStep.id]}
+                    onToggleInputMediaExclusion={(mediaId) => handleToggleInputMediaExclusion(selectedStep.id, mediaId)}
+                    onReorderInputMedia={(newOrderIds) => handleReorderInputMedia(selectedStep.id, newOrderIds)}
+                    excludedPromptLineIndexes={excludedPromptLineIndexesByStep[selectedStep.id]}
+                    onTogglePromptLineExclusion={(promptIndex) => handleTogglePromptLineExclusion(selectedStep.id, promptIndex)}
                     inputValues={stepInputValues[selectedStep.id] || {}}
                     onInputChange={(paramKey: string, value: string) => handleInputChange(selectedStep.id, paramKey, value)}
                     onFilesChange={(files) => handleFilesChange(selectedStep.id, files)}
@@ -2673,22 +5604,32 @@ export default function WorkflowPage() {
                     isActionLoading={!!uploadingStates[selectedStep.id]}
                     actionError={uploadErrors[selectedStep.id] || null}
                     executionStatus={stepExecutionStatus[selectedStep.id] || null}
+                    hidePreview={true}
+                    hoveredPromptIndex={hoveredPromptIndex}
                   />
                 ) : null
               )}
               
               {/* Show Execute Workflow as last step when editor is open */}
               {visibleSteps.length > 0 && isEditorOpen && (
-                <div className="mt-4 border border-gray-200 dark:border-gray-700 rounded-lg p-6 bg-white dark:bg-gray-800">
-                  <div className="flex items-center gap-3 mb-4">
-                    <div className="flex items-center justify-center w-8 h-8 rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 font-semibold text-sm">
-                      {visibleSteps.length + 1}
+                <div className="relative mt-4 rounded-xl p-6 overflow-hidden" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
+                  <GlowingEffect
+                    spread={30}
+                    proximity={80}
+                    inactiveZone={0.18}
+                    borderWidth={1.5}
+                    movementDuration={0.22}
+                  />
+                  <div className="relative z-10">
+                    <div className="flex items-center gap-3 mb-4">
+                      <div className="flex items-center justify-center w-8 h-8 rounded-full font-semibold text-sm" style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}>
+                        {visibleSteps.length + 1}
+                      </div>
+                      <h3 className="text-lg font-medium" style={{ color: 'var(--editor-text-primary)' }}>Execute Workflow</h3>
                     </div>
-                    <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Execute Workflow</h3>
-                  </div>
-                  <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-                    Final step: Execute the complete workflow to process all media operations.
-                  </p>
+                    <p className="text-sm mb-4" style={{ color: 'var(--editor-text-muted)' }}>
+                      Final step: Execute the complete workflow to process all media operations.
+                    </p>
                   
                   {Object.keys(validationErrors).length > 0 && (
                     <div className="p-3 mb-4 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800 rounded-md">
@@ -2760,138 +5701,6 @@ export default function WorkflowPage() {
                     </div>
                   )}
                   
-                  <button
-                    onClick={handleExecuteWorkflow}
-                    disabled={
-                      isLoading ||
-                      isExecuting ||
-                      isValidating ||
-                      visibleSteps.length === 0 ||
-                      !!refiningStepId ||
-                      !canExecuteNow
-                    }
-                    className={`flex items-center justify-center gap-2 px-4 py-2 rounded-md font-medium text-white transition-colors duration-200 ${(
-                      isLoading ||
-                      isExecuting ||
-                      isValidating ||
-                      visibleSteps.length === 0 ||
-                      !!refiningStepId ||
-                      Object.keys(validationErrors).length > 0 ||
-                      !canExecuteNow
-                    )
-                      ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
-                      : 'bg-green-600 hover:bg-green-700 dark:bg-green-700 dark:hover:bg-green-600'}`}
-                  >
-                    {isValidating ? (
-                      <>
-                        <LoaderIcon size={16} className="animate-spin" />
-                        <span>Validating...</span>
-                      </>
-                    ) : isExecuting ? (
-                      <>
-                        <LoaderIcon size={16} className="animate-spin" />
-                        <span>Processing...</span>
-                      </>
-                    ) : (
-                      <>
-                        <PlayIcon size={16} />
-                        <span>Execute Workflow</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {steps.length > 0 && !isEditorOpen && (
-              <div className="mt-8 sticky bottom-0 z-20 border border-gray-200 dark:border-gray-700 rounded-lg p-4 bg-white dark:bg-gray-800 shadow-sm">
-                <div className="flex flex-col items-center space-y-4">
-                  <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Ready to Execute Workflow?</h3>
-                  <p className="text-sm text-gray-500 dark:text-gray-400 text-center">
-                    This will process all steps in your workflow and execute the media operations.
-                  </p>
-                  
-                  {Object.keys(validationErrors).length > 0 && (
-                    <div className="w-full p-3 mb-2 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800 rounded-md">
-                      <div className="flex items-center gap-2 text-red-700 dark:text-red-400">
-                        <AlertOctagonIcon size={16} />
-                        <span className="text-sm font-medium">Please resolve the following issues:</span>
-                      </div>
-                        <ul className="mt-2 ml-6 list-disc text-sm text-red-600 dark:text-red-400">
-                          {Object.entries(validationErrors).map(([stepId, error]) => {
-                            const stepDetails = steps.find(s => s.id === stepId);
-                            return stepDetails ? (
-                              <li key={stepId}>
-                                Step {steps.findIndex(s => s.id === stepId) + 1} ({stepDetails.title}): {error}
-                              </li>
-                            ) : null;
-                          })}
-                        </ul>
-                      </div>
-                    )}
-
-                    {/* LLM Validation Feedback (sticky bottom section) */}
-                    {validationResult && !validationResult.ready && validationResult.blockers && validationResult.blockers.length > 0 && (
-                      <div className="w-full p-4 mb-2 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md">
-                        <div className="flex items-center gap-2 mb-3">
-                          <AlertCircleIcon size={18} className="text-yellow-600 dark:text-yellow-400" />
-                          <h3 className="font-semibold text-yellow-900 dark:text-yellow-300">
-                            🤖 Cannot Execute Yet
-                          </h3>
-                        </div>
-                        <div className="space-y-3">
-                          {validationResult.blockers.map((blocker: any, i: number) => (
-                            <div key={i} className="text-sm pl-6 border-l-2 border-yellow-300 dark:border-yellow-700">
-                              <p className="font-medium text-yellow-800 dark:text-yellow-400">
-                                {blocker.step_title}: {blocker.issue}
-                              </p>
-                              <p className="text-yellow-700 dark:text-yellow-500 mt-1">
-                                → {blocker.suggestion}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Validation Warnings (sticky bottom section) */}
-                    {validationResult && validationResult.ready && validationResult.warnings && validationResult.warnings.length > 0 && (
-                      <div className="w-full p-3 mb-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-md">
-                        <div className="flex items-start gap-2">
-                          <AlertCircleIcon size={16} className="text-blue-600 dark:text-blue-400 mt-0.5" />
-                          <div className="text-sm text-blue-700 dark:text-blue-400">
-                            <p className="font-medium mb-1">⚠️ Validation Warnings:</p>
-                            <ul className="list-disc list-inside space-y-1">
-                              {validationResult.warnings.map((warning: string, i: number) => (
-                                <li key={i}>{warning}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                    
-                    {executionResult && (
-                      <div className={`w-full p-3 mb-2 rounded-md ${executionResult.success 
-                        ? 'bg-green-50 dark:bg-green-900/20 border border-green-100 dark:border-green-800' 
-                        : 'bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800'}`}>
-                        <div className="flex items-center gap-2 text-sm font-medium">
-                          {executionResult.success ? (
-                            <>
-                              <CheckCircleIcon size={16} className="text-green-600 dark:text-green-400" />
-                              <span className="text-green-700 dark:text-green-400">{executionResult.message}</span>
-                            </>
-                          ) : (
-                            <>
-                              <AlertCircleIcon size={16} className="text-red-600 dark:text-red-400" />
-                              <span className="text-red-700 dark:text-red-400">{executionResult.message || 'An error occurred during execution.'}</span>
-                              {typeof executionResult.error === 'string' && <p className="text-xs mt-1">Details: {executionResult.error}</p>}
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                    
                     <button
                       onClick={handleExecuteWorkflow}
                       disabled={
@@ -2899,22 +5708,38 @@ export default function WorkflowPage() {
                         isExecuting ||
                         isValidating ||
                         visibleSteps.length === 0 ||
-                        isEditorOpen ||
                         !!refiningStepId ||
                         !canExecuteNow
                       }
-                      className={`flex items-center justify-center gap-2 px-6 py-3 rounded-md font-medium text-white transition-colors duration-200 ${(
-                        isLoading ||
-                        isExecuting ||
-                        isValidating ||
-                        visibleSteps.length === 0 ||
-                        isEditorOpen ||
-                        !!refiningStepId ||
-                        Object.keys(validationErrors).length > 0 ||
-                        !canExecuteNow
-                      )
-                        ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
-                        : 'bg-green-600 hover:bg-green-700 dark:bg-green-700 dark:hover:bg-green-600'}`}
+                      className="flex items-center justify-center gap-2 px-4 py-2 rounded-md font-medium transition-colors duration-200"
+                      style={{
+                        background: (
+                          isLoading ||
+                          isExecuting ||
+                          isValidating ||
+                          visibleSteps.length === 0 ||
+                          !!refiningStepId ||
+                          Object.keys(validationErrors).length > 0 ||
+                          !canExecuteNow
+                        ) ? 'var(--editor-bg-elevated)' : 'var(--editor-accent)',
+                        color: (
+                          isLoading ||
+                          isExecuting ||
+                          isValidating ||
+                          visibleSteps.length === 0 ||
+                          !!refiningStepId ||
+                          Object.keys(validationErrors).length > 0 ||
+                          !canExecuteNow
+                        ) ? 'var(--editor-text-muted)' : 'var(--editor-accent-text)',
+                        cursor: (
+                          isLoading ||
+                          isExecuting ||
+                          isValidating ||
+                          visibleSteps.length === 0 ||
+                          !!refiningStepId ||
+                          !canExecuteNow
+                        ) ? 'not-allowed' : 'pointer',
+                      }}
                     >
                       {isValidating ? (
                         <>
@@ -2937,6 +5762,40 @@ export default function WorkflowPage() {
                 </div>
               )}
             </div>
+            </div>
+            
+            {/* Column 3: Results panel (right side - dynamic width based on content) */}
+            <div 
+              className={`relative hidden md:flex shrink-0 h-full overflow-hidden overflow-y-auto scrollbar-hide transition-all duration-300 ease-in-out
+                ${resultsCount === 0
+                  ? 'w-[240px] lg:w-[260px] xl:w-[280px]'
+                  : resultsCount === 1
+                    ? 'w-[380px] lg:w-[420px] xl:w-[460px]'
+                    : resultsCount === 2
+                      ? 'w-[520px] lg:w-[560px] xl:w-[640px] max-w-[55vw]'
+                      : 'w-[700px] lg:w-[760px] xl:w-[880px] max-w-[60vw]'}`}
+              style={{ borderLeft: '1px solid var(--editor-border)' }}
+            >
+              <GlowingEffect
+                spread={24}
+                proximity={78}
+                inactiveZone={0.22}
+                borderWidth={1}
+                movementDuration={0.22}
+              />
+              <div className="relative z-10 w-full">
+                <ResultsPanel
+                  step={selectedStep}
+                  mediaFilesForStep={selectedMediaFilesForStep}
+                  onMediaToggleSelection={(mediaId) => selectedStep && handleMediaToggleSelection(selectedStep.id, mediaId)}
+                  onFileDelete={(fileId) => selectedStep && handleFileDelete(selectedStep.id, fileId)}
+                  onRegenerateMedia={(mediaId) => selectedStep && handleRegenerateMedia(selectedStep.id, mediaId)}
+                  onHoverPromptIndex={setHoveredPromptIndex}
+                  onResultsCountChange={setResultsCount}
+                />
+              </div>
+            </div>
+            </>
           )}
         </div>
 
@@ -2962,3 +5821,4 @@ export default function WorkflowPage() {
     </>
   );
 }
+

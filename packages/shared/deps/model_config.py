@@ -29,9 +29,10 @@ ROLE_ENV_KEYS: Dict[str, str] = {
     "vision": "AI_VISION_MODEL",
 }
 
-# Baked-in defaults (prefer cost-saving GPT-5 variants)
 DEFAULTS: Dict[str, str] = {
     # Heavier reasoning but cost-aware
+    # "media_llm": os.environ.get("AI_MEDIA_LLM_MODEL", "moonshotai/kimi-k2-thinking"),
+    # "planner": os.environ.get("AI_PLANNER_MODEL", "moonshotai/kimi-k2-thinking"),
     "media_llm": os.environ.get("AI_MEDIA_LLM_MODEL", "gpt-4.1"),
     "planner": os.environ.get("AI_PLANNER_MODEL", "gpt-4.1"),
     # Lightweight checks -> cheapest

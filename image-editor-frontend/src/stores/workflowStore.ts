@@ -23,8 +23,17 @@ interface WorkflowState {
   graphSpec: any | null;
   stepNodeMap: Record<string, string[]>; // stepId -> [nodeId]
   nodeStatusById: Record<string, NodeStatus>;
+  graphDirty: boolean;
   // Indicates if the current workflow has been executed at least once
   hasExecuted: boolean;
+  // Indicates whether this workflow has persisted full data (media/masks) in Supabase
+  hasPersistedData: boolean;
+  // Indicates whether there are unsaved changes compared to the last persisted state
+  hasUnsavedChanges: boolean;
+  // ID of the template this workflow was created from (if any)
+  sourceTemplateId: string | null;
+  // Optional id of the curated template variation used to create this workflow.
+  sourceTemplateVariationId?: string | null;
 }
 
 interface WorkflowActions {
@@ -38,7 +47,7 @@ interface WorkflowActions {
   clearRefinementRequests: () => void;
   setError: (error: string | null) => void;
   clearWorkflow: () => void;
-  loadInitialWorkflow: (data: { workflowId: string; workflowName: string; request: string | WorkflowRequestPayload; steps: Step[] }) => void;
+  loadInitialWorkflow: (data: { workflowId: string; workflowName: string; request: string | WorkflowRequestPayload; steps: Step[]; options?: { preserveMediaAndSelections?: boolean } }) => void;
   setStepInputValue: (stepId: string, paramKey: string, value: any) => void;
   // Actions for managing uploaded media files
   addUploadedMediaFiles: (stepId: string, mediaFiles: UploadedMediaFile[]) => void;
@@ -53,7 +62,10 @@ interface WorkflowActions {
   setNodeStatuses: (statuses: Record<string, NodeStatus>) => void;
   clearNodeStatuses: () => void;
   // Execution flag setter
+  setGraphDirty: (v: boolean) => void;
   setHasExecuted: (v: boolean) => void;
+  setHasPersistedData: (v: boolean) => void;
+  setHasUnsavedChanges: (v: boolean) => void;
 }
 
 const initialState: WorkflowState = {
@@ -71,7 +83,12 @@ const initialState: WorkflowState = {
   graphSpec: null,
   stepNodeMap: {},
   nodeStatusById: {},
+  graphDirty: false,
   hasExecuted: false,
+  hasPersistedData: false,
+  hasUnsavedChanges: false,
+  sourceTemplateId: null,
+  sourceTemplateVariationId: null,
 };
 
 export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, get) => ({
@@ -82,7 +99,22 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
   setInitialRequest: (request) => set({ initialRequest: request }),
   addRefinementRequest: (request) => set((state) => ({ refinementRequests: request?.trim() ? [...state.refinementRequests, request] : state.refinementRequests })),
   clearRefinementRequests: () => set({ refinementRequests: [] }),
-  setSteps: (steps) => set({ steps }),
+  setSteps: (steps) => set((state) => {
+    const nextValues: Record<string, Record<string, any>> = { ...(state.stepInputValues || {}) };
+    (steps || []).forEach(step => {
+      if (Array.isArray(step.required_parameters) && step.required_parameters.length > 0) {
+        const cur = { ...(nextValues[step.id] || {}) };
+        step.required_parameters.forEach(param => {
+          const k = param.key;
+          if (cur[k] === undefined) {
+            cur[k] = param.default_value !== undefined ? param.default_value : '';
+          }
+        });
+        nextValues[step.id] = cur;
+      }
+    });
+    return { steps, stepInputValues: nextValues, hasUnsavedChanges: true } as any;
+  }),
   setError: (error) => {
     set({ error });
     if (error) {
@@ -96,35 +128,50 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
   },
   clearWorkflow: () => set({ ...initialState }),
   loadInitialWorkflow: (data) => {
-    console.warn('[WorkflowStore] loadInitialWorkflow called - CLEARING stepUploadedMediaFiles!');
+    // loadInitialWorkflow resets stepUploadedMediaFiles to ensure clean state
     const initialInputValues: Record<string, Record<string, any>> = {};
     data.steps.forEach(step => {
-      if (step.component_type === 'input_text' && step.required_parameters) {
-        initialInputValues[step.id] = {};
+      if (Array.isArray(step.required_parameters) && step.required_parameters.length > 0) {
+        initialInputValues[step.id] = initialInputValues[step.id] || {};
         step.required_parameters.forEach(param => {
-          initialInputValues[step.id][param.key] = param.default_value !== undefined ? param.default_value : ''; 
+          initialInputValues[step.id][param.key] = param.default_value !== undefined ? param.default_value : '';
         });
       }
     });
-    
-    // Clean up stale selections from loaded steps (selections with mediaIds from previous sessions)
-    // Since stepUploadedMediaFiles is being cleared, any existing selections are stale
-    const cleanedSteps = data.steps.map(step => {
-      if (!step.selections || step.selections.length === 0) return step;
-      
-      // Keep only selections without mediaId (generic/legacy) or clear all since no media is loaded yet
-      const hasMediaIds = step.selections.some((sel: any) => !!sel?.mediaId);
-      if (hasMediaIds) {
-        console.log(`[WorkflowStore] Clearing ${step.selections.length} stale selections from step "${step.id}" on workflow load`);
-        return { ...step, selections: [], preloaded_editor_selections: [] };
-      }
-      return step;
-    });
-    
+
+    let cleanedSteps: Step[];
+    if (data.options && data.options.preserveMediaAndSelections) {
+      // For persisted workflows loaded from the backend, keep media and selections as-is.
+      // Heavy mask data has already been pruned on the server.
+      cleanedSteps = data.steps;
+    } else {
+      // Clean up stale selections from loaded steps (selections with mediaIds from previous sessions)
+      // Since stepUploadedMediaFiles is being cleared, any existing selections are stale
+      cleanedSteps = data.steps.map(step => {
+        // Start with a copy and clear any generated media from previous runs
+        let s: any = { ...step };
+        if (Array.isArray(s.media) && s.media.length > 0) {
+          s.media = [];
+        }
+        // Clean selections tied to previous media
+        if (Array.isArray(s.selections) && s.selections.length > 0) {
+          const hasMediaIds = s.selections.some((sel: any) => !!sel?.mediaId);
+          if (hasMediaIds) {
+            console.log(`[WorkflowStore] Clearing ${s.selections.length} stale selections from step "${s.id}" on workflow load`);
+            s.selections = [];
+            s.preloaded_editor_selections = [];
+          }
+        }
+        return s as typeof step;
+      });
+    }
+
     // Derive request fields from either legacy string or new structured payload
     const req = data.request as any;
     const original = (req && typeof req === 'object') ? (req.user_request || '') : (typeof req === 'string' ? req : '');
     const refinements = (req && typeof req === 'object' && Array.isArray(req.refinement_requests)) ? req.refinement_requests : [];
+    const sourceTemplateId = (req && typeof req === 'object' && req.source_template_id) ? req.source_template_id : null;
+    const sourceTemplateVariationId = (req && typeof req === 'object' && req.source_template_variation_id) ? req.source_template_variation_id : null;
     set({
       workflowId: data.workflowId,
       workflowName: data.workflowName,
@@ -141,7 +188,12 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
       graphSpec: null,
       stepNodeMap: {},
       nodeStatusById: {},
+      graphDirty: false,
       hasExecuted: false,
+      hasPersistedData: !!(data.options && data.options.preserveMediaAndSelections),
+      hasUnsavedChanges: false,
+      sourceTemplateId,
+      sourceTemplateVariationId,
     });
   },
   fetchNewWorkflowPlan: async (request) => {
@@ -153,11 +205,11 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
     try {
       // Use the generateWorkflow function from workflowService
       const response = await generateWorkflow(request);
-      
+
       if (!response.success) {
         throw new Error(response.error || response.message || 'Failed to generate workflow steps.');
       }
-      
+
       if (!response.steps || response.steps.length === 0) {
         throw new Error('No workflow steps were generated.');
       }
@@ -165,8 +217,8 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
       // Initialize stepInputValues for the new workflow
       const initialStepInputValues: Record<string, Record<string, any>> = {};
       response.steps.forEach(step => {
-        if (step.component_type === 'input_text' && step.required_parameters) {
-          initialStepInputValues[step.id] = {};
+        if (Array.isArray(step.required_parameters) && step.required_parameters.length > 0) {
+          initialStepInputValues[step.id] = initialStepInputValues[step.id] || {};
           step.required_parameters.forEach(param => {
             initialStepInputValues[step.id][param.key] = param.default_value !== undefined ? param.default_value : '';
           });
@@ -189,7 +241,9 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
         stepNodeMap: {},
         nodeStatusById: {},
         refinementRequests: [],
+        graphDirty: false,
         hasExecuted: false,
+        hasPersistedData: false,
       });
     } catch (error: any) {
       console.error('Failed to fetch new workflow plan:', error);
@@ -206,7 +260,6 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
     },
   })),
 
-
   clearStepSpecificData: () => set({
     stepInputValues: {},
     stepUploadedMediaFiles: {},
@@ -219,29 +272,171 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
     mediaFilesToAdd.forEach(mf => {
       stepMedia[mf.id] = mf;
     });
-    return {
+
+    const next: any = {
       stepUploadedMediaFiles: {
         ...state.stepUploadedMediaFiles,
         [stepId]: stepMedia,
       },
     };
+
+    // Also mirror uploaded media into the corresponding upload step's media array
+    // so that uploads are persisted via the workflow steps payload.
+    const steps = state.steps || [];
+    const idx = steps.findIndex(s => s.id === stepId);
+    if (idx !== -1) {
+      const step = steps[idx];
+      if (step.component_type === 'upload') {
+        const sAny: any = step;
+        const existingMedia: any[] = Array.isArray(sAny.media) ? sAny.media : [];
+        const seen = new Set<string>();
+        existingMedia.forEach((m: any) => {
+          const key = String(m?.id || m?.url || '');
+          if (key) seen.add(key);
+        });
+        const newItems = mediaFilesToAdd.map(mf => ({
+          id: mf.id,
+          name: mf.name,
+          type: mf.type,
+          url: mf.url,
+          serverFilePath: mf.serverFilePath || mf.url,
+          storage_ref: (mf as any).storage_ref || (mf.metadata as any)?.storage_ref,
+          metadata: mf.metadata || {},
+        }));
+        const merged: any[] = [...existingMedia];
+        newItems.forEach(item => {
+          const key = String(item.id || item.url || '');
+          if (!key || seen.has(key)) return;
+          seen.add(key);
+          merged.push(item);
+        });
+        next.steps = steps.map(s => (s.id === stepId ? ({ ...s, media: merged } as Step) : s));
+      }
+    }
+
+    return { ...next, hasUnsavedChanges: true };
   }),
 
   removeUploadedMediaFile: (stepId: string, mediaIdToRemove: string) => set(state => {
-    const stepMedia = { ...(state.stepUploadedMediaFiles[stepId] || {}) };
-    delete stepMedia[mediaIdToRemove];
-    
-    let newActiveMedia = state.activeMedia;
-    if (state.activeMedia && state.activeMedia.stepId === stepId && state.activeMedia.mediaId === mediaIdToRemove) {
-      newActiveMedia = { stepId, mediaId: null }; // Or set to another file if desired, or nullify if step matches
+    const normalize = (value: any): string => {
+      const raw = typeof value === 'string' ? value.trim() : '';
+      if (!raw) return '';
+      try {
+        if (raw.startsWith('http://') || raw.startsWith('https://')) {
+          const u = new URL(raw);
+          return `${u.origin}${u.pathname}`.toLowerCase();
+        }
+      } catch {
+        // no-op
+      }
+      return raw.replace(/^\/+/, '').toLowerCase();
+    };
+
+    const extractStorageKey = (value: any): string => {
+      if (typeof value !== 'string' || !value) return '';
+      const raw = value.trim();
+      if (!raw) return '';
+      try {
+        const asUrl = raw.startsWith('http://') || raw.startsWith('https://') ? new URL(raw).pathname : raw;
+        const noQuery = asUrl.split('?')[0].split('#')[0];
+        const signIdx = noQuery.indexOf('/storage/v1/object/sign/');
+        const objectIdx = noQuery.indexOf('/storage/v1/object/');
+        const baseIdx = signIdx >= 0 ? signIdx + '/storage/v1/object/sign/'.length : (objectIdx >= 0 ? objectIdx + '/storage/v1/object/'.length : -1);
+        if (baseIdx < 0) return '';
+        const rest = noQuery.slice(baseIdx).replace(/^\/+/, '');
+        if (!rest) return '';
+        // rest = <bucket>/<key>
+        const slash = rest.indexOf('/');
+        if (slash < 0) return '';
+        return rest.slice(slash + 1).toLowerCase();
+      } catch {
+        return '';
+      }
+    };
+
+    const target = String(mediaIdToRemove || '').trim();
+    const targetNorm = normalize(target);
+    const targetStorageKey = extractStorageKey(target);
+
+    const buildCandidates = (obj: any): string[] => {
+      const out: string[] = [];
+      if (!obj) return out;
+      const add = (v: any) => {
+        const n = normalize(v);
+        if (n) out.push(n);
+      };
+      add(obj?.id);
+      add(obj?.media_id);
+      add(obj?.mediaId);
+      add(obj?.serverFileId);
+      add(obj?.url);
+      add(obj?.serverFilePath);
+      add(obj?.uri);
+
+      const key = obj?.storage_ref?.key || obj?.metadata?.storage_ref?.key;
+      if (typeof key === 'string' && key.trim()) {
+        out.push(key.trim().toLowerCase());
+      }
+
+      const parsedFromUrl = extractStorageKey(obj?.url) || extractStorageKey(obj?.serverFilePath) || extractStorageKey(obj?.uri);
+      if (parsedFromUrl) out.push(parsedFromUrl);
+
+      return out;
+    };
+
+    const shouldRemoveObj = (obj: any): boolean => {
+      if (!targetNorm) return false;
+      const candidates = buildCandidates(obj);
+      return candidates.some((c) => c === targetNorm || (!!targetStorageKey && c === targetStorageKey));
+    };
+
+    const nextUploadedByStep: Record<string, Record<string, UploadedMediaFile>> = {};
+    Object.entries(state.stepUploadedMediaFiles || {}).forEach(([sid, mediaMap]) => {
+      const src = { ...(mediaMap || {}) };
+      const filtered: Record<string, UploadedMediaFile> = {};
+      Object.entries(src).forEach(([k, v]) => {
+        if (!shouldRemoveObj(v) && normalize(k) !== targetNorm) {
+          filtered[k] = v;
+        }
+      });
+      nextUploadedByStep[sid] = filtered;
+    });
+
+    // Ensure the current step key remains present even if it had no prior entry.
+    if (!nextUploadedByStep[stepId]) {
+      nextUploadedByStep[stepId] = {};
     }
 
+    let newActiveMedia = state.activeMedia;
+    if (state.activeMedia?.mediaId) {
+      const activeStepId = state.activeMedia.stepId;
+      const activeMediaId = state.activeMedia.mediaId;
+      const activeStillExists = !!nextUploadedByStep?.[activeStepId]?.[activeMediaId];
+      if (!activeStillExists || normalize(activeMediaId) === targetNorm) {
+        newActiveMedia = { stepId: activeStepId, mediaId: null };
+      }
+    }
+
+    // Also remove from step.media arrays across ALL steps (upload and downstream steps)
+    // This ensures the media is fully removed from the workflow
+    const updatedSteps = (state.steps || []).map(step => {
+      const sAny: any = step;
+      if (Array.isArray(sAny.media)) {
+        const filteredMedia = sAny.media.filter((m: any) => {
+          return !shouldRemoveObj(m);
+        });
+        if (filteredMedia.length !== sAny.media.length) {
+          return { ...step, media: filteredMedia } as Step;
+        }
+      }
+      return step;
+    });
+
     return {
-      stepUploadedMediaFiles: {
-        ...state.stepUploadedMediaFiles,
-        [stepId]: stepMedia,
-      },
+      stepUploadedMediaFiles: nextUploadedByStep,
       activeMedia: newActiveMedia,
+      steps: updatedSteps,
+      hasUnsavedChanges: true,
     };
   }),
 
@@ -254,7 +449,7 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
   }),
 
   // Graph + node status actions
-  setGraphSpec: (graph) => set({ graphSpec: graph }),
+  setGraphSpec: (graph) => set({ graphSpec: graph, graphDirty: false }),
   mergeGraphSpec: (graph) => set((state) => {
     // Preserve statuses for nodes that still exist in the new graph
     try {
@@ -268,11 +463,12 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
       for (const [nid, st] of Object.entries(state.nodeStatusById || {})) {
         if (newIds.has(nid)) preserved[nid] = st as NodeStatus;
       }
-      return { graphSpec: graph, nodeStatusById: preserved };
+      return { graphSpec: graph, nodeStatusById: preserved, graphDirty: false };
     } catch {
-      return { graphSpec: graph } as any;
+      return { graphSpec: graph, graphDirty: false } as any;
     }
   }),
+  setGraphDirty: (v) => set({ graphDirty: v }),
   setStepNodeMap: (map) => set({ stepNodeMap: map }),
   setNodeStatus: (nodeId, status) => set(state => ({
     nodeStatusById: { ...state.nodeStatusById, [nodeId]: status },
@@ -282,5 +478,7 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
   })),
   clearNodeStatuses: () => set({ nodeStatusById: {} }),
   setHasExecuted: (v: boolean) => set({ hasExecuted: v }),
+  setHasPersistedData: (v: boolean) => set({ hasPersistedData: v }),
+  setHasUnsavedChanges: (v: boolean) => set({ hasUnsavedChanges: v }),
 
 }));

@@ -1,0 +1,374 @@
+{
+  "id": "product-photos",
+  "steps": [
+    {
+      "id": "step_upload_reference_video",
+      "media": [],
+      "title": "Upload Media",
+      "max_files": 20,
+      "selections": [],
+      "description": "Upload the media files you want to use as inputs.",
+      "component_type": "upload",
+      "allowed_file_types": [
+        "image",
+        "video"
+      ],
+      "required_parameters": []
+    },
+    {
+      "id": "step_analyze_reference",
+      "title": "Analyze Video (AI)",
+      "origin": "manual",
+      "description": "Analyze a reference video into scenes and generate structured prompts.",
+      "component_type": "button_action",
+      "required_parameters": [
+        {
+          "key": "brand_description",
+          "label": "Brand & Offer Description",
+          "default_value": ""
+        },
+        {
+          "key": "target_audience",
+          "label": "Target Audience",
+          "default_value": ""
+        },
+        {
+          "key": "max_scenes",
+          "label": "Max Scenes",
+          "default_value": "20"
+        }
+      ]
+    },
+    {
+      "id": "step_generate_scenes",
+      "title": "Generate Images (AI)",
+      "origin": "manual",
+      "description": "Generate images from text prompts.",
+      "component_type": "button_action",
+      "required_parameters": [
+        {
+          "key": "provider_id",
+          "label": "Provider",
+          "default_value": "replicate"
+        },
+        {
+          "key": "model_id",
+          "label": "Model",
+          "default_value": "bytedance/seedream-4.5"
+        },
+        {
+          "key": "prompt",
+          "label": "Prompt",
+          "default_value": ""
+        },
+        {
+          "key": "aspect_ratio",
+          "label": "aspect_ratio",
+          "default_value": "9:16"
+        },
+        {
+          "key": "chain_prompts",
+          "label": "chain_prompts",
+          "default_value": "true"
+        }
+      ]
+    },
+    {
+      "id": "step_blend_scenes",
+      "title": "Blend Images (AI)",
+      "origin": "manual",
+      "description": "Combine multiple images into a single composite.",
+      "component_type": "button_action",
+      "required_parameters": [
+        {
+          "key": "provider_id",
+          "label": "Provider",
+          "default_value": "replicate"
+        },
+        {
+          "key": "model_id",
+          "label": "Model",
+          "default_value": "google/nano-banana-pro"
+        },
+        {
+          "key": "prompt",
+          "label": "Prompt",
+          "default_value": ""
+        }
+      ]
+    },
+    {
+      "id": "step_stylize_video",
+      "title": "Stylize Video (AI)",
+      "origin": "manual",
+      "media_type": "video",
+      "description": "Animate or stylize images into videos.",
+      "component_type": "button_action",
+      "required_parameters": [
+        {
+          "key": "provider_id",
+          "label": "Provider",
+          "default_value": "replicate"
+        },
+        {
+          "key": "model_id",
+          "label": "Model",
+          "default_value": "pixverse/pixverse-v5"
+        },
+        {
+          "key": "prompt",
+          "label": "Prompt",
+          "default_value": ""
+        },
+        {
+          "key": "aspect_ratio",
+          "label": "aspect_ratio",
+          "default_value": "9:16"
+        },
+        {
+          "key": "quality",
+          "label": "quality",
+          "default_value": "720p"
+        }
+      ]
+    },
+    {
+      "id": "step_mkhd01x6_tnfq3g",
+      "title": "Editor (Stitch & Export Video)",
+      "origin": "manual",
+      "description": "Open the editor to stitch your stylized clips into a final timeline and export your video.",
+      "editor_mode": "foreground_selection",
+      "editor_prompt": "Draw a selection around the subject or object to keep or remove.",
+      "component_type": "button_action",
+      "required_parameters": [],
+      "media_source_step_id": "step_upload_reference_video",
+      "requires_editor_input": true
+    },
+    {
+      "id": "step_download_results",
+      "title": "Download Results",
+      "origin": "manual",
+      "description": "Download the generated images and video clips.",
+      "component_type": "download",
+      "required_parameters": []
+    }
+  ],
+  "graph_spec": {
+    "version": "2",
+    "graph": {
+      "nodes": [
+        {
+          "id": "scatter",
+          "type": "scatter",
+          "metadata": {},
+          "over": "dataset.assets",
+          "batch": 16,
+          "concurrency": 4
+        },
+        {
+          "id": "node.step_generate_scenes.t2i",
+          "type": "tool",
+          "metadata": {
+            "ui_step_id": "step_generate_scenes"
+          },
+          "tool": "image.gen.text_to_image_batch",
+          "params": {
+            "provider_id": "${step.step_generate_scenes.provider_id}",
+            "model_id": "${step.step_generate_scenes.model_id}",
+            "prompt": "${step.step_generate_scenes.prompt}",
+            "items": [
+              {
+                "output_uri": "static://processed/${run.id}/step_generate_scenes/${uuid()}/generated.png"
+              }
+            ]
+          },
+          "retry": {
+            "retries": 2,
+            "backoff": "exponential",
+            "base_ms": 500
+          },
+          "idempotency_key": null
+        },
+        {
+          "id": "gather.step_generate_scenes",
+          "type": "gather",
+          "metadata": {},
+          "inputs": [
+            "node.step_generate_scenes.t2i"
+          ],
+          "reduce": "concat"
+        },
+        {
+          "id": "export.step_generate_scenes.auto",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_generate_scenes",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_generate_scenes.t2i')}",
+            "to_step_id": "step_generate_scenes"
+          }
+        },
+        {
+          "id": "node.step_blend_scenes.blend",
+          "type": "tool",
+          "metadata": {
+            "ui_step_id": "step_blend_scenes"
+          },
+          "tool": "image.gen.blend_images_batch",
+          "params": {
+            "provider_id": "${step.step_blend_scenes.provider_id}",
+            "model_id": "${step.step_blend_scenes.model_id}",
+            "prompt": "${step.step_blend_scenes.prompt}",
+            "output_uri": "static://processed/${run.id}/step_blend_scenes/${uuid()}/blend.png"
+          },
+          "retry": {
+            "retries": 2,
+            "backoff": "exponential",
+            "base_ms": 500
+          },
+          "idempotency_key": null
+        },
+        {
+          "id": "gather.step_blend_scenes",
+          "type": "gather",
+          "metadata": {},
+          "inputs": [
+            "node.step_blend_scenes.blend"
+          ],
+          "reduce": "concat"
+        },
+        {
+          "id": "export.step_blend_scenes.auto",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_blend_scenes",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_blend_scenes.blend')}",
+            "to_step_id": "step_blend_scenes"
+          }
+        },
+        {
+          "id": "node.step_stylize_video.i2v",
+          "type": "tool",
+          "metadata": {
+            "ui_step_id": "step_stylize_video"
+          },
+          "tool": "video.gen.image_to_video_batch",
+          "params": {
+            "provider_id": "${step.step_stylize_video.provider_id}",
+            "model_id": "${step.step_stylize_video.model_id}",
+            "prompt": "${step.step_stylize_video.prompt}",
+            "items": [
+              {
+                "output_uri": "static://processed/${run.id}/step_stylize_video/${iter.media_id}/generated.mp4",
+                "init_image_uri": "${iter.asset_uri}"
+              }
+            ]
+          },
+          "retry": {
+            "retries": 2,
+            "backoff": "exponential",
+            "base_ms": 500
+          },
+          "idempotency_key": null
+        },
+        {
+          "id": "gather.step_stylize_video",
+          "type": "gather",
+          "metadata": {},
+          "inputs": [
+            "node.step_stylize_video.i2v"
+          ],
+          "reduce": "concat"
+        },
+        {
+          "id": "export.step_stylize_video.auto",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_stylize_video",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_stylize_video.i2v')}",
+            "to_step_id": "step_stylize_video"
+          }
+        },
+        {
+          "id": "export.step_download_results.auto",
+          "type": "export",
+          "metadata": {
+            "ui_step_id": "step_download_results",
+            "auto_generated": true
+          },
+          "params": {
+            "artifacts": "${select.artifacts(from='node.step_stylize_video.i2v')}",
+            "to_step_id": "step_download_results"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": "node.step_generate_scenes.t2i",
+          "to": "gather.step_generate_scenes"
+        },
+        {
+          "from": "gather.step_generate_scenes",
+          "to": "export.step_generate_scenes.auto"
+        },
+        {
+          "from": "node.step_blend_scenes.blend",
+          "to": "gather.step_blend_scenes"
+        },
+        {
+          "from": "gather.step_blend_scenes",
+          "to": "export.step_blend_scenes.auto"
+        },
+        {
+          "from": "scatter",
+          "to": "node.step_stylize_video.i2v"
+        },
+        {
+          "from": "node.step_stylize_video.i2v",
+          "to": "gather.step_stylize_video"
+        },
+        {
+          "from": "gather.step_stylize_video",
+          "to": "export.step_stylize_video.auto"
+        },
+        {
+          "from": "export.step_stylize_video.auto",
+          "to": "export.step_download_results.auto"
+        }
+      ]
+    },
+    "budgets": {
+      "max_parallel": 8,
+      "max_cost_usd": null,
+      "timeout_sec": 1800
+    },
+    "validation": {}
+  },
+  "timeline": {
+    "tracks": [
+      {
+        "id": "video",
+        "clips": [],
+        "label": "Video"
+      },
+      {
+        "id": "image",
+        "clips": [],
+        "label": "Images"
+      },
+      {
+        "id": "audio",
+        "clips": [],
+        "label": "Audio"
+      }
+    ]
+  }
+}

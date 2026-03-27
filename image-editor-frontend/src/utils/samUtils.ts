@@ -4,10 +4,15 @@ import { manualSegment } from '@/services/workflowService';
 
 // Safely derive a filename string from media info
 function deriveFilename(mediaFile: MediaFile): string {
+  if (mediaFile.serverFilePath && mediaFile.serverFilePath.trim()) return mediaFile.serverFilePath;
   if (mediaFile.filename && mediaFile.filename.trim()) return mediaFile.filename;
   if (mediaFile.url) {
     const last = mediaFile.url.split('/').pop();
-    return (last && last.trim()) ? last : 'image.jpg';
+    if (last && last.trim()) {
+      // Strip query parameters (e.g. ?t=123) and ensure we have a clean filename
+      return last.split('?')[0];
+    }
+    return 'image.jpg';
   }
   return 'image.jpg';
 }

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional, Dict
+from typing import Optional, Dict, Any, List
 import os
 import uuid
 import mimetypes
@@ -8,12 +8,20 @@ from datetime import datetime
 
 import requests
 
-# Deprecated module: API no longer performs Supabase Storage uploads.
+# Supabase Storage configuration. Uploads are opt-in via environment and will
+# safely no-op when storage variables are not configured.
 try:
     from .config import SUPABASE_URL, SUPABASE_KEY  # retained for compatibility
 except Exception:
     SUPABASE_URL = None
     SUPABASE_KEY = None
+
+SUPABASE_STORAGE_PUBLIC = (
+    os.getenv("SUPABASE_STORAGE_PUBLIC", "false").lower() in {"1", "true", "yes"}
+)
+SUPABASE_STORAGE_INCLUDE_URLS = (
+    os.getenv("SUPABASE_STORAGE_INCLUDE_URLS", "1").lower() in {"1", "true", "yes"}
+)
 
 # Optional Python client for signed URL generation when bucket is private
 try:
@@ -34,11 +42,12 @@ def upload_to_bucket(
     step_id: Optional[str] = None,
     kind: Optional[str] = None,
 ) -> Optional[Dict[str, str]]:
-    """Deprecated: storage uploads are disabled in API."""
-    return None
-    if not bucket:
-        return None
-    if not SUPABASE_URL or not SUPABASE_KEY:
+    """Upload a local file to Supabase Storage.
+
+    Returns a dict with at least ``{"bucket", "key"}`` when successful, or
+    ``None`` when storage is not configured or the upload fails.
+    """
+    if not bucket or not SUPABASE_URL or not SUPABASE_KEY:
         return None
     try:
         fname = os.path.basename(file_path)
@@ -90,16 +99,13 @@ def upload_to_bucket(
                     pass
             return meta
     except Exception:
-        pass
+        return None
     return None
 
 
 def delete_from_bucket(bucket: Optional[str], key: Optional[str]) -> bool:
-    """Deprecated: storage deletions are disabled in API."""
-    return False
-    if not bucket or not key:
-        return False
-    if not SUPABASE_URL or not SUPABASE_KEY:
+    """Delete an object from Supabase Storage. Returns True on success."""
+    if not bucket or not key or not SUPABASE_URL or not SUPABASE_KEY:
         return False
     try:
         url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}/{key}"
@@ -110,3 +116,106 @@ def delete_from_bucket(bucket: Optional[str], key: Optional[str]) -> bool:
         return resp.status_code in (200, 204)
     except Exception:
         return False
+
+
+def list_bucket_keys(bucket: Optional[str], prefix: Optional[str]) -> List[str]:
+    if not bucket or not prefix or not SUPABASE_URL or not SUPABASE_KEY:
+        return []
+    keys: List[str] = []
+    seen_keys: set[str] = set()
+    seen_prefixes: set[str] = set()
+    pending_prefixes: List[str] = [str(prefix).strip().strip("/")]
+    headers = {
+        "Authorization": f"Bearer {SUPABASE_KEY}",
+        "Content-Type": "application/json",
+    }
+    base_url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/list/{bucket}"
+    while pending_prefixes:
+        current_prefix = pending_prefixes.pop()
+        if not current_prefix or current_prefix in seen_prefixes:
+            continue
+        seen_prefixes.add(current_prefix)
+        offset = 0
+        limit = 1000
+        while True:
+            try:
+                resp = requests.post(
+                    base_url,
+                    headers=headers,
+                    json={
+                        "prefix": current_prefix,
+                        "limit": limit,
+                        "offset": offset,
+                        "sortBy": {"column": "name", "order": "asc"},
+                    },
+                    timeout=30,
+                )
+            except Exception:
+                break
+            if resp.status_code != 200:
+                break
+            try:
+                items = resp.json()
+            except Exception:
+                break
+            if not isinstance(items, list) or not items:
+                break
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip().strip("/")
+                if not name:
+                    continue
+                item_id = item.get("id")
+                metadata = item.get("metadata")
+                if name == current_prefix or name.startswith(f"{current_prefix}/"):
+                    item_path = name
+                else:
+                    item_path = f"{current_prefix}/{name}".strip("/")
+                if item_id is None and not metadata:
+                    if item_path not in seen_prefixes:
+                        pending_prefixes.append(item_path)
+                    continue
+                if item_path and item_path not in seen_keys:
+                    seen_keys.add(item_path)
+                    keys.append(item_path)
+            if len(items) < limit:
+                break
+            offset += len(items)
+    return keys
+
+
+def delete_prefix_from_bucket(bucket: Optional[str], prefix: Optional[str]) -> List[str]:
+    deleted: List[str] = []
+    for key in list_bucket_keys(bucket, prefix):
+        try:
+            if delete_from_bucket(bucket, key):
+                deleted.append(key)
+        except Exception:
+            continue
+    return deleted
+
+
+def read_json_from_bucket(bucket: Optional[str], key: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Read a JSON object from Supabase Storage.
+
+    Returns the parsed JSON dict on success, or ``None`` if storage is not
+    configured or the object cannot be fetched/parsed.
+    """
+    if not bucket or not key or not SUPABASE_URL or not SUPABASE_KEY:
+        return None
+    try:
+        url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}/{key}"
+        headers = {
+            "Authorization": f"Bearer {SUPABASE_KEY}",
+        }
+        resp = requests.get(url, headers=headers, timeout=30)
+        if resp.status_code != 200:
+            return None
+        try:
+            return resp.json()
+        except Exception:
+            return None
+    except Exception:
+        return None
+

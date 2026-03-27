@@ -1,9 +1,8 @@
 'use client'
 
 import React from 'react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Loader2, Play, RefreshCcw } from 'lucide-react';
+import { Loader2, Play, Trash2, Pencil, Check, X } from 'lucide-react';
+import { GlowingEffect } from '@/components/ui/glowing-effect';
 
 interface SavedWorkflow {
   id: string;
@@ -11,6 +10,14 @@ interface SavedWorkflow {
   name: string;
   request?: string;
   steps?: any[];
+  preview?: any;
+  created_at: string;
+}
+
+interface Run {
+  id: string | null;
+  workflow_id?: string | null;
+  status: string;
   created_at: string;
 }
 
@@ -18,64 +25,522 @@ interface SavedWorkflowsCardProps {
   savedWorkflows: SavedWorkflow[] | null;
   savedLoading: boolean;
   savedError: string | null;
-  onRefresh: () => void;
+  runs?: Run[] | null;
   onOpenWorkflow: (workflowId: string) => void;
+  onDeleteWorkflow?: (workflowId: string) => Promise<void>;
+  onRenameWorkflow?: (workflowId: string, newName: string) => Promise<void>;
 }
+
+const WORKFLOW_PREVIEW_CACHE_KEY = 'workflowPreviewCache.v1';
 
 export function SavedWorkflowsCard({
   savedWorkflows,
   savedLoading,
   savedError,
-  onRefresh,
+  runs,
   onOpenWorkflow,
+  onDeleteWorkflow,
+  onRenameWorkflow,
 }: SavedWorkflowsCardProps) {
-  return (
-    <Card className="md:col-span-2">
-      <CardHeader>
-        <CardTitle>Saved workflows</CardTitle>
-        <CardDescription>Create, name and reuse common flows</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {savedError && (
-          <div className="text-sm text-red-500 mb-2">{savedError}</div>
-        )}
-        {savedLoading ? (
-          <div className="flex items-center gap-2 text-sm text-gray-500">
-            <Loader2 className="animate-spin" /> Loading workflows…
-          </div>
-        ) : savedWorkflows && savedWorkflows.length > 0 ? (
-          <div className="divide-y divide-gray-200/60 dark:divide-gray-700/60">
-            {savedWorkflows.map((wf) => (
-              <div key={wf.id} className="py-3 flex items-center justify-between">
-                <div>
-                  <div className="text-sm font-medium">
-                    {wf.name || `Workflow ${typeof wf.id === 'string' ? wf.id.slice(0, 8) : '—'}`}
-                  </div>
-                  <div className="text-xs text-gray-500">
-                    {new Date(wf.created_at).toLocaleString()}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => onOpenWorkflow(wf.id)}
-                  >
-                    <Play className="mr-1" /> Open
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="text-sm text-gray-500">No saved workflows yet.</div>
-        )}
-        <div className="mt-3">
-          <Button variant="outline" size="sm" onClick={onRefresh} disabled={savedLoading}>
-            {savedLoading ? <Loader2 className="animate-spin mr-2" /> : <RefreshCcw className="mr-2" />} Refresh
-          </Button>
+  // Build a set of workflow IDs that have running tasks
+  const runningWorkflowIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    if (runs) {
+      for (const run of runs) {
+        if (run.workflow_id && run.status === 'running') {
+          ids.add(run.workflow_id);
+        }
+      }
+    }
+    return ids;
+  }, [runs]);
+  const [deletingId, setDeletingId] = React.useState<string | null>(null);
+  const [editingId, setEditingId] = React.useState<string | null>(null);
+  const [editName, setEditName] = React.useState<string>('');
+  const [renaming, setRenaming] = React.useState(false);
+  const [showAll, setShowAll] = React.useState(false);
+  const [brokenPreviewById, setBrokenPreviewById] = React.useState<Record<string, Record<string, true>>>({});
+  const [cachedPreviewById, setCachedPreviewById] = React.useState<Record<string, any>>({});
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const readCache = () => {
+      try {
+        const raw = window.localStorage.getItem(WORKFLOW_PREVIEW_CACHE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          setCachedPreviewById(parsed);
+        }
+      } catch {}
+    };
+
+    readCache();
+    const onFocus = () => readCache();
+    const onVisibility = () => {
+      try {
+        if (document.visibilityState === 'visible') readCache();
+      } catch {}
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e && e.key === WORKFLOW_PREVIEW_CACHE_KEY) readCache();
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const handleDelete = async (wfId: string, wfName: string) => {
+    if (!onDeleteWorkflow) return;
+    if (!confirm(`Are you sure you want to delete "${wfName}"? This cannot be undone.`)) return;
+    
+    setDeletingId(wfId);
+    try {
+      await onDeleteWorkflow(wfId);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const startEditing = (wf: SavedWorkflow) => {
+    setEditingId(wf.id);
+    setEditName(wf.name);
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+    setEditName('');
+  };
+
+  const handleRename = async (wfId: string) => {
+    if (!onRenameWorkflow || !editName.trim()) return;
+    setRenaming(true);
+    try {
+      await onRenameWorkflow(wfId, editName.trim());
+      setEditingId(null);
+      setEditName('');
+    } finally {
+      setRenaming(false);
+    }
+  };
+  const sortedWorkflows = React.useMemo(() => {
+    if (!savedWorkflows || savedWorkflows.length === 0) return [] as SavedWorkflow[];
+    return [...savedWorkflows].sort((a, b) => {
+      const aTime = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const bTime = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return bTime - aTime;
+    });
+  }, [savedWorkflows]);
+
+  const INITIAL_VISIBLE = 8;
+  const visibleWorkflows = showAll ? sortedWorkflows : sortedWorkflows.slice(0, INITIAL_VISIBLE);
+  const hiddenCount = sortedWorkflows.length - visibleWorkflows.length;
+
+  const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+  const supabaseBase = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+
+  const buildSupabasePublicUrlFromRef = (ref: any): string => {
+    try {
+      if (!supabaseBase) return '';
+      const bucket = String(ref?.bucket || '').trim();
+      const keyRaw = String(ref?.key || '').trim();
+      if (!bucket || !keyRaw) return '';
+
+      const base = supabaseBase.replace(/\/$/, '');
+      const encodedBucket = encodeURIComponent(bucket);
+      const encodedKey = keyRaw
+        .split('/')
+        .filter(Boolean)
+        .map((p) => encodeURIComponent(p))
+        .join('/');
+      if (!encodedKey) return '';
+
+      return `${base}/storage/v1/object/public/${encodedBucket}/${encodedKey}`;
+    } catch {
+      return '';
+    }
+  };
+
+  const resolveMediaUrl = (p?: string | null): string => {
+    if (!p) return '';
+    try {
+      const url = String(p);
+      if (url.startsWith('http://') || url.startsWith('https://')) {
+        try {
+          if (url.includes('/storage/v1/object/sign/') && !/([?&])token=/.test(url)) {
+            return url.replace('/storage/v1/object/sign/', '/storage/v1/object/public/');
+          }
+        } catch {}
+        return url;
+      }
+      if (url.startsWith('static://')) return `/static/${url.slice('static://'.length).replace(/^\/*/, '')}`;
+      if (url.startsWith('/static/')) return url;
+      if (url.startsWith('static/')) return `/static/${url.slice('static/'.length).replace(/^\/*/, '')}`;
+      if (url.startsWith('/storage/v1/') || url.startsWith('storage/v1/')) {
+        if (!supabaseBase) return '';
+        let rel = url.startsWith('/') ? url : `/${url}`;
+        if (rel.startsWith('/storage/v1/object/sign/')) {
+          rel = rel.replace('/storage/v1/object/sign/', '/storage/v1/object/public/');
+        }
+        return `${supabaseBase.replace(/\/$/, '')}${rel}`;
+      }
+      if (url.startsWith('/')) return url;
+      return `${apiBase}/${url}`;
+    } catch {
+      return '';
+    }
+  };
+
+  const inferPreviewKind = (src: string, m?: any): 'image' | 'video' => {
+    const raw = String(m?.mime_type || m?.type || '').toLowerCase();
+    if (raw.startsWith('video/')) return 'video';
+    const s = String(src || '').toLowerCase();
+    const base = s.split('?', 1)[0].split('#', 1)[0];
+    if (base.endsWith('.mp4') || base.endsWith('.webm') || base.endsWith('.mov') || base.endsWith('.m4v')) return 'video';
+    return 'image';
+  };
+
+  const getWorkflowPreview = (wf: SavedWorkflow): { src: string; kind: 'image' | 'video'; raw: string } | null => {
+    try {
+      const steps = Array.isArray(wf?.steps) ? (wf.steps as any[]) : [];
+      let firstVideo: { src: string; kind: 'image' | 'video'; raw: string } | null = null;
+      const broken = brokenPreviewById[wf.id] || {};
+
+      const persisted = (wf as any)?.preview;
+      if (persisted && typeof persisted === 'object') {
+        const persistedKind: any = persisted.kind === 'video' ? 'video' : 'image';
+        const persistedRaw =
+          (typeof persisted.src === 'string' && persisted.src) ||
+          (typeof persisted.raw === 'string' && persisted.raw) ||
+          '';
+        const persistedResolved = persistedRaw ? resolveMediaUrl(persistedRaw) : '';
+        if (persistedResolved && !broken[persistedResolved]) {
+          return { src: persistedResolved, kind: persistedKind, raw: persistedRaw || persistedResolved };
+        }
+        const persistedRefResolved = persisted?.storage_ref
+          ? resolveMediaUrl(buildSupabasePublicUrlFromRef(persisted.storage_ref))
+          : '';
+        if (persistedRefResolved && !broken[persistedRefResolved]) {
+          return { src: persistedRefResolved, kind: persistedKind, raw: persistedRaw || persistedRefResolved };
+        }
+      }
+
+      const cached = cachedPreviewById[wf.id];
+      if (cached && typeof cached === 'object') {
+        const cachedKind: any = cached.kind === 'video' ? 'video' : 'image';
+        const cachedRawFallback = typeof cached.raw === 'string' ? cached.raw : '';
+        const rawCandidates: string[] = [];
+        if (Array.isArray(cached.candidates)) {
+          for (const c of cached.candidates) {
+            if (typeof c === 'string' && c && !c.startsWith('storage_ref:')) rawCandidates.push(c);
+          }
+        }
+        if (typeof cached.raw === 'string' && cached.raw) rawCandidates.push(cached.raw);
+        for (const raw of Array.from(new Set(rawCandidates))) {
+          const cachedResolved = raw ? resolveMediaUrl(raw) : '';
+          if (cachedResolved && !broken[cachedResolved]) {
+            return { src: cachedResolved, kind: cachedKind, raw: raw || cachedResolved };
+          }
+        }
+        const refResolved = cached?.storage_ref ? resolveMediaUrl(buildSupabasePublicUrlFromRef(cached.storage_ref)) : '';
+        if (refResolved && !broken[refResolved]) {
+          return { src: refResolved, kind: cachedKind, raw: cachedRawFallback || refResolved };
+        }
+      }
+
+      const candidatesForMedia = (m: any): string[] => {
+        const out: string[] = [];
+        const fromRef = buildSupabasePublicUrlFromRef(m?.storage_ref);
+        if (fromRef) out.push(fromRef);
+        for (const v of [m?.url, m?.serverFilePath, m?.uri, m?.before_url]) {
+          if (typeof v === 'string' && v) out.push(v);
+        }
+        return Array.from(new Set(out));
+      };
+
+      for (let i = 0; i < steps.length; i++) {
+        const media = steps[i]?.media;
+        if (!Array.isArray(media) || media.length === 0) continue;
+        for (let j = 0; j < media.length; j++) {
+          const m = media[j];
+          const rawCandidates = candidatesForMedia(m);
+          for (const raw of rawCandidates) {
+            if (!raw) continue;
+            const resolved = resolveMediaUrl(raw);
+            if (!resolved) continue;
+            if (broken[resolved]) continue;
+            const kind = inferPreviewKind(raw, m);
+
+            if (kind === 'image') {
+              return { src: resolved, kind, raw };
+            }
+            if (!firstVideo && kind === 'video') {
+              firstVideo = { src: resolved, kind, raw };
+            }
+          }
+        }
+      }
+
+      if (firstVideo) return firstVideo;
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  if (savedLoading && (!savedWorkflows || savedWorkflows.length === 0)) {
+    return (
+      <div className="flex items-center gap-2 text-sm" style={{ color: 'var(--editor-text-muted)' }}>
+        <Loader2 className="animate-spin h-4 w-4" /> Loading workflows…
+      </div>
+    );
+  }
+
+  if (!savedWorkflows || savedWorkflows.length === 0) {
+    return (
+      <div 
+        className="relative overflow-hidden rounded-xl p-10 text-center"
+        style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}
+      >
+        <GlowingEffect
+          spread={30}
+          proximity={72}
+          inactiveZone={0.16}
+          borderWidth={1.5}
+          movementDuration={0.2}
+        />
+        <div className="relative z-10">
+          <p className="text-sm font-medium" style={{ color: 'var(--editor-text-secondary)' }}>No saved workflows yet</p>
+          <p className="text-xs mt-1.5" style={{ color: 'var(--editor-text-muted)' }}>Create your first workflow to get started</p>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {visibleWorkflows.map((wf) => {
+          const preview = getWorkflowPreview(wf);
+          return (
+            <div
+              key={wf.id}
+              className="relative rounded-xl transition-all duration-200 group overflow-hidden"
+              style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}
+            >
+              <GlowingEffect
+                spread={32}
+                proximity={74}
+                inactiveZone={0.16}
+                borderWidth={1.5}
+                movementDuration={0.2}
+              />
+
+              <div
+                className="relative w-full cursor-pointer"
+                style={{ paddingBottom: '62%' }}
+                onClick={() => onOpenWorkflow(wf.id)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') onOpenWorkflow(wf.id);
+                }}
+              >
+                <div className="absolute inset-0">
+                  {preview?.src ? (
+                    preview.kind === 'video' ? (
+                      <video
+                        src={preview.src}
+                        className="w-full h-full object-cover"
+                        muted
+                        loop
+                        playsInline
+                        autoPlay
+                        onError={() => {
+                          setBrokenPreviewById((prev) => ({
+                            ...prev,
+                            [wf.id]: {
+                              ...(prev[wf.id] || {}),
+                              [preview.src]: true,
+                            },
+                          }));
+                        }}
+                      />
+                    ) : (
+                      <img
+                        src={preview.src}
+                        alt={wf.name || 'Workflow preview'}
+                        className="w-full h-full object-cover"
+                        loading="lazy"
+                        onError={() => {
+                          setBrokenPreviewById((prev) => ({
+                            ...prev,
+                            [wf.id]: {
+                              ...(prev[wf.id] || {}),
+                              [preview.src]: true,
+                            },
+                          }));
+                        }}
+                      />
+                    )
+                  ) : (
+                    <div
+                      className="w-full h-full"
+                      style={{
+                        background:
+                          'radial-gradient(circle at 20% 20%, rgba(139,92,246,0.26), transparent 55%), radial-gradient(circle at 80% 80%, rgba(56,189,248,0.18), transparent 60%), linear-gradient(135deg, #07070a 0%, #0b1020 45%, #0a0a12 100%)',
+                      }}
+                    >
+                      <div className="w-full h-full flex items-center justify-center text-xs" style={{ color: 'rgba(255,255,255,0.6)' }}>
+                        Preview unavailable
+                      </div>
+                    </div>
+                  )}
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      background: 'linear-gradient(180deg, rgba(0,0,0,0.05) 0%, rgba(0,0,0,0.55) 100%)',
+                    }}
+                  />
+                </div>
+
+                {runningWorkflowIds.has(wf.id) && (
+                  <div
+                    className="absolute top-2 left-2 z-10 flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium"
+                    style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}
+                  >
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Running
+                  </div>
+                )}
+
+                {editingId !== wf.id && (
+                  <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
+                    {onRenameWorkflow && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startEditing(wf);
+                        }}
+                        className="p-2 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                        style={{ background: 'rgba(0,0,0,0.35)', color: 'white' }}
+                        title="Rename"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                    )}
+                    {onDeleteWorkflow && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDelete(wf.id, wf.name);
+                        }}
+                        disabled={deletingId === wf.id}
+                        className="p-2 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity disabled:opacity-60"
+                        style={{ background: 'rgba(0,0,0,0.35)', color: 'white' }}
+                        title="Delete"
+                      >
+                        {deletingId === wf.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-4 w-4" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div
+                className="relative z-10 px-4 py-3.5 flex flex-col gap-1.5"
+                style={{ borderTop: '1px solid var(--editor-border)' }}
+              >
+                {editingId === wf.id ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      className="flex-1 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2"
+                      style={{
+                        background: 'var(--editor-bg-secondary)',
+                        border: '1px solid var(--editor-border)',
+                        color: 'var(--editor-text-primary)',
+                      }}
+                      autoFocus
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleRename(wf.id);
+                        if (e.key === 'Escape') cancelEditing();
+                      }}
+                      disabled={renaming}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleRename(wf.id)}
+                      disabled={renaming || !editName.trim()}
+                      className="p-2 rounded-lg disabled:opacity-50"
+                      style={{ color: 'var(--editor-success)' }}
+                    >
+                      {renaming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelEditing}
+                      disabled={renaming}
+                      className="p-2 rounded-lg"
+                      style={{ color: 'var(--editor-text-muted)' }}
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-sm font-medium leading-snug line-clamp-2" style={{ color: 'var(--editor-text-primary)' }}>
+                    {wf.name || `Workflow ${wf.id.slice(0, 8)}`}
+                  </div>
+                )}
+
+                <div className="text-xs" style={{ color: 'var(--editor-text-muted)' }}>
+                  {new Date(wf.created_at).toLocaleDateString()} · {new Date(wf.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </div>
+
+                {editingId !== wf.id && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenWorkflow(wf.id)}
+                    className="mt-1.5 w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors duration-150"
+                    style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}
+                  >
+                    <Play className="h-3.5 w-3.5" /> Open
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowAll(v => !v)}
+          className="w-full px-4 py-2.5 rounded-xl text-xs font-medium transition-all duration-200 hover:opacity-80"
+          style={{
+            background: 'var(--editor-bg-secondary)',
+            border: '1px solid var(--editor-border)',
+            color: 'var(--editor-text-muted)',
+          }}
+        >
+          {showAll ? 'Show fewer workflows' : `Show ${hiddenCount} more workflow${hiddenCount === 1 ? '' : 's'}`}
+        </button>
+      )}
+    </div>
   );
 }

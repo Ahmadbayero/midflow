@@ -3,14 +3,15 @@ import { NextRequest, NextResponse } from 'next/server'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
 
 export async function GET(request: NextRequest) {
   try {
-    // Acquire token from Supabase cookie or Authorization header
+    // Acquire token from Authorization header first, then Supabase cookie.
+    // This avoids stale cookies overriding a fresher client token.
     const token =
-      request.cookies.get('sb-access-token')?.value ||
       request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '') ||
+      request.cookies.get('sb-access-token')?.value ||
       null
 
     const headers: Record<string, string> = {}

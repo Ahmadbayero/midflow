@@ -17,4 +17,26 @@ export const supabase = createClient(supabaseUrl || '', supabaseAnonKey || '', {
     autoRefreshToken: true,
     detectSessionInUrl: true,
   },
+  global: {
+    fetch: async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      try {
+        return await fetch(input, init)
+      } catch (error: any) {
+        const message = typeof error?.message === 'string' ? error.message.toLowerCase() : ''
+        const isNetworkError = message.includes('failed to fetch') || message.includes('networkerror') || message.includes('network error')
+        const offline = typeof window !== 'undefined' && !!(window.navigator && window.navigator.onLine === false)
+
+        if (offline || isNetworkError) {
+          const body = JSON.stringify({ error: 'offline', message: 'Network appears to be offline' })
+          return new Response(body, {
+            status: 503,
+            statusText: 'Service Unavailable',
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+
+        throw error
+      }
+    },
+  },
 })

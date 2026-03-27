@@ -6,12 +6,43 @@ import { v4 as uuidv4 } from 'uuid';
 import { useProjectStore } from './projectStore';
 import { useSelectionStore } from './selectionStore';
 
+type MediaKind = 'image' | 'video' | 'audio' | 'unknown';
+
+interface MediaVersion {
+  url: string;
+  file_path?: string;
+  serverFilePath?: string;
+  created_at: string;
+  source: string;
+}
+
+interface MediaVersionStack {
+  mediaId: string;
+  mediaKind: MediaKind;
+  versions: MediaVersion[];
+  activeIndex: number;
+}
+
+const inferMediaKind = (media?: MediaFile | null): MediaKind => {
+  try {
+    const raw = String((media as any)?.mime_type || (media as any)?.type || (media as any)?.file_type || '').toLowerCase();
+    if (raw.startsWith('image')) return 'image';
+    if (raw.startsWith('video')) return 'video';
+    if (raw.startsWith('audio')) return 'audio';
+    if (raw === 'image' || raw === 'video' || raw === 'audio') return raw as any;
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+};
+
 interface MediaState {
   currentMedia: MediaFile | null;
   processingResults: ProcessingResult[];
   currentResult: ProcessingResult | null;
   imageHistory: ProcessingResult[];
   selectionHistory: Record<string, SelectionArea[]>;
+  mediaVersionStacksById: Record<string, MediaVersionStack>;
   isUploading: boolean;
   isProcessing: boolean;
   error: string | null;
@@ -21,6 +52,10 @@ interface MediaState {
 interface MediaActions {
   uploadMedia: (file: File) => Promise<MediaFile>;
   setCurrentMedia: (media: MediaFile | null) => void;
+  ensureMediaVersionStack: (media: MediaFile) => void;
+  pushMediaVersion: (mediaId: string, version: Omit<MediaVersion, 'created_at'> & { created_at?: string }) => void;
+  undoMediaVersion: (mediaId: string) => MediaVersion | null;
+  getActiveMediaVersion: (mediaId: string) => MediaVersion | null;
   processMedia: (instruction: string, selections?: any[]) => Promise<ProcessingResult>;
   setCurrentResult: (result: ProcessingResult | null) => void;
   revertToResult: (resultId: string) => SelectionArea[];
@@ -36,6 +71,7 @@ export const useMediaStore = create<MediaState & MediaActions>()(
     currentResult: null,
     imageHistory: [],
     selectionHistory: {},
+    mediaVersionStacksById: {},
     isUploading: false,
     isProcessing: false,
     error: null,
@@ -108,7 +144,227 @@ export const useMediaStore = create<MediaState & MediaActions>()(
     },
 
     setCurrentMedia: (media: MediaFile | null) => {
-      set({ currentMedia: media });
+      set(state => {
+        state.currentMedia = media;
+        try {
+          const mid = media?.id;
+          if (!mid) return;
+
+          const existing = state.mediaVersionStacksById[mid];
+          if (!existing) {
+            const url = (media?.url || media?.file_path || '').toString();
+            if (!url) return;
+            state.mediaVersionStacksById[mid] = {
+              mediaId: mid,
+              mediaKind: inferMediaKind(media),
+              versions: [
+                {
+                  url,
+                  file_path: media?.file_path || url,
+                  serverFilePath: media?.serverFilePath,
+                  created_at: new Date().toISOString(),
+                  source: 'base',
+                },
+              ],
+              activeIndex: 0,
+            };
+            return;
+          }
+
+          const normalizeUrlKey = (u?: string): string => {
+            const raw = String(u || '').trim();
+            if (!raw) return '';
+            try {
+              if (raw.startsWith('http://') || raw.startsWith('https://')) {
+                return new URL(raw).pathname;
+              }
+            } catch {
+              // ignore parse errors
+            }
+            try {
+              const cutIdxQ = raw.indexOf('?');
+              const cutIdxH = raw.indexOf('#');
+              const cutIdx = cutIdxQ >= 0 && cutIdxH >= 0 ? Math.min(cutIdxQ, cutIdxH) : cutIdxQ >= 0 ? cutIdxQ : cutIdxH;
+              const base = cutIdx > 0 ? raw.slice(0, cutIdx) : raw;
+              if (base.startsWith('static://')) return `/static/${base.slice('static://'.length)}`;
+              if (base.startsWith('static/')) return `/static/${base.slice('static/'.length)}`;
+              return base;
+            } catch {
+              return raw;
+            }
+          };
+
+          const requestedUrl = normalizeUrlKey((media as any)?.url);
+          const requestedFile = normalizeUrlKey((media as any)?.file_path);
+          const requestedServerPath = normalizeUrlKey((media as any)?.serverFilePath);
+
+          let desiredIndex: number | null = null;
+          try {
+            if ((requestedServerPath || requestedUrl || requestedFile) && Array.isArray(existing.versions)) {
+              for (let i = 0; i < existing.versions.length; i++) {
+                const ver = existing.versions[i];
+                const vUrl = normalizeUrlKey((ver as any)?.url);
+                const vFile = normalizeUrlKey((ver as any)?.file_path);
+                const vServer = normalizeUrlKey((ver as any)?.serverFilePath);
+
+                if (requestedServerPath && vServer && requestedServerPath === vServer) {
+                  desiredIndex = i;
+                  break;
+                }
+                if (requestedUrl && vUrl && requestedUrl === vUrl) {
+                  desiredIndex = i;
+                  break;
+                }
+                if (requestedFile && vFile && requestedFile === vFile) {
+                  desiredIndex = i;
+                  break;
+                }
+                if (requestedUrl && vFile && requestedUrl === vFile) {
+                  desiredIndex = i;
+                  break;
+                }
+                if (requestedFile && vUrl && requestedFile === vUrl) {
+                  desiredIndex = i;
+                  break;
+                }
+              }
+            }
+          } catch {
+          }
+
+          const ai = desiredIndex !== null
+            ? desiredIndex
+            : Math.max(0, Math.min(existing.activeIndex, Math.max(0, existing.versions.length - 1)));
+          existing.activeIndex = ai;
+          const v = existing.versions[ai];
+          if (!v) return;
+          state.currentMedia = {
+            ...(media as any),
+            url: v.url || media?.url,
+            file_path: v.file_path || v.url || media?.file_path,
+            serverFilePath: v.serverFilePath || media?.serverFilePath,
+          } as any;
+        } catch {
+        }
+      });
+    },
+
+    ensureMediaVersionStack: (media: MediaFile) => {
+      set(state => {
+        try {
+          const mid = media?.id;
+          if (!mid) return;
+          if (state.mediaVersionStacksById[mid]) return;
+          const url = (media?.url || media?.file_path || '').toString();
+          if (!url) return;
+          state.mediaVersionStacksById[mid] = {
+            mediaId: mid,
+            mediaKind: inferMediaKind(media),
+            versions: [
+              {
+                url,
+                file_path: media?.file_path || url,
+                serverFilePath: media?.serverFilePath,
+                created_at: new Date().toISOString(),
+                source: 'base',
+              },
+            ],
+            activeIndex: 0,
+          };
+        } catch {
+        }
+      });
+    },
+
+    pushMediaVersion: (mediaId: string, version) => {
+      set(state => {
+        const mid = String(mediaId || '').trim();
+        if (!mid) return;
+        const vUrl = String((version as any)?.url || '').trim();
+        if (!vUrl) return;
+
+        let stack = state.mediaVersionStacksById[mid];
+        if (!stack) {
+          const cm = state.currentMedia && state.currentMedia.id === mid ? state.currentMedia : null;
+          const baseUrl = String((cm as any)?.url || (cm as any)?.file_path || '').trim();
+          stack = {
+            mediaId: mid,
+            mediaKind: inferMediaKind(cm),
+            versions: baseUrl
+              ? [
+                  {
+                    url: baseUrl,
+                    file_path: (cm as any)?.file_path || baseUrl,
+                    serverFilePath: (cm as any)?.serverFilePath,
+                    created_at: new Date().toISOString(),
+                    source: 'base',
+                  },
+                ]
+              : [],
+            activeIndex: 0,
+          };
+          state.mediaVersionStacksById[mid] = stack;
+        }
+
+        const next: MediaVersion = {
+          url: vUrl,
+          file_path: (version as any)?.file_path || vUrl,
+          serverFilePath: (version as any)?.serverFilePath,
+          created_at: (version as any)?.created_at || new Date().toISOString(),
+          source: String((version as any)?.source || 'edit'),
+        };
+
+        if (stack.activeIndex < stack.versions.length - 1) {
+          stack.versions = stack.versions.slice(0, stack.activeIndex + 1);
+        }
+        stack.versions.push(next);
+        stack.activeIndex = stack.versions.length - 1;
+
+        if (state.currentMedia && state.currentMedia.id === mid) {
+          state.currentMedia = {
+            ...(state.currentMedia as any),
+            url: next.url,
+            file_path: next.file_path || next.url,
+            serverFilePath: next.serverFilePath || (state.currentMedia as any).serverFilePath,
+          } as any;
+        }
+      });
+    },
+
+    undoMediaVersion: (mediaId: string) => {
+      const mid = String(mediaId || '').trim();
+      if (!mid) return null;
+      let out: MediaVersion | null = null;
+      set(state => {
+        const stack = state.mediaVersionStacksById[mid];
+        if (!stack || stack.versions.length <= 0) return;
+        if (stack.activeIndex <= 0) {
+          stack.activeIndex = 0;
+        } else {
+          stack.activeIndex = stack.activeIndex - 1;
+        }
+        const v = stack.versions[stack.activeIndex];
+        if (!v) return;
+        out = v;
+        if (state.currentMedia && state.currentMedia.id === mid) {
+          state.currentMedia = {
+            ...(state.currentMedia as any),
+            url: v.url,
+            file_path: v.file_path || v.url,
+            serverFilePath: v.serverFilePath || (state.currentMedia as any).serverFilePath,
+          } as any;
+        }
+      });
+      return out;
+    },
+
+    getActiveMediaVersion: (mediaId: string) => {
+      const mid = String(mediaId || '').trim();
+      if (!mid) return null;
+      const stack = get().mediaVersionStacksById[mid];
+      if (!stack || stack.versions.length <= 0) return null;
+      const ai = Math.max(0, Math.min(stack.activeIndex, Math.max(0, stack.versions.length - 1)));
+      return stack.versions[ai] || null;
     },
 
     processMedia: async (instruction: string, selections?: any[]) => {

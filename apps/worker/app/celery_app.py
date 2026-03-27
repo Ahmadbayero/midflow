@@ -29,6 +29,8 @@ celery_app = Celery(
         "app.tasks.ai",
         "app.tasks.vision",
         "app.tasks.image_gen",
+        "app.tasks.video_gen",
+        "app.tasks.voice_gen",
     ],
     task_cls=VerboseTask,
 )

@@ -2,7 +2,7 @@
 
 import React from 'react'
 import { BiSelection, BiSquare } from 'react-icons/bi';
-import { MdOutlineAutoFixHigh } from 'react-icons/md';
+import { MdCrop, MdOutlineAutoFixHigh } from 'react-icons/md';
 import { BsImages } from 'react-icons/bs'; // Added for Media button
 import { FiScissors } from 'react-icons/fi'; // Added for Cutout tool
 
@@ -20,8 +20,9 @@ const Toolbar: React.FC<ToolbarProps> = ({
   disabled = false 
 }) => {
   const tools = [
-    { id: 'select', icon: BiSelection, label: 'Select' },
-    { id: 'rectangle', icon: BiSquare, label: 'Rectangle' },
+    // { id: 'select', icon: BiSelection, label: 'Select' },
+    { id: 'rectangle', icon: BiSquare, label: 'Box' },
+    { id: 'crop', icon: MdCrop, label: 'Crop' },
     { id: 'object', icon: MdOutlineAutoFixHigh, label: 'Object' },
     // { id: 'cutout', icon: FiScissors, label: 'Cutout' }, // Added Cutout tool
     // Note: The 'media' button doesn't change the 'activeTool' state, it toggles a panel.
@@ -36,23 +37,23 @@ const Toolbar: React.FC<ToolbarProps> = ({
   };
 
   return (
-    <div className="h-full p-3 flex flex-col items-center justify-start pt-6 space-y-5">
+    <div className="h-full p-2 flex flex-col items-center justify-start pt-4 space-y-2">
       {/* Regular tools */}
       {tools.map((tool) => (
         <button
           key={tool.id}
           onClick={() => onToolChange(tool.id)}
           disabled={disabled}
-          className={`w-12 h-12 flex flex-col items-center justify-center rounded-lg transition-all duration-200 
+          className={`w-12 h-12 flex flex-col items-center justify-center rounded-xl transition-all duration-200 
             ${activeTool === tool.id 
-              ? 'bg-primary-600 text-white'
-              : 'text-gray-400 dark:text-gray-300 hover:bg-gray-800 dark:hover:bg-gray-800 hover:text-white'
+              ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-500/25'
+              : 'text-gray-400 hover:bg-white/[0.05] hover:text-white'
             } 
             ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
           title={tool.label}
         >
           <tool.icon className="h-5 w-5" />
-          <span className="text-[10px] mt-1 font-medium">{tool.label}</span>
+          <span className="text-[9px] mt-1 font-medium">{tool.label}</span>
         </button>
       ))}
 
@@ -62,13 +63,13 @@ const Toolbar: React.FC<ToolbarProps> = ({
           key={mediaButton.id}
           onClick={mediaButton.action}
           disabled={disabled}
-          className={`w-12 h-12 flex flex-col items-center justify-center rounded-lg transition-all duration-200 
-            text-gray-400 dark:text-gray-300 hover:bg-gray-800 dark:hover:bg-gray-800 hover:text-white 
+          className={`w-12 h-12 flex flex-col items-center justify-center rounded-xl transition-all duration-200 
+            text-gray-400 hover:bg-white/[0.05] hover:text-white 
             ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
           title={mediaButton.label}
         >
           <mediaButton.icon className="h-5 w-5" />
-          <span className="text-[10px] mt-1 font-medium">{mediaButton.label}</span>
+          <span className="text-[9px] mt-1 font-medium">{mediaButton.label}</span>
         </button>
       )}
     </div>

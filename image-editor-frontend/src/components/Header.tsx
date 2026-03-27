@@ -1,92 +1,437 @@
 'use client'
 
-import React from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { FiRefreshCw, FiHome, FiEdit3 } from 'react-icons/fi'
+import { FiRefreshCw, FiGrid, FiZap, FiMenu, FiX, FiUser, FiLogIn, FiLogOut, FiSun, FiMoon, FiChevronDown } from 'react-icons/fi'
 import { usePathname, useRouter } from 'next/navigation'
 import { useAuth } from '@/context/AuthProvider'
+import { useTheme } from 'next-themes'
+import { MANUAL_TOOL_PRESETS, createWorkflowFromManualTool, type ManualToolKind } from '@/services/workflowActions'
 
 interface HeaderProps {
   onReset: () => void
 }
 
+const PENDING_MANUAL_TOOL_KIND_KEY = 'pending_manual_tool_kind'
+
 const Header: React.FC<HeaderProps> = ({ onReset }) => {
   const pathname = usePathname();
   const isEditor = pathname === '/editor';
+  const isHome = pathname === '/';
+  const isWorkflowDetail = (() => {
+    const parts = (pathname || '').split('/').filter(Boolean);
+    return parts.length === 2 && parts[0] === 'workflows' && parts[1] !== 'new';
+  })();
   const { user, signOut, loading, isAnonymous } = useAuth();
+  const { resolvedTheme, setTheme } = useTheme();
   const router = useRouter();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
+  const [isCreatingToolWorkflow, setIsCreatingToolWorkflow] = useState(false);
+  const [themeMounted, setThemeMounted] = useState(false);
+  const currentTheme = themeMounted ? resolvedTheme : undefined;
+
+  useEffect(() => {
+    setThemeMounted(true);
+  }, []);
+
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(event.target as Node)) {
+        setToolsMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, []);
+
+  const handleCreateToolWorkflow = async (kind: ManualToolKind) => {
+    if (isCreatingToolWorkflow || loading) return;
+    setToolsMenuOpen(false);
+    setMobileToolsOpen(false);
+    setMobileMenuOpen(false);
+    setAccountMenuOpen(false);
+
+    if (!user || isAnonymous) {
+      try {
+        window.localStorage.setItem(PENDING_MANUAL_TOOL_KIND_KEY, kind);
+      } catch {}
+      const next = encodeURIComponent(pathname || '/');
+      router.push(`/auth?next=${next}`);
+      return;
+    }
+
+    setIsCreatingToolWorkflow(true);
+    try {
+      const saved = await createWorkflowFromManualTool(kind);
+      router.push(`/workflows/${saved.id}`);
+    } catch (error) {
+      const msg = (error as Error)?.message || 'Failed to create workflow from tool.';
+      if (/Authentication required/i.test(msg) || /401/.test(msg)) {
+        try {
+          window.localStorage.setItem(PENDING_MANUAL_TOOL_KIND_KEY, kind);
+        } catch {}
+        const next = encodeURIComponent(pathname || '/');
+        router.push(`/auth?next=${next}`);
+      } else {
+        alert(msg);
+      }
+    } finally {
+      setIsCreatingToolWorkflow(false);
+    }
+  };
   
   return (
-    <header className="w-full py-3 px-6 flex items-center justify-between bg-gray-900 text-gray-100 border-b border-gray-800 shadow-md transition-all duration-200">
-      <div className="flex items-center space-x-2">
-        <Link href="/" className="flex items-center">
-          <span className="sr-only">mediaFlow</span>
-          <div className="relative h-8 w-8 mr-3">
-            <div className="absolute inset-0 rounded-md bg-gray-700 flex items-center justify-center text-white font-bold">
-              <FiEdit3 className="h-5 w-5" />
-            </div>
+    <>
+    <header 
+      className={`w-full py-3 px-4 sm:px-6 flex items-center justify-between transition-all duration-300 ${
+        isHome ? 'bg-transparent absolute top-0 left-0 right-0 z-50' : 'backdrop-blur-2xl relative z-50'
+      }`}
+      style={!isHome ? {
+        background: 'color-mix(in srgb, var(--editor-bg-primary) 85%, transparent)',
+        borderBottom: '1px solid var(--editor-border)',
+      } : undefined}
+    >
+      <div className="flex items-center">
+        <Link href="/" className="flex items-center gap-2">
+          <span className="sr-only">MidFlow</span>
+          <div 
+            className="h-8 w-8 rounded-lg flex items-center justify-center"
+            style={{ background: 'linear-gradient(135deg, var(--editor-gradient-start), var(--editor-gradient-end))' }}
+          >
+            <FiZap className="h-4 w-4 text-white" />
           </div>
-          <h1 className="text-xl font-bold text-gray-100">mediaFlow</h1>
+          <span 
+            className="text-lg font-semibold"
+            style={{ color: 'var(--editor-text-primary)' }}
+          >
+            MidFlow
+          </span>
         </Link>
       </div>
       
-      <div className="flex items-center space-x-3">
-        <nav className="hidden md:flex items-center space-x-1">
-          <Link 
-            href="/"
-            className={`px-3 py-2 rounded-md text-sm font-medium transition-colors duration-150 flex items-center space-x-1
-            ${pathname === '/' ? 'bg-gray-800 text-white' : 'text-gray-300 hover:text-white hover:bg-gray-800'}`}
-          >
-            <FiHome className="h-4 w-4" />
-            <span>Home</span>
-          </Link>
-          {/* Show Dashboard only when user exists (signed-in or anonymous). Hide for new visitors. */}
+      {/* Desktop nav */}
+      <div className="hidden md:flex items-center gap-2">
+        <nav className="flex items-center gap-1 mr-2">
           {!loading && user && (
             <Link 
               href="/dashboard" 
-              className={`px-3 py-2 rounded-md text-sm font-medium transition-colors duration-150 flex items-center space-x-1
-              ${pathname === '/dashboard' ? 'bg-gray-800 text-white' : 'text-gray-300 hover:text-white hover:bg-gray-800'}`}
+              className="px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 flex items-center gap-2"
+              style={{
+                background: pathname === '/dashboard' ? 'var(--editor-accent-subtle)' : 'transparent',
+                color: pathname === '/dashboard' ? 'var(--editor-accent)' : 'var(--editor-text-muted)',
+              }}
             >
-              <FiEdit3 className="h-4 w-4" />
+              <FiGrid className="h-4 w-4" />
               <span>Dashboard</span>
             </Link>
           )}
-        </nav>
-        
-        {isEditor && (
-          <button 
-            onClick={onReset}
-            className="px-3 py-2 rounded-md bg-gray-800 text-gray-100 hover:bg-gray-700 transition-colors duration-200 text-sm font-medium flex items-center gap-2"
-          >
-            <FiRefreshCw className="h-4 w-4" />
-            <span className="hidden sm:inline">New Project</span>
-          </button>
-        )}
-        
-        {!loading && (!user || isAnonymous) && (
-          <Link
-            href="/auth"
-            className="px-3 py-2 rounded-md bg-gray-700 hover:bg-gray-600 text-white text-sm font-medium"
-          >
-            Sign in
-          </Link>
-        )}
-
-        {!loading && user && !isAnonymous && (
-          <div className="flex items-center gap-3">
-            <div className="px-3 py-2 text-sm text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-700 rounded-md">
-              {user.email}
+          {!isWorkflowDetail && (
+            <div className="relative" ref={toolsMenuRef}>
+              <button
+                type="button"
+                onClick={() => setToolsMenuOpen((prev) => !prev)}
+                className="px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 flex items-center gap-2"
+                style={{
+                  background: toolsMenuOpen ? 'var(--editor-accent-subtle)' : 'transparent',
+                  color: toolsMenuOpen ? 'var(--editor-accent)' : 'var(--editor-text-muted)',
+                }}
+              >
+                <span>Tools</span>
+                <FiChevronDown className="h-4 w-4" />
+              </button>
+              {toolsMenuOpen && (
+                <div
+                  className="absolute right-0 mt-2 rounded-xl z-[70] overflow-hidden"
+                  style={{
+                    width: 'min(720px, calc(100vw - 1rem))',
+                    maxHeight: 'min(560px, calc(100vh - 8rem))',
+                    background: 'var(--editor-bg-elevated)',
+                    border: '1px solid var(--editor-border)',
+                    boxShadow: '0 10px 25px var(--editor-shadow)',
+                  }}
+                >
+                  <div className="p-3 overflow-auto" style={{ maxHeight: 'min(560px, calc(100vh - 8rem))' }}>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {MANUAL_TOOL_PRESETS.map((tool) => (
+                        <button
+                          key={tool.kind}
+                          type="button"
+                          onClick={() => void handleCreateToolWorkflow(tool.kind)}
+                          disabled={isCreatingToolWorkflow}
+                          className="w-full px-3 py-2.5 text-left rounded-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                          style={{
+                            background: 'var(--editor-bg-secondary)',
+                            color: 'var(--editor-text-primary)',
+                            border: '1px solid var(--editor-border)',
+                          }}
+                          title={tool.description}
+                        >
+                          <div className="text-sm font-medium truncate">{tool.label}</div>
+                          <div className="text-[11px] line-clamp-2" style={{ color: 'var(--editor-text-muted)' }}>{tool.description}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
-            <button
-              onClick={async () => { await signOut(); router.push('/auth'); }}
-              className="px-3 py-2 rounded-md border border-gray-300 dark:border-gray-600 text-sm hover:bg-gray-100 dark:hover:bg-gray-700"
+          )}
+        </nav>
+
+        <div className="relative" ref={accountMenuRef}>
+          <button
+            type="button"
+            onClick={() => setAccountMenuOpen((prev) => !prev)}
+            className="p-2 rounded-lg transition-all duration-200 flex items-center justify-center"
+            style={{
+              background: 'var(--editor-bg-secondary)',
+              color: 'var(--editor-text-secondary)',
+              border: '1px solid var(--editor-border)',
+            }}
+            aria-label="Account menu"
+            title="Account"
+          >
+            <FiUser className="h-5 w-5" />
+          </button>
+
+          {accountMenuOpen && (
+            <div
+              className="absolute right-0 mt-2 w-72 rounded-xl z-[70] overflow-hidden"
+              style={{
+                background: 'var(--editor-bg-elevated)',
+                border: '1px solid var(--editor-border)',
+                boxShadow: '0 10px 25px var(--editor-shadow)',
+              }}
             >
-              Sign out
-            </button>
-          </div>
-        )}
+              <div className="px-4 py-3">
+                <div className="text-xs mb-1" style={{ color: 'var(--editor-text-muted)' }}>Signed in as</div>
+                <div className="text-sm font-medium truncate" style={{ color: 'var(--editor-text-primary)' }}>
+                  {!loading && user && !isAnonymous ? (user.email || 'Unknown') : 'Not signed in'}
+                </div>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--editor-border)' }} />
+
+              {isEditor && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onReset();
+                    setAccountMenuOpen(false);
+                  }}
+                  className="w-full px-4 py-3 flex items-center gap-3 text-sm transition-colors"
+                  style={{ color: 'var(--editor-text-primary)' }}
+                >
+                  <FiRefreshCw className="h-4 w-4" />
+                  <span className="font-medium">New Project</span>
+                </button>
+              )}
+
+              <div style={{ borderTop: '1px solid var(--editor-border)' }} />
+
+              {!loading && (!user || isAnonymous) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    router.push('/auth');
+                  }}
+                  className="w-full px-4 py-3 flex items-center gap-3 text-sm transition-colors"
+                  style={{ color: 'var(--editor-text-primary)' }}
+                >
+                  <FiLogIn className="h-4 w-4" />
+                  <span className="font-medium">Sign in</span>
+                </button>
+              )}
+
+              {!loading && user && !isAnonymous && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setAccountMenuOpen(false);
+                    await signOut();
+                    router.push('/auth');
+                  }}
+                  className="w-full px-4 py-3 flex items-center gap-3 text-sm transition-colors"
+                  style={{ color: 'var(--editor-text-primary)' }}
+                >
+                  <FiLogOut className="h-4 w-4" />
+                  <span className="font-medium">Sign out</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!currentTheme) return;
+                  setTheme(currentTheme === 'dark' ? 'light' : 'dark');
+                }}
+                className="w-full px-4 py-3 flex items-center gap-3 text-sm transition-colors"
+                style={{ color: 'var(--editor-text-primary)' }}
+              >
+                {currentTheme === 'dark' ? <FiMoon className="h-4 w-4" /> : <FiSun className="h-4 w-4" />}
+                <span className="font-medium">Theme</span>
+                <span className="ml-auto text-xs" style={{ color: 'var(--editor-text-muted)' }}>
+                  {currentTheme ? (currentTheme === 'dark' ? 'Dark' : 'Light') : ''}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Mobile hamburger */}
+      <div className="flex md:hidden items-center gap-2">
+        <button
+          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+          className="p-2 rounded-lg transition-colors"
+          style={{ color: 'var(--editor-text-primary)' }}
+        >
+          {mobileMenuOpen ? <FiX className="h-5 w-5" /> : <FiMenu className="h-5 w-5" />}
+        </button>
       </div>
     </header>
+
+    {/* Mobile menu overlay */}
+    {mobileMenuOpen && (
+      <div 
+        className="fixed inset-0 z-[60] md:hidden"
+        style={{ background: 'var(--editor-overlay)' }}
+        onClick={() => setMobileMenuOpen(false)}
+      >
+        <div 
+          className="absolute top-0 right-0 w-72 h-full p-6 flex flex-col gap-4 overflow-y-auto"
+          style={{ background: 'var(--editor-bg-primary)', borderLeft: '1px solid var(--editor-border)' }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between mb-4">
+            <span className="font-semibold" style={{ color: 'var(--editor-text-primary)' }}>Menu</span>
+            <button onClick={() => setMobileMenuOpen(false)} className="p-1" style={{ color: 'var(--editor-text-muted)' }}>
+              <FiX className="h-5 w-5" />
+            </button>
+          </div>
+
+          {!loading && user && (
+            <Link 
+              href="/dashboard"
+              onClick={() => setMobileMenuOpen(false)}
+              className="flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-colors"
+              style={{
+                background: pathname === '/dashboard' ? 'var(--editor-accent-subtle)' : 'var(--editor-bg-secondary)',
+                color: pathname === '/dashboard' ? 'var(--editor-accent)' : 'var(--editor-text-primary)',
+              }}
+            >
+              <FiGrid className="h-4 w-4" />
+              Dashboard
+            </Link>
+          )}
+
+          {!isWorkflowDetail && (
+            <div
+              className="rounded-lg"
+              style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}
+            >
+              <button
+                type="button"
+                onClick={() => setMobileToolsOpen((prev) => !prev)}
+                className="w-full flex items-center justify-between gap-3 px-4 py-3 text-sm font-medium transition-colors"
+                style={{ color: 'var(--editor-text-primary)' }}
+              >
+                <span>Tools</span>
+                <FiChevronDown className={`h-4 w-4 transition-transform ${mobileToolsOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {mobileToolsOpen && (
+                <div style={{ borderTop: '1px solid var(--editor-border)' }}>
+                  {MANUAL_TOOL_PRESETS.map((tool) => (
+                    <button
+                      key={tool.kind}
+                      type="button"
+                      onClick={() => void handleCreateToolWorkflow(tool.kind)}
+                      disabled={isCreatingToolWorkflow}
+                      className="w-full text-left px-4 py-2.5 text-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                      style={{ color: 'var(--editor-text-primary)' }}
+                      title={tool.description}
+                    >
+                      <div className="font-medium">{tool.label}</div>
+                      <div className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>{tool.description}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isEditor && (
+            <button 
+              onClick={() => { onReset(); setMobileMenuOpen(false); }}
+              className="flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-colors w-full text-left"
+              style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+            >
+              <FiRefreshCw className="h-4 w-4" />
+              New Project
+            </button>
+          )}
+
+          <div className="flex-1" />
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!currentTheme) return;
+              setTheme(currentTheme === 'dark' ? 'light' : 'dark');
+            }}
+            className="flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-colors"
+            style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+          >
+            {currentTheme === 'dark' ? <FiMoon className="h-4 w-4" /> : <FiSun className="h-4 w-4" />}
+            Theme
+            <span className="ml-auto text-xs" style={{ color: 'var(--editor-text-muted)' }}>
+              {currentTheme ? (currentTheme === 'dark' ? 'Dark' : 'Light') : ''}
+            </span>
+          </button>
+
+          {!loading && (!user || isAnonymous) && (
+            <Link
+              href="/auth"
+              onClick={() => setMobileMenuOpen(false)}
+              className="flex items-center justify-center px-4 py-3 rounded-lg text-sm font-medium transition-colors"
+              style={{ background: 'var(--editor-accent)', color: 'var(--editor-accent-text)' }}
+            >
+              Sign in
+            </Link>
+          )}
+
+          {!loading && user && !isAnonymous && (
+            <div className="space-y-2">
+              <div 
+                className="px-4 py-2 text-sm rounded-lg truncate"
+                style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-secondary)', border: '1px solid var(--editor-border)' }}
+              >
+                {user.email}
+              </div>
+              <button
+                onClick={async () => { await signOut(); router.push('/auth'); setMobileMenuOpen(false); }}
+                className="w-full px-4 py-2 rounded-lg text-sm transition-colors text-left"
+                style={{ color: 'var(--editor-text-muted)' }}
+              >
+                Sign out
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    )}
+    </>
   )
 }
 

@@ -5,30 +5,22 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthProvider';
 import { createWorkflowFromTask } from '@/services/workflowActions';
 import { QuotaModal } from '@/components/workflow/QuotaModal';
+import { GlowingEffect } from '@/components/ui/glowing-effect';
 import {
   Sparkles,
   ArrowRight,
-  Image,
-  Video,
   Wand2,
-  Scissors
+  Eraser,
+  Video,
+  Image
 } from 'lucide-react';
 
 export const TaskInputForm = () => {
   const router = useRouter();
-  const { session, signInAnonymously } = useAuth();
+  const { session } = useAuth();
   const [userTask, setUserTask] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [guestTrialUsed, setGuestTrialUsed] = useState(false);
   const [quotaModal, setQuotaModal] = useState<{ visible: boolean; title: string; message: string; showSignIn: boolean; showBuy: boolean }>({ visible: false, title: '', message: '', showSignIn: false, showBuy: false });
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        setGuestTrialUsed(localStorage.getItem('guest_trial_used') === '1');
-      } catch {}
-    }
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,25 +30,12 @@ export const TaskInputForm = () => {
     setIsSubmitting(true);
 
     try {
-      // If no session, attempt anonymous sign-in once; otherwise redirect to auth
+      // If no session, redirect to auth
       if (!session) {
-        if (!guestTrialUsed) {
-          const res = await signInAnonymously();
-          if (res?.error) {
-            alert(res.error);
-            setIsSubmitting(false);
-            return;
-          }
-          try {
-            localStorage.setItem('guest_trial_used', '1');
-          } catch {}
-          setGuestTrialUsed(true);
-        } else {
-          const next = encodeURIComponent('/');
-          router.push(`/auth?next=${next}`);
-          setIsSubmitting(false);
-          return;
-        }
+        const next = encodeURIComponent('/');
+        router.push(`/auth?next=${next}`);
+        setIsSubmitting(false);
+        return;
       }
 
       // Create workflow then navigate
@@ -86,94 +65,108 @@ export const TaskInputForm = () => {
     }
   };
 
-  const onGuestTrialClick = async () => {
-    if (guestTrialUsed) {
-      const next = encodeURIComponent('/');
-      router.push(`/auth?next=${next}`);
-      return;
+  const onGuestTrialClick = () => {
+    const task = userTask.trim();
+    if (task) {
+      try {
+        localStorage.setItem('pending_task_request', task);
+      } catch {}
     }
-    const res = await signInAnonymously();
-    if (res?.error) {
-      alert(res.error);
-      return;
-    }
-    try {
-      localStorage.setItem('guest_trial_used', '1');
-    } catch {}
-    setGuestTrialUsed(true);
+    const next = encodeURIComponent('/');
+    router.push(`/auth?next=${next}`);
   };
 
   const examplePrompts = [
-    { icon: Image, text: "Remove background from product photos" },
-    { icon: Video, text: "Blur faces in video footage" },
-    { icon: Wand2, text: "Add watermark to all images" },
-    { icon: Scissors, text: "Crop videos to Instagram format" },
+    { icon: Eraser, text: "Remove backgrounds and upscale my product photos" },
+    { icon: Video, text: "Turn my images into a vertical story reel" },
+    { icon: Wand2, text: "Generate images and create a video slideshow" },
+    { icon: Image, text: "Enhance my photos and add motion effects" },
   ];
 
   return (
     <>
     <div className="w-full max-w-3xl mx-auto">
       <form onSubmit={handleSubmit} className="relative">
-        <div className="relative bg-white dark:bg-gray-800 rounded-2xl shadow-xl border border-gray-200 dark:border-gray-700">
-          <div className="flex items-center p-4 md:p-6">
-            <Sparkles className="w-6 h-6 text-indigo-500 mr-3 flex-shrink-0" />
-            <input
-              type="text"
+        <div 
+          className="relative rounded-xl overflow-hidden"
+          style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}
+        >
+          <GlowingEffect
+            spread={34}
+            proximity={78}
+            inactiveZone={0.14}
+            borderWidth={2}
+            movementDuration={0.22}
+          />
+          <div className="flex items-center p-4">
+            <textarea
               value={userTask}
-              onChange={(e) => setUserTask(e.target.value)}
-              placeholder="Describe what you want to do with your media..."
-              className="flex-1 bg-transparent text-lg md:text-xl text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none"
+              onChange={(e) => {
+                setUserTask(e.target.value);
+                // Auto-resize
+                e.target.style.height = 'auto';
+                e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px';
+              }}
+              placeholder="Tell me what you want to create in details"
+              className="flex-1 bg-transparent text-lg focus:outline-none resize-none min-h-[28px] max-h-[120px]"
+              style={{ color: 'var(--editor-text-primary)' }}
               autoComplete="off"
               disabled={isSubmitting}
+              rows={1}
             />
             {session ? (
               <button
                 type="submit"
-                className={`ml-3 p-3 rounded-xl transition-all duration-200 ${
-                  userTask.trim() && !isSubmitting
-                    ? 'bg-indigo-500 hover:bg-indigo-600 text-white shadow-lg hover:shadow-xl'
-                    : 'bg-gray-100 dark:bg-gray-700 text-gray-400 cursor-not-allowed'
-                }`}
+                className="ml-4 px-5 py-2.5 rounded-lg font-medium transition-colors flex items-center gap-2 shrink-0"
+                style={{
+                  background: userTask.trim() && !isSubmitting 
+                    ? 'var(--editor-accent)'
+                    : 'var(--editor-bg-tertiary)',
+                  color: userTask.trim() && !isSubmitting ? 'var(--editor-accent-text)' : 'var(--editor-text-muted)',
+                  cursor: !userTask.trim() || isSubmitting ? 'not-allowed' : 'pointer',
+                }}
                 disabled={!userTask.trim() || isSubmitting}
               >
                 {isSubmitting ? (
-                  <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                 ) : (
-                  <ArrowRight className="w-5 h-5" />
+                  <>
+                    <span>Create</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
                 )}
               </button>
             ) : (
               <button
                 type="button"
                 onClick={onGuestTrialClick}
-                className={`ml-3 px-4 py-2 rounded-lg text-sm font-medium transition-colors
-                  ${guestTrialUsed
-                    ? 'bg-gray-200 dark:bg-gray-700 text-gray-500 hover:bg-gray-200 cursor-pointer'
-                    : 'bg-emerald-500 hover:bg-emerald-600 text-white'}
-                `}
+                className="ml-4 px-5 py-2.5 rounded-lg font-medium transition-colors shrink-0"
+                style={{
+                  background: 'var(--editor-accent)',
+                  color: 'var(--editor-accent-text)',
+                }}
               >
-                {guestTrialUsed ? 'Guest trial used — Sign in to continue' : 'Try for free'}
+                Start for free
               </button>
             )}
           </div>
         </div>
       </form>
       
-      {/* Example prompts */}
-      <div className="mt-8 grid grid-cols-2 md:grid-cols-4 gap-3">
+      {/* Example prompts
+      <div className="mt-6 flex flex-wrap justify-center gap-2">
         {examplePrompts.map((prompt, index) => (
           <button
             key={index}
             onClick={() => setUserTask(prompt.text)}
-            className="group flex items-center gap-2 p-3 bg-gray-50 dark:bg-gray-800 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors text-left"
+            className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm transition-colors"
+            style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-muted)' }}
           >
-            <prompt.icon className="w-4 h-4 text-gray-400 group-hover:text-indigo-500 flex-shrink-0" />
-            <span className="text-sm text-gray-600 dark:text-gray-400 group-hover:text-gray-900 dark:group-hover:text-white">
-              {prompt.text}
-            </span>
+            <prompt.icon className="w-3.5 h-3.5" style={{ color: 'var(--editor-text-muted)' }} />
+            <span>{prompt.text}</span>
           </button>
         ))}
-      </div>
+      </div> */}
     </div>
     <QuotaModal
       visible={quotaModal.visible}

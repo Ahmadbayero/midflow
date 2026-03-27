@@ -1,8 +1,6 @@
 'use client'
 
 import React from 'react'
-import { Button } from '@/components/ui/button'
-import { LoaderIcon, ChevronDownIcon, PlusIcon } from 'lucide-react'
 
 export type WorkflowAction = 'create' | 'refine'
 
@@ -13,8 +11,10 @@ type Props = {
   isDropdownOpen: boolean
   isLoading: boolean
   isSaving: boolean
+  isClearing?: boolean
   stepsCount: number
   hasExecuted?: boolean
+  hasUnsavedChanges?: boolean
   saveError?: string | null
   saveMessage?: string | null
   dropdownRef: React.RefObject<HTMLDivElement | null> | React.MutableRefObject<HTMLDivElement | null>
@@ -23,105 +23,92 @@ type Props = {
   onToggleDropdown: () => void
   onSelectAction: (action: WorkflowAction) => void
   onSave: () => void
+  onClearData: () => void
+  onUpdateTemplate?: () => void
 }
 
 export default function WorkflowControls(props: Props) {
   const {
-    currentRequest,
     initialRequest,
-    workflowAction,
-    isDropdownOpen,
-    isLoading,
     isSaving,
+    isClearing,
     stepsCount,
-    hasExecuted = false,
+    hasUnsavedChanges,
     saveError,
     saveMessage,
-    dropdownRef,
-    onChangeRequest,
-    onPrimaryAction,
-    onToggleDropdown,
-    onSelectAction,
     onSave,
+    onClearData,
   } = props
 
-  const primaryDisabled = isLoading || !currentRequest.trim() || (workflowAction === 'refine' && stepsCount === 0)
-  const isRegenerating = isLoading && currentRequest !== initialRequest
+  const hasSteps = stepsCount > 0
 
   return (
-    <div className="mb-8">
-      <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 mb-3">Your Workflow Plan</h2>
-      <div className="flex items-center gap-2 p-1.5 bg-gray-900/60 border border-gray-800 rounded-xl shadow-sm" ref={dropdownRef}>
-        <input
-          type="text"
-          value={currentRequest}
-          onChange={(e) => onChangeRequest(e.target.value)}
-          onKeyPress={(e) => e.key === 'Enter' && onPrimaryAction()}
-          placeholder={workflowAction === 'create' ? 'Describe a new task...' : 'Describe how to refine the current workflow...'}
-          className="flex-grow py-3 px-4 bg-transparent text-md text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-0 border-0 placeholder:text-gray-400 dark:placeholder:text-gray-500 placeholder:italic"
-          disabled={isLoading}
-        />
-        <div className="relative flex items-center rounded-lg shadow-md bg-gray-700 hover:bg-gray-600 disabled:opacity-70 transition-colors duration-150">
-          <Button
-            onClick={onPrimaryAction}
-            disabled={primaryDisabled}
-            className="p-3 text-white rounded-l-md rounded-r-none bg-transparent hover:bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 h-full"
-            aria-label={workflowAction === 'create' ? 'Generate new workflow plan' : 'Refine current workflow plan'}
-          >
-            {isRegenerating ? (
-              <LoaderIcon size={20} className="animate-spin" />
-            ) : (
-              workflowAction === 'create' ? 'Create' : 'Refine'
-            )}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled={isLoading}
-            onClick={onToggleDropdown}
-            className="p-3 text-white rounded-r-md rounded-l-none border-l border-gray-600 hover:bg-gray-600/80 bg-transparent hover:bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 h-full"
-            aria-label="Select workflow action"
-          >
-            <ChevronDownIcon size={20} />
-          </Button>
-          {isDropdownOpen && (
-            <div className="absolute top-full right-0 mt-2 w-64 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-md shadow-lg z-20">
-              <button
-                onClick={() => onSelectAction('create')}
-                className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center"
-              >
-                <PlusIcon className="mr-2 h-4 w-4" /> Create New Workflow
-              </button>
-              <button
-                onClick={() => onSelectAction('refine')}
-                disabled={stepsCount === 0}
-                title={hasExecuted ? 'Refining after execution will restart and you will lose progress.' : undefined}
-                className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <LoaderIcon className="mr-2 h-4 w-4" /> Refine Current Workflow
-              </button>
-            </div>
-          )}
-        </div>
-        <Button
-          variant="outline"
-          onClick={onSave}
-          disabled={isSaving || isLoading || stepsCount === 0}
-          className="ml-1"
-        >
-          {isSaving ? (
-            <span className="flex items-center"><LoaderIcon size={16} className="animate-spin mr-2" />Saving…</span>
-          ) : (
-            'Save Workflow'
-          )}
-        </Button>
+    <div className="mb-6 flex items-center justify-between gap-4">
+      <div className="min-w-0">
+        <h2 className="text-base font-medium truncate" style={{ color: 'var(--editor-text-secondary)' }}>
+          {initialRequest || 'Untitled Workflow'}
+        </h2>
       </div>
-      {saveError && (
-        <div className="mt-2 text-sm text-red-600 dark:text-red-400">{saveError}</div>
-      )}
-      {saveMessage && (
-        <div className="mt-2 text-sm text-green-600 dark:text-green-400">{saveMessage}</div>
-      )}
+      <div className="flex items-center gap-3 text-xs">
+        {saveError && (
+          <span className="whitespace-nowrap max-w-xs truncate" style={{ color: 'var(--editor-error)' }}>
+            {saveError}
+          </span>
+        )}
+        {!saveError && saveMessage && (
+          <span className="whitespace-nowrap max-w-xs truncate" style={{ color: 'var(--editor-success)' }}>
+            {saveMessage}
+          </span>
+        )}
+        {isSaving && !saveMessage && !saveError && (
+          <span className="whitespace-nowrap" style={{ color: 'var(--editor-text-muted)' }}>Saving…</span>
+        )}
+        {/* <button
+          type="button"
+          onClick={onSave}
+          disabled={isSaving || !hasSteps}
+          className="inline-flex items-center px-3 py-1.5 rounded-md text-xs font-medium transition-colors"
+          style={{
+            background: isSaving || !hasSteps ? 'var(--editor-bg-tertiary)' : 'var(--editor-accent)',
+            border: `1px solid ${isSaving || !hasSteps ? 'var(--editor-border)' : 'var(--editor-accent)'}`,
+            color: isSaving || !hasSteps ? 'var(--editor-text-muted)' : 'white',
+            cursor: isSaving || !hasSteps ? 'not-allowed' : 'pointer',
+          }}
+        >
+          {isSaving ? 'Saving…' : 'Save workflow data'}
+        </button>
+        <button
+          type="button"
+          onClick={onClearData}
+          disabled={isClearing || !hasSteps}
+          className="inline-flex items-center px-3 py-1.5 rounded-md text-xs font-medium transition-colors"
+          style={{
+            background: 'var(--editor-bg-tertiary)',
+            border: '1px solid var(--editor-border)',
+            color: isClearing || !hasSteps ? 'var(--editor-text-muted)' : 'var(--editor-text-secondary)',
+            cursor: isClearing || !hasSteps ? 'not-allowed' : 'pointer',
+          }}
+        >
+          {isClearing ? 'Clearing…' : 'Clear data'}
+        </button> */}
+        {/*
+        {onUpdateTemplate && (
+          <button
+            type="button"
+            onClick={onUpdateTemplate}
+            className="inline-flex items-center px-3 py-1.5 rounded-md text-xs font-medium transition-colors"
+            style={{
+              background: 'var(--editor-bg-tertiary)',
+              border: '1px solid var(--editor-error)', // Red border to indicate dangerous/dev action
+              color: 'var(--editor-error)',
+              cursor: 'pointer',
+            }}
+          >
+            Update Template (Dev)
+          </button>
+        )}
+        */}
+      </div>
     </div>
   )
 }

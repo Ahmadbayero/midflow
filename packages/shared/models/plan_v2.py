@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Annotated
 from pydantic import BaseModel, Field, ConfigDict
 
 
@@ -26,6 +26,9 @@ class ResolverExpr(BaseModel):
 
 
 class Node(BaseModel):
+    # Allow extra fields so that if a node is ever parsed as the generic base
+    # type, we still retain attributes like `tool` and `params`.
+    model_config = ConfigDict(extra="allow")
     id: str
     type: Literal["tool", "scatter", "gather", "condition", "map", "reduce", "export"]
     # Optional metadata bag (e.g., { "ui_step_id": "step_6_remove_backgrounds" })
@@ -78,8 +81,17 @@ class ExportNode(Node):
     params: Dict[str, Any] = Field(default_factory=dict)
 
 
+# Discriminated union over node subclasses based on the "type" field. This
+# ensures that objects with e.g. type="tool" are instantiated as ToolNode,
+# not the generic Node, so fields like `tool` and `params` are preserved.
+GraphNode = Annotated[
+    ToolNode | ScatterNode | GatherNode | ConditionNode | ExportNode,
+    Field(discriminator="type"),
+]
+
+
 class Graph(BaseModel):
-    nodes: List[Node | ToolNode | ScatterNode | GatherNode | ConditionNode | ExportNode]
+    nodes: List[GraphNode]
     edges: List[Edge] = Field(default_factory=list)
 
 

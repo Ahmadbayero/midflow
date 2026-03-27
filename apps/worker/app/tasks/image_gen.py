@@ -3,8 +3,15 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 import os
 import logging
+import uuid
+import mimetypes
+from urllib.parse import urlparse
+
+import requests
 
 from app.celery_app import celery_app
+from ai.utils.image_loader import ensure_local_path
+from ai.utils.image_loader import resolve_supabase_url
 
 logger = logging.getLogger(__name__)
 
@@ -13,6 +20,10 @@ def _to_abs(path: str) -> str:
     """Convert /static/... or static/... into absolute path under STATIC_ROOT, else return as-is if absolute.
     """
     if not isinstance(path, str):
+        return path
+    if path.startswith("http://") or path.startswith("https://"):
+        return path
+    if path.startswith("/storage/v1/") or path.startswith("storage/v1/"):
         return path
     static_root = os.getenv("STATIC_ROOT", "/static")
     # Handle static scheme used by orchestrator/frontend
@@ -29,6 +40,68 @@ def _to_abs(path: str) -> str:
         return path
     # default to relative to STATIC_ROOT
     return os.path.join(static_root, path)
+
+
+def _safe_image_suffix(path_or_url: Optional[str], default: str = ".png") -> str:
+    """Return a safe image suffix for temporary downloads.
+
+    Signed URLs often include query tokens containing dots, which can confuse
+    naive ``splitext`` handling. We parse only the URL path and allow known
+    image extensions to keep temp filenames valid and stable.
+    """
+    try:
+        raw = str(path_or_url or "")
+        if not raw:
+            return default
+        if raw.startswith("http://") or raw.startswith("https://"):
+            raw = urlparse(raw).path or ""
+        ext = os.path.splitext(raw)[1].lower().strip()
+        if ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}:
+            return ext
+    except Exception:
+        pass
+    return default
+
+
+def _upload_and_get_url(
+    file_path: str,
+    *,
+    owner_id: Optional[str],
+    workflow_id: Optional[str],
+    step_id: Optional[str],
+) -> Optional[str]:
+    bucket = (os.getenv("SUPABASE_STORAGE_BUCKET") or "").strip() or None
+    supabase_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/") or None
+    supabase_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or "").strip() or None
+    if not bucket or not supabase_url or not supabase_key:
+        return None
+    try:
+        fname = os.path.basename(file_path)
+        uid = str(owner_id or "").replace("/", "-")
+        wid = str(workflow_id or "").replace("/", "-")
+        sid = str(step_id or "").replace("/", "-")
+        key = (
+            f"users/{uid}/workflows/{wid}/steps/{sid}/{uuid.uuid4().hex}_{fname}"
+            if (uid and wid and sid)
+            else f"uploads/{uuid.uuid4().hex}_{fname}"
+        )
+
+        url = f"{supabase_url}/storage/v1/object/{bucket}/{key}"
+        ctype = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
+        headers = {
+            "Authorization": f"Bearer {supabase_key}",
+            "Content-Type": ctype,
+            "x-upsert": "true",
+        }
+        with open(file_path, "rb") as f:
+            resp = requests.put(url, data=f, headers=headers, timeout=120)
+        if resp.status_code not in (200, 201):
+            return None
+
+        signed = resolve_supabase_url(f"/storage/v1/object/sign/{bucket}/{key}")
+        return signed
+    except Exception:
+        return None
 
 
 @celery_app.task(name="tasks.image_gen_inpaint_batch")
@@ -48,17 +121,21 @@ def image_gen_inpaint_batch_task(
     Saves generated images to the specified output paths and returns a list of output paths.
     """
     try:
-        if provider_id != "replicate":
+        prov = (provider_id or "").strip().lower()
+        if prov == "replicate":
+            # Block disabled models explicitly to avoid confusing 404s from provider
+            base_model = str(model_id or "").split(":")[0].strip().lower()
+            if base_model in {"fermatresearch/magic-image-refiner", "batouresearch/magic-image-refiner"}:
+                raise RuntimeError("The selected model 'magic-image-refiner' is disabled in this app.")
+
+            from ai.vision.providers.replicate import generate_inpaint_result  # lazy import
+        elif prov == "atlascloud":
+            from ai.vision.providers.atlascloud import generate_inpaint_result  # lazy import
+        else:
             raise RuntimeError(f"Unsupported provider: {provider_id}")
 
-        # Block disabled models explicitly to avoid confusing 404s from provider
-        base_model = str(model_id or "").split(":")[0].strip().lower()
-        if base_model in {"fermatresearch/magic-image-refiner", "batouresearch/magic-image-refiner"}:
-            raise RuntimeError("The selected model 'magic-image-refiner' is disabled in this app.")
-
-        from ai.vision.providers.replicate import generate_inpaint  # lazy import
-
         output_paths: List[str] = []
+        cleanup_paths: List[str] = []
         for it in items or []:
             # Accept both *_path and *_uri variants
             raw_img = it.get("image_path") or it.get("image_uri")
@@ -76,18 +153,40 @@ def image_gen_inpaint_batch_task(
             it_prompt = it.get("prompt") or prompt
             it_options = it.get("options") or options or {}
 
-            # Run provider
-            data = generate_inpaint(
-                model_id=model_id,
-                image_path=img_path,
-                mask_paths=[_to_abs(m) for m in mask_paths] if mask_paths else None,
-                prompt=it_prompt,
-                options=it_options,
-            )
-            # Write bytes to disk
-            with open(out_path, "wb") as f:
-                f.write(data)
-            output_paths.append(out_path)
+            # Support multiple prompts (newline-separated)
+            raw_prompt = (it_prompt or "").strip()
+            sub_prompts = [p.strip() for p in raw_prompt.split('\n') if p.strip()]
+            if not sub_prompts:
+                # If no prompt, treat as single empty prompt (for inpaint this might be valid for some models?)
+                sub_prompts = [""]
+            
+            for i, sub_p in enumerate(sub_prompts):
+                 # Determine output path for this sub-prompt
+                if i == 0:
+                    current_out_path = out_path
+                else:
+                    # Append suffix for subsequent prompts: path/to/image.png -> path/to/image_i.png
+                    root, ext = os.path.splitext(out_path)
+                    current_out_path = f"{root}_{i}{ext}"
+
+                # Run provider
+                res = generate_inpaint_result(
+                    model_id=model_id,
+                    image_path=img_path,
+                    mask_paths=[_to_abs(m) for m in mask_paths] if mask_paths else None,
+                    prompt=sub_p,
+                    options=it_options,
+                )
+                data = res.get("bytes") if isinstance(res, dict) else None
+                url = res.get("url") if isinstance(res, dict) else None
+                if data is not None:
+                    with open(current_out_path, "wb") as f:
+                        f.write(data)
+                    output_paths.append(current_out_path)
+                elif isinstance(url, str) and url:
+                    output_paths.append(url)
+                else:
+                    raise RuntimeError("Replicate output did not contain an image URL or bytes")
 
         return {
             "success": True,
@@ -105,6 +204,370 @@ def image_gen_inpaint_batch_task(
         }
 
 
+@celery_app.task(name="tasks.image_gen_blend_images_batch")
+def image_gen_blend_images_batch_task(
+    *,
+    provider_id: str,
+    model_id: str,
+    prompt: Optional[str] = None,
+    options: Optional[Dict[str, Any]] = None,
+    items: List[Dict[str, Any]],  # {image_uris: [uri, ...], output_path|output_uri, prompt?}
+    owner_id: Optional[str] = None,
+    workflow_id: Optional[str] = None,
+    step_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Blend two or more reference images into a single output via a multi-image capable model.
+
+    Models like Seedream-4 or Nano Banana can accept multiple image inputs (e.g. an array field
+    such as `images`). This task resolves static URIs to absolute filesystem paths and delegates
+    to the Replicate provider helper for the actual API call.
+    """
+    logger.info(
+        "[tasks.image_gen_blend_images_batch] Called with provider=%s model=%s items=%d",
+        provider_id,
+        model_id,
+        len(items or []),
+    )
+    try:
+        if provider_id == "replicate":
+            from ai.vision.providers.replicate import generate_multi_image_blend  # lazy import
+        elif provider_id == "atlascloud":
+            from ai.vision.providers.atlascloud import generate_multi_image_blend  # lazy import
+        else:
+            raise RuntimeError(f"Unsupported provider: {provider_id}")
+
+        output_paths: List[str] = []
+        cleanup_paths: List[str] = []
+
+        for it in items or []:
+            raw_out = it.get("output_path") or it.get("output_uri")
+            if not raw_out:
+                raise RuntimeError("Missing output path for blend item")
+            out_path = _to_abs(raw_out)
+            out_dir = os.path.dirname(out_path)
+            if out_dir and not os.path.exists(out_dir):
+                os.makedirs(out_dir, exist_ok=True)
+
+            # Resolve input images
+            raw_uris = it.get("image_uris") or []
+            if not isinstance(raw_uris, list) or not raw_uris:
+                raise RuntimeError("image_uris must be a non-empty list for blend item")
+            image_paths: List[str] = []
+            for u in raw_uris:
+                if not isinstance(u, str) or not u:
+                    continue
+                # Allow remote/Supabase URLs by resolving them to local temp files
+                # similar to how video_gen_image_to_video_batch_task handles init images.
+                try:
+                    # Derive a reasonable suffix from the URL/path, stripping query params.
+                    base = str(u).split("?", 1)[0]
+                    suffix = os.path.splitext(base)[1] or ".png"
+                except Exception:
+                    suffix = ".png"
+                try:
+                    p = _to_abs(u)
+                    p = ensure_local_path(p, suffix=suffix)
+                except Exception:
+                    # Best-effort fallback: use absolute resolution only; provider helper
+                    # will surface a clearer error if it cannot be opened.
+                    p = _to_abs(u)
+                image_paths.append(p)
+            if not image_paths:
+                raise RuntimeError("No valid image URIs provided for blend item")
+
+            raw_prompt = (it.get("prompt") or prompt or "").strip()
+            if not raw_prompt:
+                raise RuntimeError("Missing prompt for blend item")
+            it_options = it.get("options") or options or {}
+
+            # Support multiple prompts (newline-separated) similar to inpaint/text-to-image
+            sub_prompts = [p.strip() for p in raw_prompt.split("\n") if p.strip()]
+            if not sub_prompts:
+                sub_prompts = [raw_prompt]
+
+            for idx, sub_p in enumerate(sub_prompts):
+                if idx == 0:
+                    current_out_path = out_path
+                else:
+                    root, ext = os.path.splitext(out_path)
+                    current_out_path = f"{root}_{idx}{ext}"
+
+                data = generate_multi_image_blend(
+                    model_id=model_id,
+                    image_paths=image_paths,
+                    prompt=sub_p,
+                    options=it_options,
+                )
+                with open(current_out_path, "wb") as f:
+                    f.write(data)
+                uploaded_url = _upload_and_get_url(current_out_path, owner_id=owner_id, workflow_id=workflow_id, step_id=step_id)
+                if uploaded_url:
+                    output_paths.append(uploaded_url)
+                    cleanup_paths.append(current_out_path)
+                else:
+                    output_paths.append(current_out_path)
+
+        for p in cleanup_paths:
+            try:
+                if isinstance(p, str) and os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
+
+        return {
+            "success": True,
+            "output_paths": output_paths,
+            "workflow_id": workflow_id,
+            "step_id": step_id,
+        }
+    except Exception as e:
+        logger.exception("[tasks.image_gen_blend_images_batch] error: %s", e)
+        return {
+            "success": False,
+            "error": str(e),
+            "workflow_id": workflow_id,
+            "step_id": step_id,
+        }
+
+
+@celery_app.task(name="tasks.image_gen_text_to_image_sequential")
+def image_gen_text_to_image_sequential_task(
+    *,
+    provider_id: str,
+    model_id: str,
+    prompt: Optional[str] = None,
+    options: Optional[Dict[str, Any]] = None,
+    items: List[Dict[str, Any]],  # {output_path|output_uri, prompt?, init_image_path?|init_image_uri?, init_from_prev?, init_from_index?}
+    owner_id: Optional[str] = None,
+    workflow_id: Optional[str] = None,
+    step_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Run text-to-image sequentially where later items may depend on previous outputs.
+
+    Each item can specify:
+      - prompt (falls back to global prompt)
+      - init_image_path/init_image_uri (explicit)
+      - init_from_prev: bool (if true for i>0, uses previous item's output)
+      - init_from_index: int (0-based index to use as init)
+    """
+    logger.info("[tasks.image_gen_text_to_image_sequential] Called with provider=%s model=%s prompt=%s items=%d",
+                provider_id, model_id, prompt[:50] if prompt else None, len(items or []))
+    for idx, it in enumerate(items or []):
+        logger.info("[tasks.image_gen_text_to_image_sequential] Item[%d]: output=%s prompt=%s init_image=%s",
+                    idx, it.get("output_uri") or it.get("output_path"), 
+                    (it.get("prompt") or prompt or "")[:50],
+                    it.get("init_image_uri") or it.get("init_image_path"))
+
+    # Expand multi-line global prompts into multiple sequential items when we
+    # have a single base item and no explicit per-item prompts.
+    try:
+        base_prompt = prompt or ""
+        lines: List[str] = []
+        if isinstance(base_prompt, str):
+            lines = [ln.strip() for ln in base_prompt.splitlines() if ln.strip()]
+
+        if lines and len(lines) > 1 and isinstance(items, list) and len(items) == 1:
+            base_item = dict(items[0] or {})
+            if not base_item.get("prompt"):
+                base_out = base_item.get("output_path") or base_item.get("output_uri")
+
+                def _bump_out(u: str, idx: int) -> str:
+                    try:
+                        root, ext = os.path.splitext(u)
+                        if not ext:
+                            return f"{u}_{idx}"
+                        return f"{root}_{idx}{ext}"
+                    except Exception:
+                        return u
+
+                new_items: List[Dict[str, Any]] = []
+                for idx, line in enumerate(lines):
+                    it = dict(base_item)
+                    it["prompt"] = line
+
+                    if idx > 0:
+                        # For later items, drop any explicit init image and
+                        # chain from the previous output instead.
+                        for k in ("init_image_uri", "init_image_path", "image_path"):
+                            it.pop(k, None)
+                        it["init_from_prev"] = True
+
+                    if isinstance(base_out, str) and base_out:
+                        # Respect whether the adapter populated output_path vs output_uri.
+                        key = "output_path" if "output_path" in it else "output_uri"
+                        it[key] = base_out if idx == 0 else _bump_out(base_out, idx)
+
+                    new_items.append(it)
+
+                items = new_items
+    except Exception:
+        pass
+
+    try:
+        prov = (provider_id or "").strip().lower()
+        if prov == "replicate":
+            # Replicate-backed text-to-image. We support both single-image and
+            # multi-image conditioning here: when an item provides an
+            # image_uris list, we call generate_multi_image_blend for that
+            # step (typically the first in a chained sequence) and then let
+            # later items chain from the blended output via init_from_prev.
+            from ai.vision.providers.replicate import (  # lazy import
+                generate_text_to_image,
+                generate_multi_image_blend,
+            )
+        elif prov == "atlascloud":
+            from ai.vision.providers.atlascloud import generate_text_to_image  # lazy import
+        else:
+            raise RuntimeError(f"Unsupported provider: {provider_id}")
+
+        output_paths: List[str] = []
+        resolved_abs_outputs: List[str] = []
+        cleanup_paths: List[str] = []
+        items_context: List[Dict[str, Any]] = []
+        partial_error: Optional[str] = None
+
+        for idx, it in enumerate(items or []):
+            try:
+                raw_out = it.get("output_path") or it.get("output_uri")
+                out_path = _to_abs(raw_out)
+                out_dir = os.path.dirname(out_path)
+                if out_dir and not os.path.exists(out_dir):
+                    os.makedirs(out_dir, exist_ok=True)
+
+                it_prompt = (it.get("prompt") or prompt or "").strip()
+                if not it_prompt:
+                    raise RuntimeError("Missing prompt for text-to-image item")
+                it_options = it.get("options") or options or {}
+
+                # Optional multi-image conditioning: when an item provides a
+                # non-empty image_uris list and we are using the Replicate
+                # provider, call generate_multi_image_blend to create the first
+                # image from all selected inputs. Later items in the sequence
+                # will chain from this output via init_from_prev.
+                raw_multi_uris = it.get("image_uris")
+                if prov == "replicate" and isinstance(raw_multi_uris, list) and raw_multi_uris:
+                    image_paths: List[str] = []
+                    for u in raw_multi_uris:
+                        if not isinstance(u, str) or not u:
+                            continue
+                        try:
+                            base = str(u).split("?", 1)[0]
+                            suffix = os.path.splitext(base)[1] or ".png"
+                        except Exception:
+                            suffix = ".png"
+                        try:
+                            p = _to_abs(u)
+                            p = ensure_local_path(p, suffix=suffix)
+                        except Exception:
+                            # Best-effort: fall back to absolute resolution only.
+                            p = _to_abs(u)
+                        image_paths.append(p)
+
+                    if not image_paths:
+                        raise RuntimeError("No valid image URIs provided for chained multi-image item")
+
+                    data = generate_multi_image_blend(
+                        model_id=model_id,
+                        image_paths=image_paths,
+                        prompt=it_prompt,
+                        options=it_options,
+                    )
+                else:
+                    # Resolve init image
+                    init_img_path: Optional[str] = None
+                    init_img_raw = it.get("init_image_path") or it.get("init_image_uri") or it.get("image_path")
+                    init_from_prev = bool(it.get("init_from_prev"))
+                    init_from_index = it.get("init_from_index")
+                    if init_img_raw:
+                        try:
+                            init_img_path = ensure_local_path(
+                                _to_abs(init_img_raw),
+                                suffix=_safe_image_suffix(init_img_raw),
+                            )
+                        except Exception:
+                            init_img_path = _to_abs(init_img_raw)
+                    else:
+                        # infer from previous or from specific index
+                        if init_from_prev and idx > 0 and idx - 1 < len(resolved_abs_outputs):
+                            init_img_path = resolved_abs_outputs[idx - 1]
+                        else:
+                            try:
+                                if isinstance(init_from_index, int) and 0 <= init_from_index < len(resolved_abs_outputs):
+                                    init_img_path = resolved_abs_outputs[init_from_index]
+                            except Exception:
+                                pass
+
+                    data = generate_text_to_image(
+                        model_id=model_id,
+                        prompt=it_prompt,
+                        init_image_path=init_img_path,
+                        options=it_options,
+                        strict_init=bool(init_img_path),
+                    )
+                with open(out_path, "wb") as f:
+                    f.write(data)
+                uploaded_url = _upload_and_get_url(out_path, owner_id=owner_id, workflow_id=workflow_id, step_id=step_id)
+                final_uri = uploaded_url or out_path
+                if uploaded_url:
+                    output_paths.append(uploaded_url)
+                    cleanup_paths.append(out_path)
+                else:
+                    output_paths.append(out_path)
+                resolved_abs_outputs.append(out_path)
+
+                # Record per-item context keyed by the concrete output path we just wrote
+                try:
+                    items_context.append(
+                        {
+                            "item_index": idx,
+                            "prompt_index": idx,
+                            "prompt_at_generation": it_prompt,
+                            "init_from_prev": init_from_prev,
+                            "init_from_index": init_from_index if isinstance(init_from_index, int) else None,
+                            "init_image_path": init_img_path,
+                            "output_path": out_path,
+                            "output_uri": final_uri,
+                        }
+                    )
+                except Exception:
+                    # Non-fatal; context is best-effort
+                    pass
+
+            except Exception as e_item:
+                _msg = str(e_item)
+                logger.exception("[tasks.image_gen_text_to_image_sequential] item error: %s", _msg)
+                partial_error = _msg
+                # Stop processing subsequent items since they likely depend on this one
+                break
+
+        for p in cleanup_paths:
+            try:
+                if isinstance(p, str) and os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
+
+        return {
+            "success": partial_error is None,
+            "error": partial_error,
+            "output_paths": output_paths,
+            "workflow_id": workflow_id,
+            "step_id": step_id,
+            "items_context": items_context,
+        }
+    except Exception as e:
+        _msg = str(e)
+        if "does not support init image inputs" in _msg.lower():
+            logger.warning("[tasks.image_gen_text_to_image_sequential] %s", _msg)
+        else:
+            logger.exception("[tasks.image_gen_text_to_image_sequential] error: %s", e)
+        return {
+            "success": False,
+            "error": _msg,
+            "workflow_id": workflow_id,
+            "step_id": step_id,
+        }
+
 @celery_app.task(name="tasks.image_gen_upscale_batch")
 def image_gen_upscale_batch_task(
     *,
@@ -121,22 +584,29 @@ def image_gen_upscale_batch_task(
     Saves generated images to the specified output paths and returns a list of output paths.
     """
     try:
-        if provider_id != "replicate":
+        prov = (provider_id or "").strip().lower()
+        if prov == "replicate":
+            from ai.vision.providers.replicate import generate_upscale  # lazy import
+
+            # Block disabled models explicitly to avoid confusing 404s from provider
+            base_model = str(model_id or "").split(":")[0].strip().lower()
+            if base_model in {"fermatresearch/magic-image-refiner", "batouresearch/magic-image-refiner"}:
+                raise RuntimeError("The selected model 'magic-image-refiner' is disabled in this app.")
+        elif prov == "atlascloud":
+            from ai.vision.providers.atlascloud import generate_upscale  # lazy import
+        else:
             raise RuntimeError(f"Unsupported provider: {provider_id}")
 
-        from ai.vision.providers.replicate import generate_upscale  # lazy import
-
-        # Block disabled models explicitly to avoid confusing 404s from provider
-        base_model = str(model_id or "").split(":")[0].strip().lower()
-        if base_model in {"fermatresearch/magic-image-refiner", "batouresearch/magic-image-refiner"}:
-            raise RuntimeError("The selected model 'magic-image-refiner' is disabled in this app.")
-
         output_paths: List[str] = []
+        cleanup_paths: List[str] = []
         for it in items or []:
             raw_img = it.get("image_path") or it.get("image_uri")
             raw_out = it.get("output_path") or it.get("output_uri")
 
-            img_path = _to_abs(raw_img)
+            try:
+                img_path = ensure_local_path(_to_abs(raw_img), suffix=_safe_image_suffix(raw_img))
+            except Exception:
+                img_path = _to_abs(raw_img)
             out_path = _to_abs(raw_out)
             out_dir = os.path.dirname(out_path)
             if out_dir and not os.path.exists(out_dir):
@@ -151,7 +621,19 @@ def image_gen_upscale_batch_task(
             )
             with open(out_path, "wb") as f:
                 f.write(data)
-            output_paths.append(out_path)
+            uploaded_url = _upload_and_get_url(out_path, owner_id=owner_id, workflow_id=workflow_id, step_id=step_id)
+            if uploaded_url:
+                output_paths.append(uploaded_url)
+                cleanup_paths.append(out_path)
+            else:
+                output_paths.append(out_path)
+
+        for p in cleanup_paths:
+            try:
+                if isinstance(p, str) and os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
 
         return {
             "success": True,
@@ -169,44 +651,94 @@ def image_gen_upscale_batch_task(
         }
 
 
+# Text-to-Image tasks removed per deprecation request
+
 @celery_app.task(name="tasks.image_gen_text_to_image_batch")
 def image_gen_text_to_image_batch_task(
     *,
     provider_id: str,
     model_id: str,
-    prompts: list,
-    output_uris: list,
+    prompt: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
+    items: List[Dict[str, Any]],  # {output_path|output_uri, prompt?, init_image_path?}
     owner_id: Optional[str] = None,
     workflow_id: Optional[str] = None,
     step_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Generate images from text prompts (one output per prompt)."""
-    try:
-        if provider_id != "replicate":
-            raise RuntimeError(f"Unsupported provider: {provider_id}")
-        from ai.vision.providers.replicate import generate_text_to_image  # lazy import
+    """Run text-to-image via a provider for a batch of items.
 
-        if not isinstance(prompts, list) or not isinstance(output_uris, list) or len(prompts) != len(output_uris):
-            raise RuntimeError("prompts and output_uris must be lists of equal length")
+    Saves generated images to the specified output paths and returns a list of output paths.
+    Supports optional per-item prompts and optional init_image_path for image-to-image conditioning.
+    """
+    try:
+        prov = (provider_id or "").strip().lower()
+        if prov == "replicate":
+            from ai.vision.providers.replicate import generate_text_to_image  # lazy import
+        elif prov == "atlascloud":
+            from ai.vision.providers.atlascloud import generate_text_to_image  # lazy import
+        else:
+            raise RuntimeError(f"Unsupported provider: {provider_id}")
 
         output_paths: List[str] = []
-        for i, prompt in enumerate(prompts or []):
-            out_uri = output_uris[i]
-            out_path = _to_abs(str(out_uri))
+        cleanup_paths: List[str] = []
+        for it in items or []:
+            raw_out = it.get("output_path") or it.get("output_uri")
+            out_path = _to_abs(raw_out)
             out_dir = os.path.dirname(out_path)
             if out_dir and not os.path.exists(out_dir):
                 os.makedirs(out_dir, exist_ok=True)
 
-            data = generate_text_to_image(
-                model_id=model_id,
-                prompt=str(prompt or ""),
-                init_image_path=None,
-                options=options or {},
-            )
-            with open(out_path, "wb") as f:
-                f.write(data)
-            output_paths.append(out_path)
+            # Prefer per-item prompt/options if provided
+            it_prompt = (it.get("prompt") or prompt or "").strip()
+            if not it_prompt:
+                raise RuntimeError("Missing prompt for text-to-image item")
+            it_options = it.get("options") or options or {}
+
+            init_img_raw = it.get("init_image_path") or it.get("init_image_uri") or it.get("image_path")
+            init_img_path = None
+            if init_img_raw:
+                try:
+                    init_img_path = ensure_local_path(
+                        _to_abs(init_img_raw),
+                        suffix=_safe_image_suffix(init_img_raw),
+                    )
+                except Exception:
+                    init_img_path = _to_abs(init_img_raw)
+
+            # Support multiple prompts (newline-separated)
+            sub_prompts = [p.strip() for p in it_prompt.split('\n') if p.strip()]
+            
+            for i, sub_p in enumerate(sub_prompts):
+                # Determine output path for this sub-prompt
+                if i == 0:
+                    current_out_path = out_path
+                else:
+                    # Append suffix for subsequent prompts: path/to/image.png -> path/to/image_i.png
+                    root, ext = os.path.splitext(out_path)
+                    current_out_path = f"{root}_{i}{ext}"
+
+                data = generate_text_to_image(
+                    model_id=model_id,
+                    prompt=sub_p,
+                    init_image_path=init_img_path,
+                    options=it_options,
+                    strict_init=bool(init_img_path),
+                )
+                with open(current_out_path, "wb") as f:
+                    f.write(data)
+                uploaded_url = _upload_and_get_url(current_out_path, owner_id=owner_id, workflow_id=workflow_id, step_id=step_id)
+                if uploaded_url:
+                    output_paths.append(uploaded_url)
+                    cleanup_paths.append(current_out_path)
+                else:
+                    output_paths.append(current_out_path)
+
+        for p in cleanup_paths:
+            try:
+                if isinstance(p, str) and os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
 
         return {
             "success": True,
@@ -216,63 +748,6 @@ def image_gen_text_to_image_batch_task(
         }
     except Exception as e:
         logger.exception("[tasks.image_gen_text_to_image_batch] error: %s", e)
-        return {
-            "success": False,
-            "error": str(e),
-            "workflow_id": workflow_id,
-            "step_id": step_id,
-        }
-
-
-@celery_app.task(name="tasks.image_gen_text_to_image_sequential")
-def image_gen_text_to_image_sequential_task(
-    *,
-    provider_id: str,
-    model_id: str,
-    prompts: list,
-    output_uris: list,
-    options: Optional[Dict[str, Any]] = None,
-    owner_id: Optional[str] = None,
-    workflow_id: Optional[str] = None,
-    step_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Generate a sequence of images where each subsequent image conditions on the previous output image."""
-    try:
-        if provider_id != "replicate":
-            raise RuntimeError(f"Unsupported provider: {provider_id}")
-        from ai.vision.providers.replicate import generate_text_to_image  # lazy import
-
-        if not isinstance(prompts, list) or not isinstance(output_uris, list) or len(prompts) != len(output_uris):
-            raise RuntimeError("prompts and output_uris must be lists of equal length")
-
-        prev_out_path: Optional[str] = None
-        output_paths: List[str] = []
-        for i, prompt in enumerate(prompts or []):
-            out_uri = output_uris[i]
-            out_path = _to_abs(str(out_uri))
-            out_dir = os.path.dirname(out_path)
-            if out_dir and not os.path.exists(out_dir):
-                os.makedirs(out_dir, exist_ok=True)
-
-            data = generate_text_to_image(
-                model_id=model_id,
-                prompt=str(prompt or ""),
-                init_image_path=prev_out_path,
-                options=options or {},
-            )
-            with open(out_path, "wb") as f:
-                f.write(data)
-            output_paths.append(out_path)
-            prev_out_path = out_path
-
-        return {
-            "success": True,
-            "output_paths": output_paths,
-            "workflow_id": workflow_id,
-            "step_id": step_id,
-        }
-    except Exception as e:
-        logger.exception("[tasks.image_gen_text_to_image_sequential] error: %s", e)
         return {
             "success": False,
             "error": str(e),

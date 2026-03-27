@@ -2,13 +2,14 @@ import { NextRequest, NextResponse } from 'next/server'
 
 export const dynamic = 'force-dynamic'
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
 
 async function ensureToken(request: NextRequest): Promise<string | null> {
-  // Prefer Supabase access token if present, then Authorization header
+  // Prefer explicit Authorization header, then Supabase access token cookie.
+  // This avoids stale cookies overriding a fresher in-memory token from the client.
   const token =
-    request.cookies.get('sb-access-token')?.value ||
     request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '') ||
+    request.cookies.get('sb-access-token')?.value ||
     null
   return token
 }
@@ -21,7 +22,14 @@ export async function GET(request: NextRequest) {
     const guestRef = request.cookies.get('guest_ref')?.value || ''
     if (guestRef) headers['Cookie'] = `guest_ref=${guestRef}`
 
-    const resp = await fetch(`${API_BASE}/v1/workflows`, { headers, signal: AbortSignal.timeout(20000) })
+    // Use a lightweight listing mode on the backend so dashboard loads stay fast
+    // and avoid rehydrating all Supabase media URLs for every workflow.
+    const url = new URL(request.url)
+    const wantsSteps = url.searchParams.get('include_steps') === 'true' || url.searchParams.get('include_media') === 'true'
+    const lightweightParam = url.searchParams.get('lightweight')
+    const useLightweight = lightweightParam === 'true' || (lightweightParam === null && !wantsSteps)
+    const qs = useLightweight ? '?lightweight=true' : ''
+    const resp = await fetch(`${API_BASE}/v1/workflows${qs}`, { headers, signal: AbortSignal.timeout(120000) })
     const text = await resp.text()
     let data: any
     try { data = JSON.parse(text) } catch { data = { message: text } }
@@ -45,7 +53,7 @@ export async function POST(request: NextRequest) {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(120000),
     })
 
     const text = await resp.text()

@@ -3,7 +3,8 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 import uuid
 
 from ..auth import get_bearer_token, verify_supabase_token
-from ..config import FREE_PLAN_CREDITS, FREE_PLAN_UPLOAD_LIMIT
+from ..config import FREE_PLAN_CREDITS, FREE_PLAN_UPLOAD_LIMIT, RATE_LIMIT_GLOBAL
+from ..limiter import limiter
 from ..redis_client import ensure_defaults
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
@@ -15,7 +16,8 @@ def verify_any_token(token: str) -> Dict[str, Any]:
 
 
 @router.get("/me")
-def auth_me(authorization: Optional[str] = Header(default=None), request: Request = None, response: Response = None) -> Dict[str, Any]:
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def auth_me(request: Request, response: Response, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")

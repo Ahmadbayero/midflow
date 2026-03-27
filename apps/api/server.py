@@ -1,14 +1,26 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.config import STATIC_DIR
-from app.routers import core, ai, vision, auth, workflows, admin
-from app.routers import image_gen
-from app.routers import uploads
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 
-app = FastAPI(title="mediaFlow API", version="0.2.0")
+from app.config import STATIC_DIR
+from app.limiter import limiter
+from app.routers import core, ai, vision, auth, workflows, admin
+from app.routers import image_gen, video_gen
+from app.routers import uploads, assets
+from app.routers import static_cleanup
+from app.routers.templates import router as templates_router
+
+app = FastAPI(title="MidFlow API", version="0.2.0")
+
+# Setup Rate Limiting
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
 
 # CORS for local dev; tighten in production
 app.add_middleware(
@@ -28,16 +40,21 @@ app.include_router(auth.router)
 app.include_router(ai.router)
 app.include_router(vision.router)
 app.include_router(image_gen.router)
+app.include_router(video_gen.router)
 app.include_router(uploads.router)
+app.include_router(assets.router)
+
 app.include_router(workflows.router)
+app.include_router(templates_router)
 app.include_router(admin.router)
+app.include_router(static_cleanup.router)
 
 
 if __name__ == "__main__":
     import os
     import uvicorn
 
-    uvicorn.run("server:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")), reload=True)
+    uvicorn.run("server:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")))
 
 # Customize OpenAPI to add BearerAuth so Swagger UI has an "Authorize" button
 def custom_openapi():
@@ -46,7 +63,7 @@ def custom_openapi():
     openapi_schema = get_openapi(
         title=app.title,
         version=app.version,
-        description="mediaFlow API",
+        description="MidFlow API",
         routes=app.routes,
     )
     components = openapi_schema.setdefault("components", {})
@@ -62,3 +79,4 @@ def custom_openapi():
     return app.openapi_schema
 
 app.openapi = custom_openapi
+

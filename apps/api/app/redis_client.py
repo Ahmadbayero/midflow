@@ -34,15 +34,16 @@ def _get(key: str) -> Optional[str]:
     return _memory_store.get(key)
 
 
-def _setnx(key: str, value: str) -> None:
+def _setnx(key: str, value: str) -> bool:
     if _redis is not None:
         try:
-            _redis.setnx(key, value)
-            return
+            return bool(_redis.setnx(key, value))
         except Exception as e:
             logger.warning("Redis setnx failed: %s", e)
     if key not in _memory_store:
         _memory_store[key] = value
+        return True
+    return False
 
 
 def _set(key: str, value: str) -> None:
@@ -74,6 +75,13 @@ def user_keys(sub: str) -> Tuple[str, str]:
     return credits_key, uploads_key
 
 
+def free_grant_keys(sub: Optional[str], guest_ref: Optional[str], is_anonymous: bool = False) -> Tuple[Optional[str], Optional[str]]:
+    user_key = f"free_grant:user:{sub}" if sub else None
+    guest_key_prefix = "guest_anon" if is_anonymous else "guest"
+    guest_key = f"free_grant:{guest_key_prefix}:{guest_ref}" if guest_ref else None
+    return user_key, guest_key
+
+
 def ensure_defaults(sub: str, plan: Optional[str] = None, guest_ref: Optional[str] = None) -> Tuple[int, int]:
     """Ensure default counters exist for a user.
 
@@ -85,32 +93,41 @@ def ensure_defaults(sub: str, plan: Optional[str] = None, guest_ref: Optional[st
     Returns a tuple of (credits, uploads_used).
     """
     credits_key, uploads_key = user_keys(sub)
+    normalized_plan = str(plan or "").lower()
+    is_free_plan = normalized_plan in {"free", "anon", "anonymous"}
+    is_anonymous = normalized_plan in {"anon", "anonymous"}
     # Initialize uploads counter if missing
     if _get(uploads_key) is None:
         _set(uploads_key, "0")
-    # Initialize credits depending on plan if missing
-    if _get(credits_key) is None:
-        normalized = (plan or "free").lower()
-        initial = 0
-        if normalized in {"free", "anon", "anonymous"}:
-            if normalized in {"anon", "anonymous"}:
-                # Anonymous: gate free credits behind durable guest_ref to avoid repeated grants per device
-                if guest_ref:
-                    granted_key = f"credits_granted:{guest_ref}"
-                    if _get(granted_key):
-                        initial = 0
-                    else:
-                        initial = FREE_PLAN_CREDITS
-                        _set(granted_key, "1")
-                else:
-                    # No guest_ref provided; grant once (legacy behavior)
-                    initial = FREE_PLAN_CREDITS
-            else:
-                # Signed-in free user: grant initial credits once per user id (per sub) when missing
-                initial = FREE_PLAN_CREDITS
-        else:
-            initial = 0
-        _set(credits_key, str(initial))
+    
+    credits_str = _get(credits_key)
+    # Check if user needs healing (was blocked by previous shared guest_ref bug)
+    needs_healing = False
+    if credits_str == "0" and is_free_plan and not is_anonymous:
+        user_grant_key, _ = free_grant_keys(sub, guest_ref, is_anonymous=is_anonymous)
+        if user_grant_key and _get(user_grant_key) is None:
+            needs_healing = True
+
+    # Initialize credits if missing (or if healing)
+    if credits_str is None or needs_healing:
+        initial_credits = 0
+        if is_free_plan:
+            user_grant_key, guest_grant_key = free_grant_keys(sub, guest_ref, is_anonymous=is_anonymous)
+            grant_already_claimed = False
+            if user_grant_key and _get(user_grant_key) is not None:
+                grant_already_claimed = True
+            if guest_grant_key and _get(guest_grant_key) is not None:
+                grant_already_claimed = True
+            if not grant_already_claimed:
+                user_claimed = True
+                guest_claimed = True
+                if user_grant_key:
+                    user_claimed = _setnx(user_grant_key, guest_ref or sub or "1")
+                if guest_grant_key:
+                    guest_claimed = _setnx(guest_grant_key, sub or guest_ref or "1")
+                if user_claimed and guest_claimed:
+                    initial_credits = max(FREE_PLAN_CREDITS, 0)
+        _set(credits_key, str(initial_credits))
     else:
         # Credits already exist; do not add any additional free grants.
         # Users retain remaining free credits from anonymous sessions when they link identities

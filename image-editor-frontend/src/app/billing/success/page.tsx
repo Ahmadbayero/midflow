@@ -17,18 +17,18 @@ export default function BillingSuccessPage() {
   }
 
   useEffect(() => {
-    const sessionId = searchParams.get('session_id')
+    const reference = searchParams.get('reference') || searchParams.get('trxref')
     
-    if (!sessionId) {
+    if (!reference) {
       setStatus('error')
-      setMessage('Invalid payment session. Please try again.')
+      setMessage('Invalid payment reference. Please try again.')
       return
     }
 
     // Call the confirm API to verify payment and grant credits
     const confirmPayment = async () => {
       try {
-        const response = await fetch(`/api/billing/confirm?session_id=${sessionId}`, {
+        const response = await fetch(`/api/billing/confirm?reference=${encodeURIComponent(reference)}`, {
           method: 'GET',
           headers: {
             'Content-Type': 'application/json',
@@ -78,18 +78,18 @@ export default function BillingSuccessPage() {
   }, [searchParams, router])
 
   return (
-    <div className="min-h-screen flex flex-col bg-white dark:bg-gray-900">
+    <div className="min-h-screen flex flex-col" style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}>
       <Header onReset={handleReset} />
       
       <main className="flex-1 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white dark:bg-gray-800 rounded-lg shadow-lg p-8 text-center">
+        <div className="max-w-md w-full rounded-lg shadow-lg p-8 text-center" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
           {status === 'loading' && (
             <>
-              <Loader2 className="w-16 h-16 mx-auto text-blue-500 animate-spin mb-4" />
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
+              <Loader2 className="w-16 h-16 mx-auto animate-spin mb-4" style={{ color: 'var(--editor-accent)' }} />
+              <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
                 Processing Payment
               </h1>
-              <p className="text-gray-600 dark:text-gray-400">
+              <p style={{ color: 'var(--editor-text-muted)' }}>
                 {message}
               </p>
             </>
@@ -97,27 +97,27 @@ export default function BillingSuccessPage() {
 
           {status === 'success' && (
             <>
-              <CheckCircle className="w-16 h-16 mx-auto text-green-500 mb-4" />
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
+              <CheckCircle className="w-16 h-16 mx-auto mb-4" style={{ color: 'var(--editor-success)' }} />
+              <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
                 Payment Successful!
               </h1>
-              <p className="text-gray-600 dark:text-gray-400 mb-4">
+              <p className="mb-4" style={{ color: 'var(--editor-text-muted)' }}>
                 {message}
               </p>
-              <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700 rounded-md p-4 mb-4">
-                <p className="text-green-800 dark:text-green-300 text-sm font-medium">
+              <div className="rounded-md p-4 mb-4" style={{ background: 'color-mix(in srgb, var(--editor-success) 10%, transparent)', border: '1px solid var(--editor-success)' }}>
+                <p className="text-sm font-medium" style={{ color: 'var(--editor-success)' }}>
                   ✓ {creditsInfo.added} credits added to your account
                 </p>
                 {creditsInfo.total !== null && (
-                  <p className="text-green-700 dark:text-green-400 text-sm mt-1">
+                  <p className="text-sm mt-1" style={{ color: 'var(--editor-success)' }}>
                     ✓ New total: {creditsInfo.total} credits
                   </p>
                 )}
-                <p className="text-green-700 dark:text-green-400 text-sm mt-1">
+                <p className="text-sm mt-1" style={{ color: 'var(--editor-success)' }}>
                   ✓ Upload limits removed permanently
                 </p>
               </div>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
+              <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>
                 Redirecting to dashboard...
               </p>
             </>
@@ -125,21 +125,22 @@ export default function BillingSuccessPage() {
 
           {status === 'error' && (
             <>
-              <XCircle className="w-16 h-16 mx-auto text-red-500 mb-4" />
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">
+              <XCircle className="w-16 h-16 mx-auto mb-4" style={{ color: 'var(--editor-error)' }} />
+              <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
                 Processing Issue
               </h1>
-              <p className="text-gray-600 dark:text-gray-400 mb-4">
+              <p className="mb-4" style={{ color: 'var(--editor-text-muted)' }}>
                 {message}
               </p>
-              <div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-700 rounded-md p-4 mb-4">
-                <p className="text-yellow-800 dark:text-yellow-300 text-sm">
+              <div className="rounded-md p-4 mb-4" style={{ background: 'color-mix(in srgb, var(--editor-warning) 10%, transparent)', border: '1px solid var(--editor-warning)' }}>
+                <p className="text-sm" style={{ color: 'var(--editor-warning)' }}>
                   If you were charged but credits were not added, please contact support with your session ID.
                 </p>
               </div>
               <button
                 onClick={() => router.push('/dashboard')}
-                className="mt-4 px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md transition-colors"
+                className="mt-4 px-6 py-2 text-white rounded-md transition-colors"
+                style={{ background: 'var(--editor-accent)' }}
               >
                 Go to Dashboard
               </button>

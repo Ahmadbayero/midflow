@@ -3,16 +3,33 @@ import { NextRequest, NextResponse } from 'next/server'
 export const maxDuration = 600 // 10 minutes
 export const dynamic = 'force-dynamic'
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+
+const getErrorMessage = (error: unknown): string => {
+  if (!error) return ''
+  if (typeof error === 'string') return error
+  if (typeof error === 'object' && 'message' in error) {
+    return String((error as any).message || '')
+  }
+  return ''
+}
+
+const isTimeoutAbortError = (error: unknown): boolean => {
+  const name = typeof error === 'object' && error && 'name' in error ? String((error as any).name || '') : ''
+  const message = getErrorMessage(error)
+  const normalized = `${name} ${message}`.toLowerCase()
+  return normalized.includes('aborted due to timeout') || normalized.includes('timeout')
+}
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
 
-    // Acquire token from Supabase cookie or Authorization header
+    // Prefer explicit Authorization header, then Supabase cookie.
+    // This avoids stale cookies overriding fresher client tokens.
     let token =
-      request.cookies.get('sb-access-token')?.value ||
-      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '')
+      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '') ||
+      request.cookies.get('sb-access-token')?.value
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (token) headers['Authorization'] = `Bearer ${token}`
@@ -49,7 +66,7 @@ export async function POST(request: NextRequest) {
       method: 'POST',
       headers,
       body: JSON.stringify(forwardBody),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(30000),
     })
     const queueText = await queueResp.text()
     let queued: any
@@ -64,16 +81,44 @@ export async function POST(request: NextRequest) {
     const start = Date.now()
     const timeoutMs = 9 * 60 * 1000 // 9 minutes
     let statusPayload: any = null
+    let lastPollError = ''
     while (Date.now() - start < timeoutMs) {
-      const s = await fetch(`${API_BASE}/v1/tasks/${taskId}`, { signal: AbortSignal.timeout(15000), headers })
-      statusPayload = await s.json()
+      try {
+        const s = await fetch(`${API_BASE}/v1/tasks/${taskId}`, {
+          signal: AbortSignal.timeout(30000),
+          headers,
+          cache: 'no-store',
+        })
+        const statusText = await s.text()
+        try {
+          statusPayload = JSON.parse(statusText)
+        } catch {
+          statusPayload = { message: statusText }
+        }
+        if (!s.ok && !statusPayload?.state) {
+          lastPollError = statusPayload?.error || statusPayload?.detail || statusPayload?.message || `Task status request failed (${s.status})`
+        }
+      } catch (error: any) {
+        if (!isTimeoutAbortError(error)) throw error
+        lastPollError = getErrorMessage(error) || 'Timed out while checking upscale task status'
+        await new Promise(r => setTimeout(r, 1500))
+        continue
+      }
       if (statusPayload.state === 'SUCCESS' && statusPayload.result) break
       if (statusPayload.state === 'FAILURE') break
       await new Promise(r => setTimeout(r, 1500))
     }
 
     if (!statusPayload) {
-      return NextResponse.json({ success: false, message: 'Upscaling timed out' }, { status: 504 })
+      return NextResponse.json(
+        {
+          success: false,
+          task_id: taskId,
+          message: lastPollError || 'Upscaling timed out',
+          error: lastPollError || 'Upscaling timed out',
+        },
+        { status: 504 },
+      )
     }
 
     // 3) Normalize and return result
@@ -91,6 +136,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: false, message: errMsg, error: errMsg, ...(resultPayload || {}) }, { status: 500 })
   } catch (error: any) {
     console.error('[API Route] Error in image/upscale route:', error)
-    return NextResponse.json({ success: false, error: error?.message || 'Invalid request' }, { status: 400 })
+    const message = getErrorMessage(error) || 'Invalid request'
+    return NextResponse.json({ success: false, error: message }, { status: isTimeoutAbortError(error) ? 504 : 400 })
   }
 }

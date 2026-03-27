@@ -11,6 +11,25 @@ export type AutoSaveOptions = {
   steps?: Step[]
   graphSpecOverride?: any
   persistToLocalStorage?: boolean
+  perform_uploads?: boolean
+  workflowId?: string
+}
+
+// Strip runtime-only data (media, selections, masks) from steps so that
+// autosave only persists the reusable workflow "template" to Supabase.
+// The full per-run data is only saved when the user explicitly clicks
+// "Save workflow data" on the workflow page.
+const stripRuntimeDataFromSteps = (steps: Step[]): Step[] => {
+  if (!Array.isArray(steps)) return []
+  return steps.map((step: any) => {
+    const base: any = { ...step }
+    if ('media' in base) delete base.media
+    if ('selections' in base) delete base.selections
+    if ('preloaded_editor_selections' in base) delete base.preloaded_editor_selections
+    if ('binary_mask_path' in base) delete base.binary_mask_path
+    if ('outlined_mask_path' in base) delete base.outlined_mask_path
+    return base as Step
+  })
 }
 
 export function useWorkflowAutosave() {
@@ -36,22 +55,36 @@ export function useWorkflowAutosave() {
               ? state.currentRequest.trim().slice(0, 80)
               : 'Untitled Workflow'
 
+      const hasPersistedData = (state as any).hasPersistedData === true
+      const shouldPerformUploads = options?.perform_uploads === true
+
       const payload: any = {
         name: desiredName,
         request: {
           user_request: state.initialRequest || state.currentRequest || '',
-          refinement_requests: state.refinementRequests || [],
+          refinement_requests: [],
         },
-        steps: stepsToSave,
+        // Autosave never uploads heavy data. For workflows that do not yet
+        // have persisted data, we store a lightweight template-only copy of
+        // steps. Once a workflow has persisted data in Supabase, autosave
+        // stops sending steps so that existing media/mask references in the
+        // database are not overwritten.
         graph_spec: options?.graphSpecOverride ?? state.graphSpec ?? undefined,
-        perform_uploads: false,
+        perform_uploads: shouldPerformUploads,
+      }
+
+      if (shouldPerformUploads) {
+        payload.steps = stepsToSave
+      } else if (!hasPersistedData) {
+        payload.steps = stripRuntimeDataFromSteps(stepsToSave)
       }
 
       // Try UPDATE first if workflowId exists, but fall back to CREATE if not found
       let saved: any
-      if (state.workflowId) {
+      const targetWorkflowId = options?.workflowId || state.workflowId
+      if (targetWorkflowId) {
         try {
-          saved = await updateWorkflow(state.workflowId, payload)
+          saved = await updateWorkflow(targetWorkflowId, payload)
         } catch (error: any) {
           if ((error instanceof HttpError && error.status === 404) || (typeof error?.status === 'number' && error.status === 404) || (typeof error?.message === 'string' && error.message.includes('404'))) {
             saved = await saveWorkflow(payload)

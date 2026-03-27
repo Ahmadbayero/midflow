@@ -2,6 +2,9 @@ import logging
 from typing import Optional, Any, Dict, List
 import datetime as dt
 
+import httpx
+import httpcore
+
 logger = logging.getLogger(__name__)
 
 from .config import SUPABASE_URL, SUPABASE_KEY
@@ -21,15 +24,32 @@ def db_enabled() -> bool:
 
 def now_iso() -> str:
     return dt.datetime.utcnow().isoformat()
-
-
 def db_insert(table: str, data: Any) -> Any:
+    global supabase
     if not db_enabled():
         return data
     try:
         resp = supabase.table(table).insert(data).execute()
         return (resp.data or [data])[0]
     except Exception as e:
+        # Handle low-level connectivity issues (e.g., DNS/host resolution failures) separately so
+        # we can degrade gracefully instead of crashing the API. When Supabase becomes
+        # unreachable, treat the database as disabled for the remainder of the process and
+        # simply return the input data.
+        if isinstance(e, (httpx.ConnectError, httpcore.ConnectError)):
+            try:
+                logger.error(
+                    "Supabase connectivity error while inserting into %s: %s; "
+                    "treating database as disabled for this process.",
+                    table,
+                    e,
+                )
+            except Exception:
+                # Logging itself should never break request handling.
+                pass
+            supabase = None
+            return data
+
         # Soften errors for missing tables/columns or invalid values in optional persistence paths
         err_code = None
         try:
@@ -43,7 +63,7 @@ def db_insert(table: str, data: Any) -> Any:
             # treat as non-fatal in dev and skip persistence for this record.
             logger.warning("DB insert skipped for table %s due to schema/constraint issue (%s)", table, err_code)
             return data
-        logger.exception(f"Error inserting into {table}: {e}")
+        logger.exception("Error inserting into %s: %s", table, e)
         # Surface the error to callers so API can return a proper failure
         raise
 
@@ -62,11 +82,28 @@ def db_select_all(table: str, order_by: Optional[str] = None, desc: bool = True)
 
 
 def db_update(table: str, id_value: str, patch: Dict[str, Any]) -> None:
+    global supabase
     if not db_enabled():
         return
     try:
         supabase.table(table).update(patch).eq("id", id_value).execute()
     except Exception as e:
+        # Treat connectivity failures the same way as in db_insert: mark the database as
+        # disabled and skip the update so that API handlers can continue without crashing.
+        if isinstance(e, (httpx.ConnectError, httpcore.ConnectError)):
+            try:
+                logger.error(
+                    "Supabase connectivity error while updating %s id %s: %s; "
+                    "treating database as disabled for this process.",
+                    table,
+                    id_value,
+                    e,
+                )
+            except Exception:
+                pass
+            supabase = None
+            return
+
         # Soften errors for missing tables/columns or invalid values in optional persistence paths
         err_code = None
         try:
@@ -80,7 +117,7 @@ def db_update(table: str, id_value: str, patch: Dict[str, Any]) -> None:
                 "DB update skipped for table %s id %s due to schema/constraint issue (%s)", table, id_value, err_code
             )
             return
-        logger.exception(f"Error updating {table} for id {id_value}: {e}")
+        logger.exception("Error updating %s for id %s: %s", table, id_value, e)
         # Surface the error to callers instead of silently ignoring
         raise
 
@@ -90,6 +127,7 @@ def db_select_where(
     where: Dict[str, Any],
     order_by: Optional[str] = None,
     desc: bool = True,
+    columns: str = "*",
 ) -> List[Dict[str, Any]]:
     """Select rows from a table matching simple equality filters.
 
@@ -98,7 +136,7 @@ def db_select_where(
     if not db_enabled():
         return []
     try:
-        q = supabase.table(table).select("*")
+        q = supabase.table(table).select(columns)
         for k, v in where.items():
             q = q.eq(k, v)
         if order_by:

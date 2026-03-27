@@ -63,10 +63,23 @@ class ToolSpec(BaseModel):
     credits: ToolCreditSpec = Field(default_factory=ToolCreditSpec)
 
 
-def string_param(description: str, required: bool = True, pattern: Optional[str] = None) -> Dict[str, Any]:
+def string_param(
+    description: str,
+    required: bool = True,
+    pattern: Optional[str] = None,
+    enum: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Helper for string-typed JSONSchema parameters.
+
+    The `required` flag is currently handled by the enclosing object schema's
+    "required" list; it is accepted here for backwards compatibility but not
+    used directly.
+    """
     schema: Dict[str, Any] = {"type": "string", "description": description}
     if pattern:
         schema["pattern"] = pattern
+    if enum is not None:
+        schema["enum"] = list(enum)
     return schema
 
 

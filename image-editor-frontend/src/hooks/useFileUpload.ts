@@ -1,12 +1,15 @@
 import { useState, useCallback } from 'react';
-import { uploadFile, UploadedMediaContext } from '@/services/workflowService';
+import { uploadFile } from '@/services/workflowService';
 import { UploadedMediaFile } from '@/types/media';
 import { Step } from '@/types/workflow';
+import { useSelectionStore } from '@/stores/selectionStore';
+import { clearMaskCacheForMedia } from '@/components/canvas/CanvasSelections';
 
 interface FileUploadResponse {
   success: boolean;
   file_id?: string;
   file_path?: string;
+  storage_ref?: { bucket: string; key: string };
   original_filename?: string;
   message?: string;
   metadata?: any;
@@ -26,6 +29,7 @@ interface UseFileUploadOptions {
   steps: Step[];
   onUploadSuccess: (stepId: string, files: UploadedMediaFile[]) => void;
   onSetActiveMedia: (stepId: string, mediaId: string) => void;
+  onPersistUploads?: (stepId: string) => Promise<void> | void;
   onShowQuotaModal: (config: {
     visible: boolean;
     title: string;
@@ -49,6 +53,7 @@ export function useFileUpload({
   steps,
   onUploadSuccess,
   onSetActiveMedia,
+  onPersistUploads,
   onShowQuotaModal,
 }: UseFileUploadOptions): UseFileUploadReturn {
   const [uploadingStates, setUploadingStates] = useState<Record<string, boolean>>({});
@@ -118,6 +123,7 @@ export function useFileUpload({
               type: originalFile.type,
               serverFilePath: result.file_path,
               serverFileId: result.file_id,
+              storage_ref: result.storage_ref || result.metadata?.storage_ref,
               metadata: result.metadata || {}
             };
             successfulUploads.push(newUploadedFile);
@@ -134,10 +140,29 @@ export function useFileUpload({
       });
 
       if (successfulUploads.length > 0) {
+        // IMPORTANT: Clear selection store for each newly uploaded file to prevent
+        // stale masks from previous media from appearing on new uploads.
+        // This ensures each new upload gets a completely clean slate.
+        const selectionStore = useSelectionStore.getState();
+        for (const upload of successfulUploads) {
+          if (upload.id) {
+            console.log(`[useFileUpload] Clearing selection store for newly uploaded media: ${upload.id}`);
+            // Clear any existing selections/masks for this media ID
+            selectionStore.clearSelectionsForMedia(upload.id);
+            // Also clear any DOM mask images that might be lingering
+            clearMaskCacheForMedia(upload.id);
+          }
+        }
+        
         onUploadSuccess(stepId, successfulUploads);
         const currentStepActiveMedia = stepUploadedMediaFiles[stepId] ? Object.keys(stepUploadedMediaFiles[stepId])[0] : null;
         if (successfulUploads[0] && !currentStepActiveMedia) {
           onSetActiveMedia(stepId, successfulUploads[0].id);
+        }
+        if (onPersistUploads) {
+          Promise.resolve(onPersistUploads(stepId)).catch((persistError) => {
+            console.warn('[useFileUpload] Failed to persist uploaded workflow media:', persistError);
+          });
         }
       }
 
@@ -186,7 +211,7 @@ export function useFileUpload({
     } finally {
       setUploadingStates((prev: Record<string, boolean>) => ({ ...prev, [stepId]: false }));
     }
-  }, [workflowId, isAutoSaving, isAnonymous, stepUploadedMediaFiles, steps, onUploadSuccess, onSetActiveMedia, onShowQuotaModal]);
+  }, [workflowId, isAutoSaving, isAnonymous, stepUploadedMediaFiles, steps, onUploadSuccess, onSetActiveMedia, onPersistUploads, onShowQuotaModal]);
 
   return {
     uploadingStates,

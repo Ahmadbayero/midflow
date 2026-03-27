@@ -56,7 +56,8 @@ class CutoutRequest(BaseModel):
 
 class CutoutsWithMasksRequest(BaseModel):
     image_path: str
-    mask_paths: List[str]
+    mask_paths: List[str] = []
+    mask_items: Optional[List[Dict[str, Any]]] = None
     output_path: str
     keep_selection: Optional[bool] = False
     # Context
@@ -68,6 +69,41 @@ class CutoutsBatchRequest(BaseModel):
     batch_data: List[Dict[str, Any]]
     keep_selection: Optional[bool] = False
     # Context
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None
+
+
+class AnnotateImageRequest(BaseModel):
+    image_uri: str
+    mask_uris: Optional[List[str]] = None
+    mask_items: Optional[List[Dict[str, Any]]] = None
+    boxes: Optional[List[Dict[str, Any]]] = None
+    draw_mask_overlay: Optional[bool] = True
+    output_uri: Optional[str] = None
+    # Context
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None
+
+
+class CropImageRequest(BaseModel):
+    image_path: str
+    x: float
+    y: float
+    width: float
+    height: float
+    output_uri: Optional[str] = None
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None
+
+
+class CompositeImageRegionRequest(BaseModel):
+    base_image_path: str
+    region_image_path: str
+    x: float
+    y: float
+    width: float
+    height: float
+    output_uri: Optional[str] = None
     workflow_id: Optional[str] = None
     step_id: Optional[str] = None
 
@@ -126,6 +162,24 @@ class OrchestrateBatchCutoutsRequest(BaseModel):
     run_id: Optional[str] = None
 
 
+class VideoCloneAnalyzeRequest(BaseModel):
+    """Request payload for analyzing reference media for cloning.
+
+    This is used by the Video Cloning template's analysis step to generate
+    structured scene + style prompts via an LLM agent.
+    """
+
+    video_uri: Optional[str] = None
+    image_uris: Optional[List[str]] = None
+    brand_description: Optional[str] = None
+    target_audience: Optional[str] = None
+    max_scenes: Optional[int] = 10
+    llm_model: Optional[str] = None
+    # Optional workflow context so credit usage can be attributed in analytics.
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None
+
+
 class BuildAutoMaskCutoutPlanRequest(BaseModel):
     dataset_key: Optional[str] = "dataset.assets"
 
@@ -133,6 +187,11 @@ class BuildAutoMaskCutoutPlanRequest(BaseModel):
 class DatasetAsset(BaseModel):
     media_id: str
     image_uri: str
+    # Optional per-asset metadata used by downstream executors. For sequential
+    # text-to-image regenerate flows, this carries the original prompt index
+    # so the materializer can select the correct prompt line.
+    t2i_prompt_index: Optional[int] = None
+    regen: Optional[bool] = None
 
 
 class ExecutePlanV2Request(BaseModel):
@@ -188,13 +247,18 @@ class ValidateWorkflowExecutionRequest(BaseModel):
 
 class ImageGenItem(BaseModel):
     media_id: Optional[str] = None
-    image_path: str
+    image_path: Optional[str] = None
     mask_paths: Optional[List[str]] = None
     output_path: str
     # Optional per-item prompt to support different prompts per image
     prompt: Optional[str] = None
     # Reserved for future per-item options
     options: Optional[Dict[str, Any]] = None
+    # Optional: allow image-to-image conditioning for txt2img
+    init_image_path: Optional[str] = None
+    # Sequential chaining helpers (for txt2img_sequential)
+    init_from_prev: Optional[bool] = None
+    init_from_index: Optional[int] = None
 
 
 class ImageGenerateRequest(BaseModel):
@@ -204,6 +268,30 @@ class ImageGenerateRequest(BaseModel):
     prompt: Optional[str] = None
     options: Optional[Dict[str, Any]] = None
     items: List[ImageGenItem]
+    # Context
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None
+
+
+class VideoGenItem(BaseModel):
+    media_id: Optional[str] = None
+    # Optional paths for image-conditioned video (image-to-video)
+    init_image_path: Optional[str] = None
+    end_image_path: Optional[str] = None
+    # Output video path (static:// or /static/ preferred)
+    output_path: str
+    # Optional per-item prompt and options (overrides global when provided)
+    prompt: Optional[str] = None
+    options: Optional[Dict[str, Any]] = None
+
+
+class VideoGenerateRequest(BaseModel):
+    mode: str  # e.g., "text_to_video", "image_to_video"
+    provider_id: str  # e.g., "replicate"
+    model_id: str  # e.g., "google/veo-3.1-fast"
+    prompt: Optional[str] = None
+    options: Optional[Dict[str, Any]] = None
+    items: List[VideoGenItem]
     # Context
     workflow_id: Optional[str] = None
     step_id: Optional[str] = None
@@ -224,3 +312,43 @@ class ImageUpscaleRequest(BaseModel):
     # Context
     workflow_id: Optional[str] = None
     step_id: Optional[str] = None
+
+
+# ───────────────────────────────────────────────────────────────────────────────
+# Video Timeline Export
+# ───────────────────────────────────────────────────────────────────────────────
+
+
+class TimelineTransition(BaseModel):
+    type: str
+    duration: float
+    previousClipId: Optional[str] = None
+
+
+class TimelineClip(BaseModel):
+    id: str
+    url: str
+    startTime: float  # position on timeline (seconds)
+    endTime: float
+    duration: float
+    mediaOffset: Optional[float] = 0.0  # offset into source media
+    volume: Optional[float] = 1.0
+    speed: Optional[float] = 1.0
+    transition: Optional[TimelineTransition] = None
+
+
+class TimelineTrack(BaseModel):
+    id: str  # "video", "audio", "image"
+    clips: List[TimelineClip]
+
+
+class VideoExportRequest(BaseModel):
+    tracks: List[TimelineTrack]
+    # Output options
+    width: Optional[int] = None  # None = use source resolution
+    height: Optional[int] = None
+    fps: Optional[int] = None  # None = use source fps
+    format: Optional[str] = "mp4"
+    # Context
+    workflow_id: Optional[str] = None
+    owner_id: Optional[str] = None

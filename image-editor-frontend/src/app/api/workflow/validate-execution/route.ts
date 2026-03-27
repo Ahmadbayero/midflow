@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     
-    // Acquire token from Supabase cookie or Authorization header (same as execute route)
+    // Prefer explicit Authorization header, then Supabase cookie.
+    // This avoids stale cookies overriding fresher client tokens.
     let token =
-      request.cookies.get('sb-access-token')?.value ||
-      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '');
+      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '') ||
+      request.cookies.get('sb-access-token')?.value;
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) {

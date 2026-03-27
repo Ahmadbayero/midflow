@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
+const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
 
 // Configure size limits for this route
 export const dynamic = 'force-dynamic'; // Force dynamic rendering
@@ -18,10 +18,11 @@ export async function POST(request: NextRequest) {
     console.log('Received file:', file ? 'Yes' : 'No', 
                 file instanceof File ? `Size: ${(file.size / (1024 * 1024)).toFixed(2)}MB` : '');
     
-    // Ensure we have an auth token (prefer Supabase cookie, then incoming Authorization header)
+    // Ensure we have an auth token (prefer incoming Authorization header, then Supabase cookie).
+    // This avoids stale cookies overriding fresher client tokens.
     let token =
-      request.cookies.get('sb-access-token')?.value ||
-      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '')
+      request.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '') ||
+      request.cookies.get('sb-access-token')?.value
 
     // Forward the FormData to the backend with Authorization and guest_ref cookie
     const headers: Record<string, string> = {}

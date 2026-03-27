@@ -15,9 +15,15 @@ jobs:
           host: ${{ secrets.VPS_IP }}
           username: root
           key: ${{ secrets.VPS_SSH_KEY }}
+          command_timeout: 30m
           script: |
             cd /root/midflow
             git pull origin main
+            
+            # Pass environment variables to Docker Compose build
+            set -a
+            source .env.production
+            set +a
             
             # Rebuild and restart the containers
             docker compose -f infra/docker-compose.prod.yml up -d --build

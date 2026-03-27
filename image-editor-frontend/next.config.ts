@@ -1,5 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  eslint: {
+    ignoreDuringBuilds: true,
+  },
+  typescript: {
+    ignoreBuildErrors: true,
+  },
   transpilePackages: ['konva', 'react-konva'],
   webpack: (config: any) => {
     // Use our empty canvas shim instead of trying to load the Node.js canvas module

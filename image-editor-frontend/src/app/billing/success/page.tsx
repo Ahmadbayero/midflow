@@ -1,20 +1,16 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Loader2, CheckCircle, XCircle } from 'lucide-react'
 import Header from '@/components/Header'
 
-export default function BillingSuccessPage() {
+function BillingSuccessContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading')
   const [message, setMessage] = useState<string>('Processing your payment...')
   const [creditsInfo, setCreditsInfo] = useState<{ added: number; total: number | null }>({ added: 250, total: null })
-
-  const handleReset = () => {
-    router.push('/')
-  }
 
   useEffect(() => {
     const reference = searchParams.get('reference') || searchParams.get('trxref')
@@ -78,75 +74,88 @@ export default function BillingSuccessPage() {
   }, [searchParams, router])
 
   return (
+    <div className="max-w-md w-full rounded-lg shadow-lg p-8 text-center" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
+      {status === 'loading' && (
+        <>
+          <Loader2 className="w-16 h-16 mx-auto animate-spin mb-4" style={{ color: 'var(--editor-accent)' }} />
+          <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
+            Processing Payment
+          </h1>
+          <p style={{ color: 'var(--editor-text-muted)' }}>
+            {message}
+          </p>
+        </>
+      )}
+
+      {status === 'success' && (
+        <>
+          <CheckCircle className="w-16 h-16 mx-auto mb-4" style={{ color: 'var(--editor-success)' }} />
+          <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
+            Payment Successful!
+          </h1>
+          <p className="mb-4" style={{ color: 'var(--editor-text-muted)' }}>
+            {message}
+          </p>
+          <div className="rounded-md p-4 mb-4" style={{ background: 'color-mix(in srgb, var(--editor-success) 10%, transparent)', border: '1px solid var(--editor-success)' }}>
+            <p className="text-sm font-medium" style={{ color: 'var(--editor-success)' }}>
+              ✓ {creditsInfo.added} credits added to your account
+            </p>
+            {creditsInfo.total !== null && (
+              <p className="text-sm mt-1" style={{ color: 'var(--editor-success)' }}>
+                ✓ New total: {creditsInfo.total} credits
+              </p>
+            )}
+            <p className="text-sm mt-1" style={{ color: 'var(--editor-success)' }}>
+              ✓ Upload limits removed permanently
+            </p>
+          </div>
+          <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>
+            Redirecting to dashboard...
+          </p>
+        </>
+      )}
+
+      {status === 'error' && (
+        <>
+          <XCircle className="w-16 h-16 mx-auto mb-4" style={{ color: 'var(--editor-error)' }} />
+          <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
+            Processing Issue
+          </h1>
+          <p className="mb-4" style={{ color: 'var(--editor-text-muted)' }}>
+            {message}
+          </p>
+          <div className="rounded-md p-4 mb-4" style={{ background: 'color-mix(in srgb, var(--editor-warning) 10%, transparent)', border: '1px solid var(--editor-warning)' }}>
+            <p className="text-sm" style={{ color: 'var(--editor-warning)' }}>
+              If you were charged but credits were not added, please contact support with your session ID.
+            </p>
+          </div>
+          <button
+            onClick={() => router.push('/dashboard')}
+            className="mt-4 px-6 py-2 text-white rounded-md transition-colors"
+            style={{ background: 'var(--editor-accent)' }}
+          >
+            Go to Dashboard
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
+
+export default function BillingSuccessPage() {
+  const router = useRouter()
+  const handleReset = () => {
+    router.push('/')
+  }
+
+  return (
     <div className="min-h-screen flex flex-col" style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}>
       <Header onReset={handleReset} />
       
       <main className="flex-1 flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-lg shadow-lg p-8 text-center" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
-          {status === 'loading' && (
-            <>
-              <Loader2 className="w-16 h-16 mx-auto animate-spin mb-4" style={{ color: 'var(--editor-accent)' }} />
-              <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
-                Processing Payment
-              </h1>
-              <p style={{ color: 'var(--editor-text-muted)' }}>
-                {message}
-              </p>
-            </>
-          )}
-
-          {status === 'success' && (
-            <>
-              <CheckCircle className="w-16 h-16 mx-auto mb-4" style={{ color: 'var(--editor-success)' }} />
-              <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
-                Payment Successful!
-              </h1>
-              <p className="mb-4" style={{ color: 'var(--editor-text-muted)' }}>
-                {message}
-              </p>
-              <div className="rounded-md p-4 mb-4" style={{ background: 'color-mix(in srgb, var(--editor-success) 10%, transparent)', border: '1px solid var(--editor-success)' }}>
-                <p className="text-sm font-medium" style={{ color: 'var(--editor-success)' }}>
-                  ✓ {creditsInfo.added} credits added to your account
-                </p>
-                {creditsInfo.total !== null && (
-                  <p className="text-sm mt-1" style={{ color: 'var(--editor-success)' }}>
-                    ✓ New total: {creditsInfo.total} credits
-                  </p>
-                )}
-                <p className="text-sm mt-1" style={{ color: 'var(--editor-success)' }}>
-                  ✓ Upload limits removed permanently
-                </p>
-              </div>
-              <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>
-                Redirecting to dashboard...
-              </p>
-            </>
-          )}
-
-          {status === 'error' && (
-            <>
-              <XCircle className="w-16 h-16 mx-auto mb-4" style={{ color: 'var(--editor-error)' }} />
-              <h1 className="text-2xl font-bold mb-2" style={{ color: 'var(--editor-text-primary)' }}>
-                Processing Issue
-              </h1>
-              <p className="mb-4" style={{ color: 'var(--editor-text-muted)' }}>
-                {message}
-              </p>
-              <div className="rounded-md p-4 mb-4" style={{ background: 'color-mix(in srgb, var(--editor-warning) 10%, transparent)', border: '1px solid var(--editor-warning)' }}>
-                <p className="text-sm" style={{ color: 'var(--editor-warning)' }}>
-                  If you were charged but credits were not added, please contact support with your session ID.
-                </p>
-              </div>
-              <button
-                onClick={() => router.push('/dashboard')}
-                className="mt-4 px-6 py-2 text-white rounded-md transition-colors"
-                style={{ background: 'var(--editor-accent)' }}
-              >
-                Go to Dashboard
-              </button>
-            </>
-          )}
-        </div>
+        <Suspense fallback={<Loader2 className="w-16 h-16 mx-auto animate-spin mb-4" style={{ color: 'var(--editor-accent)' }} />}>
+          <BillingSuccessContent />
+        </Suspense>
       </main>
     </div>
   )

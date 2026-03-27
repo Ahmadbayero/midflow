@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect, useState, useMemo } from 'react'
+import React, { useEffect, useState, useMemo, Suspense } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { useAuth } from '@/context/AuthProvider'
 import { createWorkflowFromManualTool, type ManualToolKind, createWorkflowFromTask } from '@/services/workflowActions'
@@ -8,7 +8,7 @@ import { createWorkflowFromManualTool, type ManualToolKind, createWorkflowFromTa
 const PENDING_MANUAL_TOOL_KIND_KEY = 'pending_manual_tool_kind'
 const PENDING_TASK_REQUEST_KEY = 'pending_task_request'
 
-export default function VerifyPage() {
+function VerifyContent() {
   const search = useSearchParams()
   const router = useRouter()
   const email = useMemo(() => search?.get('email') || '', [search])
@@ -99,20 +99,28 @@ export default function VerifyPage() {
   }, [session, loading, next, router])
 
   return (
+    <div className="w-full max-w-md rounded-lg shadow p-6 text-center" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
+      <h1 className="text-2xl font-semibold mb-2" style={{ color: 'var(--editor-text-primary)' }}>Verify your email</h1>
+      <p className="text-sm mb-4" style={{ color: 'var(--editor-text-muted)' }}>
+        We've sent a verification link to {email || 'your email address'}. After verifying, you'll be signed in and can continue.
+      </p>
+      <button
+        onClick={() => router.replace(next)}
+        className="w-full py-2 rounded text-white font-medium"
+        style={{ background: 'var(--editor-accent)' }}
+      >
+        Continue
+      </button>
+    </div>
+  )
+}
+
+export default function VerifyPage() {
+  return (
     <div className="min-h-screen flex items-center justify-center px-4" style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}>
-      <div className="w-full max-w-md rounded-lg shadow p-6 text-center" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
-        <h1 className="text-2xl font-semibold mb-2" style={{ color: 'var(--editor-text-primary)' }}>Verify your email</h1>
-        <p className="text-sm mb-4" style={{ color: 'var(--editor-text-muted)' }}>
-          We've sent a verification link to {email || 'your email address'}. After verifying, you'll be signed in and can continue.
-        </p>
-        <button
-          onClick={() => router.replace(next)}
-          className="w-full py-2 rounded text-white font-medium"
-          style={{ background: 'var(--editor-accent)' }}
-        >
-          Continue
-        </button>
-      </div>
+      <Suspense fallback={<div className="w-full max-w-md rounded-lg shadow p-6 text-center" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>Loading...</div>}>
+        <VerifyContent />
+      </Suspense>
     </div>
   )
 }

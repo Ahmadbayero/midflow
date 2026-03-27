@@ -1,12 +1,12 @@
 'use client'
 
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useMemo, useState, Suspense } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabaseClient'
 import { useAuth } from '@/context/AuthProvider'
 
-export default function SetPasswordPage() {
+function SetPasswordContent() {
   const router = useRouter()
   const search = useSearchParams()
   const next = useMemo(() => search?.get('next') || '/', [search])
@@ -111,5 +111,13 @@ export default function SetPasswordPage() {
         )}
       </div>
     </div>
+  )
+}
+
+export default function SetPasswordPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center" style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}>Loading...</div>}>
+      <SetPasswordContent />
+    </Suspense>
   )
 }

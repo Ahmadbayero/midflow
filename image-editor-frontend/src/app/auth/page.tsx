@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useCallback, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useMemo, useRef, useState, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { useAuth } from '@/context/AuthProvider'
@@ -9,7 +9,7 @@ import { createWorkflowFromManualTool, type ManualToolKind, createWorkflowFromTa
 const PENDING_MANUAL_TOOL_KIND_KEY = 'pending_manual_tool_kind'
 const PENDING_TASK_REQUEST_KEY = 'pending_task_request'
 
-export default function AuthPage() {
+function AuthContent() {
   const router = useRouter()
   const search = useSearchParams()
   const next = useMemo(() => search?.get('next') || '/', [search])
@@ -320,5 +320,13 @@ export default function AuthPage() {
         </p>
       </div>
     </div>
+  )
+}
+
+export default function AuthPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center px-4" style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}>Loading...</div>}>
+      <AuthContent />
+    </Suspense>
   )
 }

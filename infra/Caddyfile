@@ -1,4 +1,4 @@
-{$APP_HOST} {
+http://{$APP_HOST} {
   encode zstd gzip
 
   @api path /v1/* /static/* /api/uploads/*

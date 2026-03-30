@@ -293,12 +293,24 @@ def _preserve_first_kind_config(
     return merged
 
 
+def _normalize_upload_file_types(allowed_file_types: List[str]) -> List[str]:
+    normalized = [str(v).lower() for v in (allowed_file_types or []) if isinstance(v, str)]
+    has_audio = "audio" in normalized
+    if has_audio:
+        ordered: List[str] = []
+        for value in normalized:
+            if value not in ordered:
+                ordered.append(value)
+        return ordered
+    return ["image", "video"]
+
+
 def _build_upload_config(
     upload_pool: List[Dict[str, Any]],
     allowed_file_types: List[str],
     max_files: int,
 ) -> Dict[str, Any]:
-    desired_allowed = [str(v).lower() for v in allowed_file_types]
+    desired_allowed = _normalize_upload_file_types(allowed_file_types)
     upload_config = _take_first_matching_config(
         upload_pool,
         lambda s: any(
@@ -2019,9 +2031,9 @@ def build_steps_from_configs(
             raw_allowed = config.get("allowed_file_types")
             allowed: list[str]
             if isinstance(raw_allowed, list) and all(isinstance(t, str) for t in raw_allowed):
-                allowed = raw_allowed  # e.g., ["image"], ["video"], or ["image", "video"]
+                allowed = _normalize_upload_file_types(raw_allowed)
             else:
-                allowed = ["image"]
+                allowed = ["image", "video"]
 
             raw_max_files = config.get("max_files")
             if isinstance(raw_max_files, int) and raw_max_files > 0:
@@ -2321,9 +2333,9 @@ def build_workflow_spec_from_configs(
             raw_allowed = config.get("allowed_file_types")
             allowed: list[str]
             if isinstance(raw_allowed, list) and all(isinstance(t, str) for t in raw_allowed):
-                allowed = raw_allowed
+                allowed = _normalize_upload_file_types(raw_allowed)
             else:
-                allowed = ["image"]
+                allowed = ["image", "video"]
 
             raw_max_files = config.get("max_files")
             if isinstance(raw_max_files, int) and raw_max_files > 0:

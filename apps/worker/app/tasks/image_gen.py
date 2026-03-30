@@ -16,6 +16,82 @@ from ai.utils.image_loader import resolve_supabase_url
 logger = logging.getLogger(__name__)
 
 
+def _normalize_error_text(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if not text:
+        return ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    if len(lines) == 1:
+        return lines[0]
+    tail = lines[-1]
+    if len(tail) >= 12:
+        return tail
+    return " | ".join(lines[-2:])
+
+
+def _extract_generation_error_message(error: Exception, default: str = "Generation failed") -> str:
+    seen: set[str] = set()
+    candidates: List[str] = []
+
+    def add_candidate(value: Any) -> None:
+        text = _normalize_error_text(value)
+        if not text:
+            return
+        key = text.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(text)
+
+    add_candidate(str(error))
+    for attr in ("message", "detail", "error", "reason"):
+        add_candidate(getattr(error, attr, None))
+
+    prediction = getattr(error, "prediction", None)
+    args = getattr(error, "args", ()) or ()
+    if prediction is None:
+        for arg in args:
+            if isinstance(arg, str):
+                add_candidate(arg)
+            elif prediction is None:
+                prediction = arg
+
+    def walk(value: Any, depth: int = 0) -> None:
+        if value is None or depth > 3:
+            return
+        if isinstance(value, str):
+            add_candidate(value)
+            return
+        if isinstance(value, dict):
+            for key in ("error", "detail", "message", "logs", "status"):
+                if key in value:
+                    walk(value.get(key), depth + 1)
+            return
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                walk(item, depth + 1)
+            return
+        for attr in ("error", "detail", "message", "logs", "status"):
+            try:
+                walk(getattr(value, attr, None), depth + 1)
+            except Exception:
+                continue
+
+    walk(prediction)
+
+    if candidates:
+        return candidates[0]
+
+    cls_name = error.__class__.__name__.strip()
+    if cls_name:
+        return f"{default} ({cls_name})"
+    return default
+
+
 def _to_abs(path: str) -> str:
     """Convert /static/... or static/... into absolute path under STATIC_ROOT, else return as-is if absolute.
     """
@@ -198,7 +274,7 @@ def image_gen_inpaint_batch_task(
         logger.exception("[tasks.image_gen_inpaint_batch] error: %s", e)
         return {
             "success": False,
-            "error": str(e),
+            "error": _extract_generation_error_message(e, default="Image edit failed"),
             "workflow_id": workflow_id,
             "step_id": step_id,
         }
@@ -324,7 +400,7 @@ def image_gen_blend_images_batch_task(
         logger.exception("[tasks.image_gen_blend_images_batch] error: %s", e)
         return {
             "success": False,
-            "error": str(e),
+            "error": _extract_generation_error_message(e, default="Image blend failed"),
             "workflow_id": workflow_id,
             "step_id": step_id,
         }
@@ -645,7 +721,7 @@ def image_gen_upscale_batch_task(
         logger.exception("[tasks.image_gen_upscale_batch] error: %s", e)
         return {
             "success": False,
-            "error": str(e),
+            "error": _extract_generation_error_message(e, default="Image upscale failed"),
             "workflow_id": workflow_id,
             "step_id": step_id,
         }
@@ -750,7 +826,7 @@ def image_gen_text_to_image_batch_task(
         logger.exception("[tasks.image_gen_text_to_image_batch] error: %s", e)
         return {
             "success": False,
-            "error": str(e),
+            "error": _extract_generation_error_message(e, default="Image generation failed"),
             "workflow_id": workflow_id,
             "step_id": step_id,
         }

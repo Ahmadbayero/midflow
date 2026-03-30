@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from PIL import Image
 from shared.models.artifacts import resolve_uri_to_path
-from shared.models.provider_model_equivalents import get_atlascloud_equivalent
+from shared.models.provider_model_equivalents import get_atlascloud_equivalent, get_regenerate_model_equivalent
 from ai.utils.image_loader import load_image_pil, is_supabase_storage_path, ensure_local_path
 from ai.executor.materializer_video import (
     plan_video_style_if_applicable,
@@ -190,6 +190,23 @@ def _rewrite_error_message_for_uploads(raw_msg: str, default_msg: str) -> str:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _apply_regenerate_model_override(args_obj: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        if not isinstance(args_obj, dict):
+            return args_obj
+        provider_id = str(args_obj.get("provider_id") or "").strip()
+        model_id = str(args_obj.get("model_id") or "").strip()
+        mapped = get_regenerate_model_equivalent(provider_id, model_id)
+        if mapped is None:
+            return args_obj
+        prov_next, model_next = mapped
+        args_obj["provider_id"] = prov_next
+        args_obj["model_id"] = model_next
+    except Exception:
+        pass
+    return args_obj
 
 
 # Development-only flag to force Replicate→AtlasCloud fallback for image
@@ -2691,6 +2708,8 @@ def execute_plan_v2_dag(
                                     item["init_image_uri"] = img_uri
                                 # Reset items to a single entry for this regen call
                                 args_base["items"] = [item]
+                                if img_uri:
+                                    args_base = _apply_regenerate_model_override(args_base)
                             except Exception:
                                 # Best-effort; if anything fails, fall back to normal
                                 # multi-item behavior below.
@@ -4269,6 +4288,8 @@ def execute_plan_v2_dag(
                                                         it2["init_image_uri"] = init_uri
                                                     new_items.append(it2)
                                                 args_i["items"] = new_items
+                                                if any(isinstance(it, dict) and it.get("init_image_uri") for it in new_items):
+                                                    args_i = _apply_regenerate_model_override(args_i)
                             except Exception:
                                 pass
 

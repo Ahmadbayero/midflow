@@ -65,6 +65,7 @@ export default function WorkflowPage() {
     fetchNewWorkflowPlan,
     loadInitialWorkflow,
     setSteps: setWorkflowStoreSteps,
+    setError: setWorkflowError,
     stepInputValues, 
     setStepInputValue,
     stepUploadedMediaFiles,
@@ -868,9 +869,12 @@ export default function WorkflowPage() {
         return next;
       });
     },
-    onStepError: (stepId) => {
+    onStepError: (stepId, error) => {
       setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
       setNodeStatusForStep(stepId, 'error');
+      if (error) {
+        setWorkflowError(error);
+      }
     },
     onStepRunning: (stepId) => {
       setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'running' }));

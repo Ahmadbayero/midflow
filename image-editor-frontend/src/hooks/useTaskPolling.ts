@@ -3,7 +3,7 @@ import { getTaskStatus } from '@/services/workflowService';
 
 interface UseTaskPollingOptions {
   onStepSuccess: (stepId: string) => void;
-  onStepError: (stepId: string) => void;
+  onStepError: (stepId: string, error?: string) => void;
   onStepRunning: (stepId: string) => void;
   pollIntervalMs?: number;
   maxPollMs?: number;
@@ -42,7 +42,7 @@ export function useTaskPolling({
         if (elapsed >= maxPollMs) {
           console.warn(`[pollTaskStatus] timeout reached for step=${stepId}, task=${taskId} after ${elapsed}ms`);
           clearStepPolling(stepId);
-          onStepError(stepId);
+          onStepError(stepId, 'This step timed out while waiting for the provider. Please try again.');
           return;
         }
 
@@ -58,14 +58,14 @@ export function useTaskPolling({
         }
         if (state === 'FAILURE') {
           clearStepPolling(stepId);
-          onStepError(stepId);
+          onStepError(stepId, statusResponse.error || statusResponse.result?.error || statusResponse.result?.message);
           console.error(`Task ${taskId} for step ${stepId} failed.`, statusResponse.error);
           return;
         }
         if (state === 'REVOKED') {
           // Treat cancellation as terminal error for UI purposes
           clearStepPolling(stepId);
-          onStepError(stepId);
+          onStepError(stepId, 'This step was cancelled before completion.');
           console.warn(`Task ${taskId} for step ${stepId} was revoked.`);
           return;
         }
@@ -79,7 +79,7 @@ export function useTaskPolling({
         onStepRunning(stepId);
       } catch (error) {
         clearStepPolling(stepId);
-        onStepError(stepId);
+        onStepError(stepId, error instanceof Error ? error.message : 'Error polling task status');
         console.error(`Error polling task status for step ${stepId}:`, error);
       }
     }, pollIntervalMs);

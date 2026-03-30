@@ -62,6 +62,16 @@ _REPLICATE_TO_ATLASCLOUD: Dict[ReplicateKey, ProviderKey] = {
     ("replicate", "sync/lipsync-2-pro"): ("atlascloud", "sync/lipsync-2-pro"),
 }
 
+_ATLASCLOUD_REGENERATE_EDIT_EQUIVALENTS: Dict[str, str] = {
+    "black-forest-labs/flux-2-pro/text-to-image": "black-forest-labs/flux-2-pro/edit",
+    "google/nano-banana-pro/text-to-image": "google/nano-banana-pro/edit",
+    "google/nano-banana-2/text-to-image": "google/nano-banana-2/edit",
+    "alibaba/qwen-image/text-to-image-max": "alibaba/qwen-image/edit-plus",
+    "bytedance/seedream-v3": "bytedance/seededit-v3",
+}
+
+_ATLASCLOUD_EDIT_MODELS: set[str] = set(_ATLASCLOUD_REGENERATE_EDIT_EQUIVALENTS.values())
+
 
 def get_atlascloud_equivalent(
     provider_id: str,
@@ -82,5 +92,27 @@ def get_atlascloud_equivalent(
                 return ("atlascloud", "google/nano-banana-2/text-to-image")
 
         return _REPLICATE_TO_ATLASCLOUD.get((prov, base_model))
+    except Exception:
+        return None
+
+
+def get_regenerate_model_equivalent(
+    provider_id: str,
+    model_id: str,
+) -> Optional[ProviderKey]:
+    try:
+        prov = (provider_id or "").strip().lower()
+        base_model = (model_id or "").split(":", 1)[0].strip()
+        if prov != "atlascloud" or not base_model:
+            return None
+
+        if base_model in _ATLASCLOUD_EDIT_MODELS:
+            return (prov, base_model)
+
+        mapped = _ATLASCLOUD_REGENERATE_EDIT_EQUIVALENTS.get(base_model)
+        if mapped:
+            return (prov, mapped)
+
+        return (prov, "google/nano-banana-2/edit")
     except Exception:
         return None

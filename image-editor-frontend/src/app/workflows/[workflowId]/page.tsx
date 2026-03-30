@@ -6,7 +6,7 @@ import Header from '@/components/Header';
 import { useAuth } from '@/context/AuthProvider';
 import { useSelectionStore, useMediaStore } from '@/stores';
 import { useWorkflowStore } from '@/stores/workflowStore';
-import { PlusIcon, AlertCircleIcon, LoaderIcon, ArrowRightIcon, PlayIcon, AlertOctagonIcon, CheckCircleIcon, ChevronDownIcon } from 'lucide-react'; 
+import { AlertCircleIcon, LoaderIcon, PlayIcon, AlertOctagonIcon, CheckCircleIcon } from 'lucide-react'; 
 import {
   executeWorkflow,
   saveWorkflow,
@@ -17,18 +17,14 @@ import {
   clearWorkflowMedia,
   compileWorkflowSpec,
   cleanupLocalStatic,
-  getTaskStatus,
-  queueVideoCloneAnalysis,
   upsertWorkflowPreview,
-  type TaskStatusResponse,
   type WorkflowSpecPayload,
   type WorkflowStepSpecPayload,
   type WorkflowStepKind,
 } from '../../../services/workflowService'; 
 import { updateTemplate } from '@/services/templateService';
 import { Step, Workflow } from '../../../types/workflow';
-import { Button } from "@/components/ui/button";
-import { UploadedMediaFile, SelectionArea } from '../../../types/media';
+import { UploadedMediaFile } from '../../../types/media';
 import { StepCard } from '../../../components/workflow/StepCard';
 import StepperSidebar from '../../../components/workflow/StepperSidebar';
 import { ResultsPanel } from '../../../components/workflow/ResultsPanel';
@@ -64,7 +60,7 @@ export default function WorkflowPage() {
     initialRequest,
     steps,
     isLoading,
-    error: workflowError,
+    error: _workflowError,
     setCurrentRequest,
     fetchNewWorkflowPlan,
     loadInitialWorkflow,
@@ -82,9 +78,9 @@ export default function WorkflowPage() {
     setGraphSpec: setGraphSpecStore,
     mergeGraphSpec,
     stepNodeMap,
-    setStepNodeMap,
+    setStepNodeMap: _setStepNodeMap,
     nodeStatusById,
-    setNodeStatus,
+    setNodeStatus: _setNodeStatus,
     setNodeStatuses,
     graphDirty,
     setGraphDirty,
@@ -92,7 +88,7 @@ export default function WorkflowPage() {
     setHasExecuted,
     setHasPersistedData,
     hasUnsavedChanges,
-    setHasUnsavedChanges,
+    setHasUnsavedChanges: _setHasUnsavedChanges,
     sourceTemplateId,
     sourceTemplateVariationId,
   } = useWorkflowStore((state) => state);
@@ -510,14 +506,13 @@ export default function WorkflowPage() {
     return result;
   }, [steps]);
 
-  const [errorSuggestions, setErrorSuggestions] = useState<string[]>([]);
-  const [refiningStepId, setRefiningStepId] = useState<string | null>(null);
-  const [isWorkflowValid, setIsWorkflowValid] = useState<boolean>(true); // Optimistic: assume valid until proven otherwise
+  const [_errorSuggestions, setErrorSuggestions] = useState<string[]>([]);
+  const [refiningStepId, _setRefiningStepId] = useState<string | null>(null);
+  const [_isWorkflowValid, setIsWorkflowValid] = useState<boolean>(true); // Optimistic: assume valid until proven otherwise
   const [completedSteps, setCompletedSteps] = useState<Set<string>>(new Set()); 
   const [stepExecutionStatus, setStepExecutionStatus] = useState<Record<string, 'running' | 'success' | 'error' | null>>({});
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
-  
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
   const [executionResult, setExecutionResult] = useState<any>(null);
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
@@ -780,7 +775,7 @@ export default function WorkflowPage() {
   // Merge refined steps while enforcing data retention rules:
   // - If new steps are appended after existing media/editor steps -> preserve their media/selections
   // - If a step is inserted before/above any media/editor step -> clear media/selections for affected steps and reset their statuses
-  const mergeStepsWithRetention = useCallback((prevSteps: Step[], nextSteps: Step[]) => {
+  const _mergeStepsWithRetention = useCallback((prevSteps: Step[], nextSteps: Step[]) => {
     const prevIds = (prevSteps || []).map(s => s.id);
     const nextIds = (nextSteps || []).map(s => s.id);
     let i = 0;
@@ -844,7 +839,7 @@ export default function WorkflowPage() {
   }, []);
 
   // Helper to reset node statuses for a set of steps using a given graphSpec (avoids waiting for stepNodeMap effect)
-  const resetStatusesForSteps = useCallback((gSpec: any, stepIds: string[]) => {
+  const _resetStatusesForSteps = useCallback((gSpec: any, stepIds: string[]) => {
     if (!gSpec || !Array.isArray(gSpec?.graph?.nodes) || !Array.isArray(stepIds) || stepIds.length === 0) return;
     try {
       const ids = new Set(stepIds);
@@ -863,7 +858,7 @@ export default function WorkflowPage() {
   }, [setNodeStatuses]);
 
   // Task polling hook
-  const { pollTaskStatus, clearStepPolling } = useTaskPolling({
+  useTaskPolling({
     onStepSuccess: (stepId) => {
       setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
       setNodeStatusForStep(stepId, 'success');
@@ -1076,10 +1071,10 @@ export default function WorkflowPage() {
   // Autosave logic is now provided by useWorkflowAutosave()
 
   // Inpaint/ Upscale hooks
-  const { runInpaint, runUpscale, runTextToImage } = useInpaint();
+  const { runInpaint: _runInpaint, runUpscale: _runUpscale, runTextToImage: _runTextToImage } = useInpaint();
 
   // PlanV2 execution hook for action buttons
-  const { executeStep: executePlanV2Step, isExecuting: isPlanExecuting, error: planExecutionError } = usePlanV2Execution();
+  const { executeStep: executePlanV2Step, isExecuting: _isPlanExecuting, error: _planExecutionError } = usePlanV2Execution();
 
   // Selected step state for stepper sidebar layout
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
@@ -1090,7 +1085,7 @@ export default function WorkflowPage() {
   // Auto-mask removed from MVP
 
   // Helper function to check if a step is completed
-  const isStepCompleted = (step: Step): boolean => {
+  const isStepCompleted = useCallback((step: Step): boolean => {
     const isUploadOptional = (s: Step): boolean => {
       try {
         if ((s as any)?.optional === true) return true;
@@ -1178,7 +1173,7 @@ export default function WorkflowPage() {
   }
     
     return false;
-  };
+  }, [stepNodeMap, nodeStatusById, stepUploadedMediaFiles, stepInputValues, steps, completedSteps]);
 
   const disabledStepIds = useMemo(() => {
     // Short-circuit: for now, do not disable any steps based on completion logic.
@@ -1228,13 +1223,13 @@ export default function WorkflowPage() {
     // } catch {}
 
     return disabledIds;
-  }, [steps, stepUploadedMediaFiles, stepInputValues, completedSteps, nodeStatusById, stepNodeMap, validationResult]);
+  }, [steps, stepUploadedMediaFiles, completedSteps, nodeStatusById, stepNodeMap, isStepCompleted]);
 
   // When node statuses are present, derive completedSteps from them to keep UI in sync with orchestrator
   useEffect(() => {
     if (!nodeStatusById || Object.keys(nodeStatusById).length === 0) return;
     try {
-      setCompletedSteps(prevCompleted => {
+      setCompletedSteps(_prevCompleted => {
         const next = new Set<string>();
         for (const s of steps) {
           const ids = (stepNodeMap && stepNodeMap[s.id]) || [];
@@ -1278,7 +1273,7 @@ export default function WorkflowPage() {
     if (!selectedStepId || !visibleSteps.find(s => s.id === selectedStepId)) {
       setSelectedStepId(visibleSteps[0].id);
     }
-  }, [visibleSteps]);
+  }, [visibleSteps, selectedStepId]);
 
   useEffect(() => {
     if (currentEditorStep) {
@@ -1516,7 +1511,7 @@ export default function WorkflowPage() {
       });
 
     return () => { cancelled = true };
-  }, [workflowIdFromUrl, loadInitialWorkflow]);
+  }, [workflowIdFromUrl, loadInitialWorkflow, setGraphSpecStore]);
 
   useEffect(() => {
     // Guard against StrictMode double-mount and duplicate initialization
@@ -1644,7 +1639,7 @@ export default function WorkflowPage() {
         });
       }
     }
-  }, [initialRequest, steps, setCurrentRequest, fetchNewWorkflowPlan, loadInitialWorkflow, addUploadedMediaFiles, setActiveMedia, workflowIdFromUrl]);
+  }, [initialRequest, steps, setCurrentRequest, fetchNewWorkflowPlan, loadInitialWorkflow, addUploadedMediaFiles, setActiveMedia, workflowIdFromUrl, autoSaveGeneratedWorkflow]);
 
   // Debug logs removed - they were cluttering console with null values on mount
 
@@ -1678,7 +1673,7 @@ export default function WorkflowPage() {
     setEditingStepId(null)
   }
   
-  const handleEditStep = (stepId: string) => { // This function is for UI state (e.g. inline editing of step title/desc)
+  const _handleEditStep = (stepId: string) => { // This function is for UI state (e.g. inline editing of step title/desc)
     setEditingStepId(stepId);
   };
 
@@ -2837,15 +2832,16 @@ export default function WorkflowPage() {
       // Persist deletion to Supabase. The local state is already updated by
       // removeUploadedMediaFile above; we only need the backend to persist
       // the removal so future reloads don't bring the deleted media back.
+      // IMPORTANT: Do NOT replace local steps with backend response - the backend
+      // may return stale/expired signed URLs which would break all other images.
       (async () => {
         try {
           const result = await clearWorkflowMedia(workflowId, fileId);
-          if (Array.isArray((result as any)?.steps)) {
-            useWorkflowStore.setState({
-              steps: (result as any).steps as Step[],
-              hasPersistedData: true,
-            } as any);
+          // Only confirm persistence succeeded - do NOT replace steps as local state is correct
+          if ((result as any)?.success) {
+            useWorkflowStore.setState({ hasPersistedData: true } as any);
           }
+          // Graph spec and timeline can be safely updated as they don't contain signed URLs
           if ((result as any)?.graph_spec) {
             setGraphSpec((result as any).graph_spec);
             mergeGraphSpec((result as any).graph_spec);
@@ -2885,7 +2881,7 @@ export default function WorkflowPage() {
       s.component_type === 'button_action' || !!s.requires_editor_input
     ));
     const absoluteNextConsumerIdx = nextConsumerIdx >= 0 ? (currentIdx + 1 + nextConsumerIdx) : -1;
-    const selectedMedia = updated.filter((m: any) => (m as any)?.selected);
+    const _selectedMedia = updated.filter((m: any) => (m as any)?.selected);
 
     // Update download step to reflect current selection state across all steps
     const downloadStepIdx = nextSteps.findIndex((s: Step) => s.component_type === 'download');
@@ -2989,7 +2985,7 @@ export default function WorkflowPage() {
     const descLower = typeof (currentStep as any).description === 'string'
       ? (currentStep as any).description.toLowerCase()
       : '';
-    const idLower = (currentStep?.id || '').toLowerCase();
+    const _idLower = (currentStep?.id || '').toLowerCase();
     const preferredSourceStepId = String((currentStep as any)?.media_source_step_id || '').trim();
     const req = Array.isArray((currentStep as any)?.required_parameters) ? ((currentStep as any).required_parameters as any[]) : [];
     const paramKeys = new Set(req.map((p: any) => String(p?.key || '')).filter(Boolean));
@@ -3058,7 +3054,7 @@ export default function WorkflowPage() {
         const mediaIds = new Set(prevStep.selections.map((s: any) => s.mediaId).filter(Boolean));
         for (const mid of mediaIds) {
           // Find this media in stepUploadedMediaFiles
-          for (const [sid, mediaMap] of Object.entries(stepUploadedMediaFiles)) {
+          for (const [_sid, mediaMap] of Object.entries(stepUploadedMediaFiles)) {
             const mf = (mediaMap as Record<string, UploadedMediaFile>)[mid as string];
             if (mf && !seenIds.has(mf.id)) {
               seenIds.add(mf.id);
@@ -3276,7 +3272,7 @@ export default function WorkflowPage() {
         // the graphSpec for a Tool node whose metadata.ui_step_id matches this
         // step id and whose tool name is image.gen.text_to_image_sequential (or
         // normalized variant).
-        const isSequentialT2iStep = (() => {
+        const _isSequentialT2iStep = (() => {
           try {
             const g = (planToUse as any)?.graph;
             if (!g || !Array.isArray(g.nodes)) return false;
@@ -4039,7 +4035,7 @@ export default function WorkflowPage() {
         // Fallback: build from artifacts if no server-persisted media available
         if (outputMedia.length === 0 && exportArtifacts.length > 0) {
           const stamp = Date.now();
-          exportArtifacts.forEach((art: any, idx: number) => {
+          exportArtifacts.forEach((art: any, _idx: number) => {
             const mediaUris = Array.isArray(art.metadata?.media) ? art.metadata.media : [];
             // Prefer backend-provided model_id, but fall back to the model_id used for this execution
             const modelIdFromArtifact = (art.metadata?.model_id as string | undefined) || modelIdForGeneration || undefined;
@@ -4144,7 +4140,7 @@ export default function WorkflowPage() {
         console.log(`[handleActionClick] Extracted ${outputMedia.length} output media items`);
         
         // Update step.media with outputs (always append, deduping by url/id)
-        let nextSteps = steps.map(s => {
+        const nextSteps = steps.map(s => {
           if (s.id !== stepId) return s;
           const existing = Array.isArray((s as any).media) ? (s as any).media : [];
           const merged = [...existing, ...outputMedia];
@@ -4340,14 +4336,11 @@ export default function WorkflowPage() {
     }
   };
 
-  const handleRegenerateMedia = useCallback(
-    (stepId: string, mediaId: string) => {
-      const step = steps.find(s => s.id === stepId);
-      if (!step) return;
-      void handleActionClick(stepId, step, { regenTargetMediaId: mediaId });
-    },
-    [steps, handleActionClick],
-  );
+  const handleRegenerateMedia = (stepId: string, mediaId: string) => {
+    const step = steps.find(s => s.id === stepId);
+    if (!step) return;
+    void handleActionClick(stepId, step, { regenTargetMediaId: mediaId });
+  };
 
   // Editor handlers (openEditor, confirmEditor, cancelEditor) are now provided by useWorkflowEditor hook.
   const openEditor = (step: Step) => {
@@ -4565,7 +4558,7 @@ export default function WorkflowPage() {
 
   // Proactively validate when workflow state changes (debounced)
   const validationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const lastValidatedHashRef = useRef<string>('');
+  const _lastValidatedHashRef = useRef<string>('');
   const workflowReadyForValidationRef = useRef<boolean>(false);
   const skipNextValidationRef = useRef<boolean>(false);
   const postEditorValidationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -4588,7 +4581,6 @@ export default function WorkflowPage() {
       clearTimeout(validationTimeoutRef.current);
     }
     return;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [steps, stepUploadedMediaFiles, stepInputValues, graphSpec, initialRequest, currentRequest, normalizedNodeStatusById, isExecuting, isValidating, isEditorOpen]);
 
   const handleExecuteWorkflow = async () => {
@@ -5187,13 +5179,12 @@ export default function WorkflowPage() {
         style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}
       >
         <Header onReset={handleReset} />
-        
-        <div className={`relative z-10 flex flex-1 min-h-0 ${isEditorOpen ? 'overflow-hidden' : ''}`}>
+        <div className={`relative z-10 flex flex-col lg:flex-row flex-1 min-h-0 ${isEditorOpen ? 'overflow-hidden' : ''}`}>
           {/* Column 1: Compact stepper sidebar (numbers only) when editor is closed */}
           {!isEditorOpen && (
           <div 
-            className="relative hidden md:flex w-16 shrink-0 overflow-visible z-30" 
-            style={{ borderRight: '1px solid var(--editor-border)', background: 'var(--editor-bg-secondary)' }}
+            className="relative flex w-full lg:w-16 shrink-0 overflow-visible z-30 border-b lg:border-b-0 lg:border-r" 
+            style={{ borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)' }}
           >
             <GlowingEffect
               spread={22}
@@ -5446,7 +5437,7 @@ export default function WorkflowPage() {
             <>
             {/* Column 2: Step card configuration (middle - flexes to fill remaining space) */}
             <div 
-              className="flex-1 h-full py-4 px-2 md:py-6 md:px-4 overflow-y-auto scrollbar-hide bg-transparent"
+              className="flex-1 min-h-0 lg:h-full py-4 px-2 md:py-6 md:px-4 overflow-y-auto scrollbar-hide bg-transparent"
             >
               <WorkflowControls
                 currentRequest={currentRequest}
@@ -5766,15 +5757,15 @@ export default function WorkflowPage() {
             
             {/* Column 3: Results panel (right side - dynamic width based on content) */}
             <div 
-              className={`relative hidden md:flex shrink-0 h-full overflow-hidden overflow-y-auto scrollbar-hide transition-all duration-300 ease-in-out
+              className={`relative flex shrink-0 w-full lg:w-auto lg:h-full min-h-0 max-h-[45vh] lg:max-h-none overflow-hidden overflow-y-auto scrollbar-hide transition-all duration-300 ease-in-out border-t lg:border-t-0 lg:border-l
                 ${resultsCount === 0
-                  ? 'w-[240px] lg:w-[260px] xl:w-[280px]'
+                  ? 'lg:w-[260px] xl:w-[280px]'
                   : resultsCount === 1
-                    ? 'w-[380px] lg:w-[420px] xl:w-[460px]'
+                    ? 'lg:w-[420px] xl:w-[460px]'
                     : resultsCount === 2
-                      ? 'w-[520px] lg:w-[560px] xl:w-[640px] max-w-[55vw]'
-                      : 'w-[700px] lg:w-[760px] xl:w-[880px] max-w-[60vw]'}`}
-              style={{ borderLeft: '1px solid var(--editor-border)' }}
+                      ? 'lg:w-[560px] xl:w-[640px] lg:max-w-[55vw]'
+                      : 'lg:w-[760px] xl:w-[880px] lg:max-w-[60vw]'}`}
+              style={{ borderColor: 'var(--editor-border)' }}
             >
               <GlowingEffect
                 spread={24}

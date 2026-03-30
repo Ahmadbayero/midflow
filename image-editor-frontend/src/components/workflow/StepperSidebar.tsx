@@ -205,8 +205,8 @@ export default function StepperSidebar({
   // Compact mode: render minimal stepper with just numbers
   if (compact) {
     return (
-      <aside className="h-full w-full flex flex-col overflow-visible" style={{ background: 'transparent' }}>
-        <div className="px-2 py-4 border-b flex items-center justify-center relative" style={{ borderColor: 'var(--editor-border)' }}>
+      <aside className="w-full flex flex-row lg:flex-col lg:h-full overflow-visible" style={{ background: 'transparent' }}>
+        <div className="px-2 py-2 lg:py-4 border-r lg:border-r-0 lg:border-b flex items-center justify-center relative" style={{ borderColor: 'var(--editor-border)' }}>
           {onAddStep && (
             <div className="relative" ref={addMenuRef}>
               <button
@@ -508,7 +508,7 @@ export default function StepperSidebar({
             </div>
           )}
         </div>
-        <ol className="py-3 flex-1 flex flex-col items-center gap-1">
+        <ol className="py-2 lg:py-3 px-2 lg:px-0 flex-1 flex flex-row lg:flex-col items-center gap-1 overflow-x-auto lg:overflow-x-visible overflow-y-visible lg:overflow-y-auto">
           {steps.map((step, idx) => {
             const isSelected = step.id === selectedStepId;
             const isDisabled = disabledStepIds.has(step.id);
@@ -557,7 +557,7 @@ export default function StepperSidebar({
                 </div>
                 {/* Connector line */}
                 {idx < steps.length - 1 && (
-                  <div className="absolute left-1/2 -translate-x-1/2 top-full h-1 w-0.5 bg-white/10" />
+                  <div className="absolute left-full top-1/2 -translate-y-1/2 w-1 h-0.5 lg:left-1/2 lg:-translate-x-1/2 lg:top-full lg:translate-y-0 lg:h-1 lg:w-0.5 bg-white/10" />
                 )}
               </li>
             );

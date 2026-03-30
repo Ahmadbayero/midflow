@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { FiRefreshCw, FiGrid, FiZap, FiMenu, FiX, FiUser, FiLogIn, FiLogOut, FiSun, FiMoon, FiChevronDown } from 'react-icons/fi'
+import { FiRefreshCw, FiGrid, FiZap, FiMenu, FiX, FiUser, FiLogIn, FiLogOut, FiSun, FiMoon, FiChevronDown, FiMail } from 'react-icons/fi'
 import { usePathname, useRouter } from 'next/navigation'
 import { useAuth } from '@/context/AuthProvider'
 import { useTheme } from 'next-themes'
@@ -13,6 +13,7 @@ interface HeaderProps {
 }
 
 const PENDING_MANUAL_TOOL_KIND_KEY = 'pending_manual_tool_kind'
+const PUBLIC_FEEDBACK_EMAIL = 'founder@midflow.ai'
 
 const Header: React.FC<HeaderProps> = ({ onReset }) => {
   const pathname = usePathname();
@@ -89,6 +90,36 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
       setIsCreatingToolWorkflow(false);
     }
   };
+
+  const handleSendFeedback = () => {
+    if (typeof window === 'undefined') return;
+
+    const pageUrl = window.location.href;
+    const pagePath = pathname || '/';
+    const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : 'Unavailable';
+    const signedInAs = !loading && user && !isAnonymous ? (user.email || 'Unknown') : 'Not signed in';
+    const subject = `MidFlow feedback — ${pagePath}`;
+    const body = [
+      'Hi MidFlow team,',
+      '',
+      'I would like to report feedback.',
+      '',
+      `Page: ${pageUrl}`,
+      `Signed in as: ${signedInAs}`,
+      `Browser: ${userAgent}`,
+      '',
+      'What I was trying to do:',
+      '',
+      'What happened instead:',
+      '',
+      'Any extra context or screenshots:',
+      '',
+    ].join('\n');
+
+    setAccountMenuOpen(false);
+    setMobileMenuOpen(false);
+    window.location.href = `mailto:${PUBLIC_FEEDBACK_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  };
   
   return (
     <>
@@ -115,6 +146,16 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
             style={{ color: 'var(--editor-text-primary)' }}
           >
             MidFlow
+          </span>
+          <span
+            className="hidden sm:inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.18em]"
+            style={{
+              background: 'color-mix(in srgb, var(--editor-accent) 18%, transparent)',
+              color: 'var(--editor-accent)',
+              border: '1px solid color-mix(in srgb, var(--editor-accent) 28%, transparent)',
+            }}
+          >
+            Public Beta
           </span>
         </Link>
       </div>
@@ -236,6 +277,18 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
                   <span className="font-medium">New Project</span>
                 </button>
               )}
+
+              <div style={{ borderTop: '1px solid var(--editor-border)' }} />
+
+              <button
+                type="button"
+                onClick={handleSendFeedback}
+                className="w-full px-4 py-3 flex items-center gap-3 text-sm transition-colors"
+                style={{ color: 'var(--editor-text-primary)' }}
+              >
+                <FiMail className="h-4 w-4" />
+                <span className="font-medium">Send feedback</span>
+              </button>
 
               <div style={{ borderTop: '1px solid var(--editor-border)' }} />
 
@@ -381,6 +434,16 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
               New Project
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={handleSendFeedback}
+            className="flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-colors"
+            style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+          >
+            <FiMail className="h-4 w-4" />
+            Send feedback
+          </button>
 
           <div className="flex-1" />
 

@@ -364,7 +364,12 @@ export function ResultsPanel({
                       )}
                       {canRegenerate && (
                         <button
-                          onClick={(e) => { e.stopPropagation(); onRegenerateMedia && onRegenerateMedia(String(m.id)); }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (onRegenerateMedia) {
+                              onRegenerateMedia(String(m.id));
+                            }
+                          }}
                           className="inline-flex h-7 items-center justify-center gap-1 rounded-lg bg-blue-500/80 px-2.5 text-[11px] font-medium text-white backdrop-blur-sm transition-all hover:bg-blue-500"
                           title="Regenerate"
                         >

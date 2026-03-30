@@ -9,11 +9,29 @@ const CREDITS_PER_PACK = 250
 const PRICE_PER_PACK_KOBO = 1500000 // NGN 15,000 in kobo
 const MAX_QUANTITY = 20
 
+function getAccessToken(req: NextRequest): string | null {
+  return (
+    req.headers.get('authorization')?.replace(/^[Bb]earer\s+/, '') ||
+    req.cookies.get('sb-access-token')?.value ||
+    null
+  )
+}
+
 async function getUserSubAndEmail(req: NextRequest): Promise<{ sub: string | null, email: string | null, plan: string | null, isAnonymous: boolean }> {
   try {
-    const url = new URL('/api/auth/me', req.nextUrl.origin)
-    const resp = await fetch(url.toString(), {
-      headers: { cookie: req.headers.get('cookie') || '' },
+    const token = getAccessToken(req)
+    if (!token) {
+      return { sub: null, email: null, plan: null, isAnonymous: false }
+    }
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+    }
+    const guestRef = req.cookies.get('guest_ref')?.value
+    if (guestRef) {
+      headers['Cookie'] = `guest_ref=${guestRef}`
+    }
+    const resp = await fetch(`${API_BASE}/v1/auth/me`, {
+      headers,
       cache: 'no-store',
       // short timeout
       signal: AbortSignal.timeout(10000),

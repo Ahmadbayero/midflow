@@ -24,12 +24,12 @@ def test_free_user_gets_initial_credits_once_per_user_and_device():
     assert uploads_again == 0
 
 
-def test_second_account_on_same_device_gets_no_new_free_credits():
+def test_second_account_on_same_device_gets_its_own_free_credits():
     first_credits, _ = redis_client.ensure_defaults("user-1", plan="free", guest_ref="device-1")
     second_credits, _ = redis_client.ensure_defaults("user-2", plan="free", guest_ref="device-1")
 
     assert first_credits == redis_client.FREE_PLAN_CREDITS
-    assert second_credits == 0
+    assert second_credits == redis_client.FREE_PLAN_CREDITS
 
 
 def test_same_account_on_new_device_gets_no_second_free_grant():
@@ -47,6 +47,14 @@ def test_paid_plan_defaults_to_zero_credits():
 
     assert credits == 0
     assert uploads == 0
+
+
+def test_second_anonymous_user_on_same_device_gets_no_new_free_credits():
+    first_credits, _ = redis_client.ensure_defaults("anon-1", plan="anonymous", guest_ref="device-1")
+    second_credits, _ = redis_client.ensure_defaults("anon-2", plan="anonymous", guest_ref="device-1")
+
+    assert first_credits == redis_client.FREE_PLAN_CREDITS
+    assert second_credits == 0
 
 
 def test_anonymous_user_then_signup_gets_credits():

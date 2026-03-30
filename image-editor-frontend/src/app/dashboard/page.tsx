@@ -409,7 +409,7 @@ export default function DashboardPage() {
       setBuyLoading(true)
       setBuyDialogError(null)
 
-      const resp = await fetch('/api/billing/checkout', {
+      const resp = await authFetch('/api/billing/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ quantity }),
@@ -432,7 +432,7 @@ export default function DashboardPage() {
     } finally {
       setBuyLoading(false)
     }
-  }, [buyQuantity])
+  }, [authFetch, buyQuantity])
 
   // Removed automatic anonymous sign-in to prevent granting new free credits after sign-out.
   // Guests can still try features from the home page or explicit CTAs.

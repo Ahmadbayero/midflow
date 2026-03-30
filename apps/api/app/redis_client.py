@@ -96,6 +96,7 @@ def ensure_defaults(sub: str, plan: Optional[str] = None, guest_ref: Optional[st
     normalized_plan = str(plan or "").lower()
     is_free_plan = normalized_plan in {"free", "anon", "anonymous"}
     is_anonymous = normalized_plan in {"anon", "anonymous"}
+    effective_guest_ref = guest_ref if is_anonymous else None
     # Initialize uploads counter if missing
     if _get(uploads_key) is None:
         _set(uploads_key, "0")
@@ -112,7 +113,7 @@ def ensure_defaults(sub: str, plan: Optional[str] = None, guest_ref: Optional[st
     if credits_str is None or needs_healing:
         initial_credits = 0
         if is_free_plan:
-            user_grant_key, guest_grant_key = free_grant_keys(sub, guest_ref, is_anonymous=is_anonymous)
+            user_grant_key, guest_grant_key = free_grant_keys(sub, effective_guest_ref, is_anonymous=is_anonymous)
             grant_already_claimed = False
             if user_grant_key and _get(user_grant_key) is not None:
                 grant_already_claimed = True

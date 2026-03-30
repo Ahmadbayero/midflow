@@ -4,10 +4,10 @@ from typing import Dict, Any, List, Optional
 
 import os
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from app.config import STATIC_DIR, RATE_LIMIT_GLOBAL
+from app.config import STATIC_DIR, RATE_LIMIT_GLOBAL, ADMIN_API_SECRET
 from ..limiter import limiter
 
 
@@ -18,12 +18,20 @@ class CleanupRequest(BaseModel):
     paths: List[str]
 
 
+def _require_admin(secret_header: Optional[str]) -> None:
+    if not ADMIN_API_SECRET:
+        raise HTTPException(status_code=403, detail="Static cleanup not configured")
+    if not secret_header or secret_header != ADMIN_API_SECRET:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+
 def _cleanup_empty_parents(path: str, base: str) -> None:
     base_abs = os.path.abspath(base or "/static")
     uploads_root = os.path.join(base_abs, "uploads")
     temp_root = os.path.join(base_abs, "temp")
     processed_root = os.path.join(base_abs, "processed")
-    roots = {base_abs, uploads_root, temp_root, processed_root}
+    exports_root = os.path.join(base_abs, "exports")
+    roots = {base_abs, uploads_root, temp_root, processed_root, exports_root}
 
     cur = os.path.dirname(os.path.abspath(path))
     while cur.startswith(base_abs.rstrip(os.sep) + os.sep) and cur not in roots:
@@ -36,7 +44,8 @@ def _cleanup_empty_parents(path: str, base: str) -> None:
 
 @router.post("/cleanup_local")
 @limiter.limit(RATE_LIMIT_GLOBAL)
-def cleanup_local_static(request: Request, payload: CleanupRequest) -> Dict[str, Any]:
+def cleanup_local_static(request: Request, payload: CleanupRequest, x_admin_secret: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _require_admin(x_admin_secret)
     """Delete specific local static files under STATIC_DIR.
 
     The frontend passes web-style or static-style paths, e.g.:

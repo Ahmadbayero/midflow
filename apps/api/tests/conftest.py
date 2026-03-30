@@ -43,6 +43,8 @@ class MockDatabase:
             "workflows": [],
             "runs": [],
             "events": [],
+            "tasks": [],
+            "profit_ledger": [],
         }
     
     def reset(self):

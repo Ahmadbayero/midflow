@@ -22,6 +22,7 @@ from ..schemas import (
 from ..auth import get_bearer_token
 from ..routers.auth import verify_any_token
 from ..db import db_enabled, db_insert, db_update, now_iso
+from ..profit_ledger import write_run_profit_ledger
 from ..routers.workflows import attach_artifacts_to_workflow
 from ..redis_client import ensure_defaults, get_credits, consume_credits, publish_event, get_events, set_paused, is_paused
 from ai.executor.orchestrator import (
@@ -396,6 +397,22 @@ def ai_orchestrate_batch_cutouts(payload: OrchestrateBatchCutoutsRequest, reques
     ]
     run_id = payload.run_id or str(uuid.uuid4())
 
+    credits_consumed_total = 0
+
+    def _tracking_consume_credits(owner_id: str, amount: int) -> None:
+        nonlocal credits_consumed_total
+        try:
+            amt_int = int(amount or 0)
+        except Exception:
+            amt_int = 0
+        consume_credits(owner_id, amt_int)
+        if amt_int <= 0:
+            return
+        try:
+            credits_consumed_total += max(amt_int, 0)
+        except Exception:
+            pass
+
     # Helper: DB-backed run + events
     def _on_event(e: Dict[str, Any]):
         publish_event(run_id, e)
@@ -421,7 +438,7 @@ def ai_orchestrate_batch_cutouts(payload: OrchestrateBatchCutoutsRequest, reques
             pass
 
     # Wire credit interface for orchestrator
-    iface = CreditIface(get_credits=get_credits, consume_credits=consume_credits)
+    iface = CreditIface(get_credits=get_credits, consume_credits=_tracking_consume_credits)
 
     try:
         artifacts = execute_batch_cutouts_with_masks(
@@ -438,7 +455,21 @@ def ai_orchestrate_batch_cutouts(payload: OrchestrateBatchCutoutsRequest, reques
         )
         if db_enabled():
             try:
-                db_update("runs", run_id, {"status": "completed", "updated_at": now_iso()})
+                patch_ok: Dict[str, Any] = {"status": "completed", "updated_at": now_iso()}
+                if credits_consumed_total > 0:
+                    patch_ok["credits_used"] = int(credits_consumed_total)
+                db_update("runs", run_id, patch_ok)
+            except Exception:
+                pass
+        if credits_consumed_total > 0:
+            try:
+                write_run_profit_ledger(
+                    owner_id=sub,
+                    run_id=run_id,
+                    workflow_id=payload.workflow_id,
+                    kind="batch_cutouts",
+                    credits_used=int(credits_consumed_total),
+                )
             except Exception:
                 pass
         return {"success": True, "run_id": run_id, "artifacts": artifacts}
@@ -453,6 +484,17 @@ def ai_orchestrate_batch_cutouts(payload: OrchestrateBatchCutoutsRequest, reques
                 except Exception:
                     pass
                 db_update("runs", run_id, patch_err)
+            except Exception:
+                pass
+        if credits_consumed_total > 0:
+            try:
+                write_run_profit_ledger(
+                    owner_id=sub,
+                    run_id=run_id,
+                    workflow_id=payload.workflow_id,
+                    kind="batch_cutouts",
+                    credits_used=int(credits_consumed_total),
+                )
             except Exception:
                 pass
         raise HTTPException(status_code=500, detail=str(e))
@@ -986,6 +1028,9 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
         except Exception:
             pass
 
+    prov_used: Optional[str] = None
+    model_used: Optional[str] = None
+
     try:
         try:
             masks = payload.run_ctx.get("verified_masks_by_media") if payload.run_ctx else None
@@ -1021,7 +1066,8 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
                 pass
         try:
             if credits_consumed_total > 0:
-                prov_used, model_used = _infer_primary_model_from_plan(pv2, payload.run_ctx or {})
+                if prov_used is None and model_used is None:
+                    prov_used, model_used = _infer_primary_model_from_plan(pv2, payload.run_ctx or {})
                 if prov_used or model_used:
                     _on_event(
                         {
@@ -1034,6 +1080,19 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
                     )
         except Exception:
             pass
+        if credits_consumed_total > 0:
+            try:
+                write_run_profit_ledger(
+                    owner_id=sub,
+                    run_id=run_id,
+                    workflow_id=payload.run_ctx.get("workflow_id"),
+                    kind="plan_v2",
+                    credits_used=int(credits_consumed_total),
+                    provider_id=prov_used,
+                    model_id=model_used,
+                )
+            except Exception:
+                pass
         logger.info("[API] execute-plan-v2 complete run_id=%s artifacts=%d", run_id, len(artifacts))
 
         # Inspect artifacts for ui/error entries. When *all* artifacts are errors,
@@ -1193,7 +1252,29 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
         _on_event({"type": "run_error", "message": str(e)})
         if db_enabled():
             try:
-                db_update("runs", run_id, {"status": "failed", "error": str(e), "updated_at": now_iso()})
+                patch_err: Dict[str, Any] = {"status": "failed", "error": str(e), "updated_at": now_iso()}
+                if credits_consumed_total > 0:
+                    patch_err["credits_used"] = int(credits_consumed_total)
+                    if prov_used is None and model_used is None:
+                        prov_used, model_used = _infer_primary_model_from_plan(pv2, payload.run_ctx or {})
+                    if prov_used:
+                        patch_err["provider"] = prov_used
+                    if model_used:
+                        patch_err["provider_model_id"] = model_used
+                db_update("runs", run_id, patch_err)
+            except Exception:
+                pass
+        if credits_consumed_total > 0:
+            try:
+                write_run_profit_ledger(
+                    owner_id=sub,
+                    run_id=run_id,
+                    workflow_id=payload.run_ctx.get("workflow_id"),
+                    kind="plan_v2",
+                    credits_used=int(credits_consumed_total),
+                    provider_id=prov_used,
+                    model_id=model_used,
+                )
             except Exception:
                 pass
         raise HTTPException(status_code=500, detail=str(e))

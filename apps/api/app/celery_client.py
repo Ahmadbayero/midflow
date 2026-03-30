@@ -6,6 +6,7 @@ from celery import Celery
 from celery.result import AsyncResult
 from .config import REDIS_URL
 from .db import db_enabled, db_insert, db_update, now_iso, db_select_where
+from .profit_ledger import write_run_profit_ledger
 from .redis_client import add_credits, consume_credits
 
 # Set up logging
@@ -257,6 +258,54 @@ def _update_analysis_run(task_id: str, billing_meta: Optional[Dict[str, Any]], *
         logger.warning("Failed to update analysis run %s -> %s: %s", run_id, status, e)
 
 
+def _write_analysis_profit_ledger(task_rec: Optional[Dict[str, Any]], billing_meta: Optional[Dict[str, Any]], credits_used: int) -> None:
+    if not db_enabled() or not isinstance(task_rec, dict):
+        return
+    try:
+        credits = int(max(credits_used or 0, 0))
+    except Exception:
+        credits = 0
+    if credits <= 0:
+        return
+    owner_id = task_rec.get("owner_id")
+    if not owner_id:
+        return
+    payload = task_rec.get("payload") if isinstance(task_rec.get("payload"), dict) else {}
+    run_id = None
+    try:
+        run_id = (billing_meta or {}).get("run_id") or task_rec.get("id")
+    except Exception:
+        run_id = task_rec.get("id")
+    if not run_id:
+        return
+    workflow_id = task_rec.get("workflow_id") or payload.get("workflow_id") or (billing_meta or {}).get("workflow_id")
+    kind = (billing_meta or {}).get("run_kind") or task_rec.get("kind") or task_rec.get("type")
+    model_id = payload.get("llm_model") if isinstance(payload.get("llm_model"), str) else None
+    settled_at = None
+    try:
+        result_payload = task_rec.get("result")
+        if isinstance(result_payload, dict):
+            meta = result_payload.get("_billing")
+            if isinstance(meta, dict) and meta.get("settled_at"):
+                settled_at = str(meta.get("settled_at"))
+    except Exception:
+        settled_at = None
+    if not settled_at:
+        settled_at = str(task_rec.get("updated_at") or now_iso())
+    try:
+        write_run_profit_ledger(
+            owner_id=str(owner_id),
+            run_id=str(run_id),
+            workflow_id=str(workflow_id) if workflow_id else None,
+            kind=str(kind) if kind else None,
+            credits_used=credits,
+            model_id=model_id,
+            settled_at=settled_at,
+        )
+    except Exception as e:
+        logger.warning("Failed to write analysis profit ledger for run %s: %s", run_id, e)
+
+
 def get_task_status_payload(task_id: str) -> Dict[str, Any]:
     """Get task status from Celery and update DB accordingly."""
     result = AsyncResult(task_id, app=celery_app)
@@ -367,6 +416,7 @@ def get_task_status_payload(task_id: str) -> Dict[str, Any]:
             if analysis_billing:
                 if semantic_success:
                     _update_analysis_run(task_id, analysis_billing, status="completed", credits_used=analysis_credits_used)
+                    _write_analysis_profit_ledger(task_rec, analysis_billing, analysis_credits_used)
                 else:
                     _update_analysis_run(task_id, analysis_billing, status="failed", error=error_msg, credits_used=0)
 

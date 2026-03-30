@@ -1,5 +1,4 @@
 import uuid
-from typing import Optional, List, Dict, Any, Tuple, Set
 import json
 import hashlib
 import logging
@@ -10,6 +9,8 @@ import requests
 from fastapi import APIRouter, HTTPException, Header, Cookie, Query, Request
 from ..auth import get_bearer_token
 from .auth import verify_any_token
+from .static_cleanup import _cleanup_empty_parents
+from ..storage import upload_to_bucket, delete_from_bucket, delete_prefix_from_bucket, read_json_from_bucket
 from ..config import RATE_LIMIT_GLOBAL
 from ..limiter import limiter
 from .. import db as db_module
@@ -21,17 +22,15 @@ from ..db import (
     db_delete_where,
     now_iso,
 )
-from ..storage import upload_to_bucket, read_json_from_bucket, delete_from_bucket, delete_prefix_from_bucket
 from ai.utils.image_loader import (
-    resolve_supabase_url,
-    is_supabase_storage_path,
     _extract_bucket_and_path,
+    is_supabase_storage_path,
+    resolve_supabase_url,
 )
 
-router = APIRouter(
-    prefix="/v1/workflows",
-    tags=["workflows"],
-)
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+router = APIRouter(prefix="/v1/workflows", tags=["workflows"])
 
 # Optional bucket for storing heavy mask_data payloads (RLE encodings) so that
 # workflow rows in Supabase remain small. When unset, mask_data is kept inline.
@@ -41,6 +40,88 @@ UPLOADS_BUCKET = (os.getenv("SUPABASE_STORAGE_BUCKET") or "uploads").strip() or 
 
 # Module logger
 logger = logging.getLogger("app.routers.workflows")
+
+LOCAL_STATIC_CLEANUP_ROOTS: Set[str] = {"uploads", "temp", "processed", "exports"}
+
+
+def _normalize_local_static_cleanup_path(raw: Any) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    p = raw.strip()
+    if not p:
+        return None
+    if p.startswith("http://") or p.startswith("https://"):
+        idx = p.find("/static/")
+        if idx < 0:
+            return None
+        p = p[idx:]
+    rel: Optional[str] = None
+    if p.startswith("static://"):
+        rel = p[len("static://") :].lstrip("/")
+    elif p.startswith("/static/"):
+        rel = p[len("/static/") :]
+    elif p.startswith("static/"):
+        rel = p[len("static/") :]
+    else:
+        if os.path.isabs(p):
+            return None
+        rel = p.lstrip("/")
+    rel = str(rel or "").strip().lstrip("/")
+    if not rel or "/" not in rel:
+        return None
+    top = rel.split("/", 1)[0]
+    if top not in LOCAL_STATIC_CLEANUP_ROOTS:
+        return None
+    return f"/static/{rel}"
+
+
+def _collect_local_static_paths_from_value(value: Any) -> List[str]:
+    paths: List[str] = []
+    seen: set[str] = set()
+
+    def add_path(raw: Any) -> None:
+        path = _normalize_local_static_cleanup_path(raw)
+        if not path or path in seen:
+            return
+        seen.add(path)
+        paths.append(path)
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for v in obj.values():
+                if isinstance(v, str):
+                    add_path(v)
+                else:
+                    walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                if isinstance(v, str):
+                    add_path(v)
+                else:
+                    walk(v)
+
+    walk(value)
+    return paths
+
+
+def _delete_local_static_paths(paths: List[str], static_root: Optional[str] = None) -> int:
+    base = os.path.abspath(static_root or os.getenv("STATIC_ROOT", "/static"))
+    deleted = 0
+    for raw in paths or []:
+        path = _normalize_local_static_cleanup_path(raw)
+        if not path:
+            continue
+        abs_path = os.path.abspath(os.path.join(base, path[len("/static/") :]))
+        if not abs_path.startswith(base.rstrip(os.sep) + os.sep):
+            continue
+        try:
+            if os.path.exists(abs_path) and os.path.isfile(abs_path):
+                os.remove(abs_path)
+                deleted += 1
+                _cleanup_empty_parents(abs_path, base)
+        except Exception:
+            continue
+    return deleted
 
 
 def _workflow_storage_prefix(owner_id: Optional[str], workflow_id: Optional[str]) -> Optional[str]:
@@ -66,24 +147,34 @@ def _workflow_cleanup_buckets(refs: List[Dict[str, str]]) -> List[str]:
 def _cleanup_workflow_storage_artifacts(owner_id: Optional[str], workflow_id: str, workflow_obj: Dict[str, Any]) -> None:
     steps = workflow_obj.get("steps") or []
     refs = _collect_storage_refs_from_steps(steps)
+    logger.info("[_cleanup_workflow_storage_artifacts] wf_id=%s, found %d storage refs", workflow_id, len(refs))
 
+    deleted_refs = 0
     try:
         for ref in refs:
             try:
-                delete_from_bucket(ref.get("bucket"), ref.get("key"))
+                if delete_from_bucket(ref.get("bucket"), ref.get("key")):
+                    deleted_refs += 1
             except Exception:
                 continue
     except Exception:
         logger.exception("[_cleanup_workflow_storage_artifacts] failed ref cleanup for wf_id=%s", workflow_id)
+    logger.info("[_cleanup_workflow_storage_artifacts] wf_id=%s, deleted %d/%d storage refs", workflow_id, deleted_refs, len(refs))
 
     prefix = _workflow_storage_prefix(owner_id, workflow_id)
     if not prefix:
+        logger.warning("[_cleanup_workflow_storage_artifacts] wf_id=%s, no prefix (owner=%s)", workflow_id, owner_id)
         return
 
+    buckets = _workflow_cleanup_buckets(refs)
+    logger.info("[_cleanup_workflow_storage_artifacts] wf_id=%s, cleaning prefix=%s from buckets=%s", workflow_id, prefix, buckets)
     try:
-        for bucket in _workflow_cleanup_buckets(refs):
+        for bucket in buckets:
             try:
-                delete_prefix_from_bucket(bucket, prefix)
+                deleted = delete_prefix_from_bucket(bucket, prefix)
+                if deleted:
+                    logger.info("[_cleanup_workflow_storage_artifacts] wf_id=%s, deleted %d objects from bucket=%s prefix=%s", 
+                                workflow_id, len(deleted), bucket, prefix)
             except Exception:
                 continue
     except Exception:
@@ -691,6 +782,7 @@ def _prune_unusable_signed_media_in_steps(steps: Any) -> Any:
         out.append(s)
     return out
 
+
 def _rehydrate_mask_data(obj: Any) -> Any:
     """Recursively replace any mask_data references with full JSON from storage.
 
@@ -722,6 +814,12 @@ def _rehydrate_mask_data(obj: Any) -> Any:
     return obj
 
 
+def _require_workflow_owner(workflow: Dict[str, Any], owner_id: str) -> None:
+    wf_owner = workflow.get("owner_id")
+    if not wf_owner or wf_owner != owner_id:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+
 @router.get("/{workflow_id}")
 @limiter.limit(RATE_LIMIT_GLOBAL)
 def get_workflow(request: Request, workflow_id: str, authorization: Optional[str] = Header(default=None), api_token: Optional[str] = Cookie(default=None)):
@@ -742,15 +840,7 @@ def get_workflow(request: Request, workflow_id: str, authorization: Optional[str
         raise HTTPException(status_code=404, detail="Workflow not found")
     
     workflow = workflows[0]
-    # Permission check:
-    # - If the workflow has an owner, it must match the caller's owner_id.
-    wf_owner = workflow.get("owner_id")
-    if wf_owner:
-        if wf_owner != owner_id:
-            raise HTTPException(status_code=403, detail="Forbidden")
-    else:
-        # Unowned workflow: allow read for any authenticated user
-        pass
+    _require_workflow_owner(workflow, owner_id)
     # Steps are stored inline on the workflow record. If any mask_data entries
     # were offloaded to Supabase Storage, rehydrate them here so the frontend
     # continues to see full RLE payloads. Then refresh any Supabase media URLs
@@ -827,9 +917,7 @@ def get_workflow_preview(
     if not workflows:
         raise HTTPException(status_code=404, detail="Workflow not found")
     wf = workflows[0]
-    wf_owner = wf.get("owner_id")
-    if wf_owner and wf_owner != owner_id:
-        raise HTTPException(status_code=403, detail="Forbidden")
+    _require_workflow_owner(wf, owner_id)
 
     previews = db_select_where("workflow_previews", {"workflow_id": workflow_id, "owner_id": owner_id})
     if not previews:
@@ -861,9 +949,7 @@ def upsert_workflow_preview(
     if not workflows:
         raise HTTPException(status_code=404, detail="Workflow not found")
     wf = workflows[0]
-    wf_owner = wf.get("owner_id")
-    if wf_owner and wf_owner != owner_id:
-        raise HTTPException(status_code=403, detail="Forbidden")
+    _require_workflow_owner(wf, owner_id)
 
     kind = str(payload.get("kind") or "image").lower()
     if kind not in {"image", "video"}:
@@ -906,6 +992,7 @@ def upsert_workflow_preview(
 
     preview = _serialize_preview_row(inserted)
     return {"workflow_id": workflow_id, "preview": preview}
+
 
 @router.get("")
 @limiter.limit(RATE_LIMIT_GLOBAL)
@@ -1031,6 +1118,7 @@ def list_workflows(
         except Exception:
             continue
     return workflows
+
 
 def _offload_mask_data_in_steps(owner_id: Optional[str], wf_id: str, steps: List[Dict[str, Any]], perform_uploads: bool) -> List[Dict[str, Any]]:
     """Upload heavy selection.mask_data payloads to Supabase Storage.
@@ -1196,10 +1284,8 @@ def _collect_local_static_paths_from_steps(steps: List[Dict[str, Any]]) -> List[
         # can normalize it later to a local path under STATIC_ROOT.
         if p.startswith("http://") or p.startswith("https://"):
             idx = p.find("/static/")
-            if idx < 0:
-                return
-            p = p[idx:]
-
+            if idx >= 0:
+                p = p[idx:]
         # At this point, p may be:
         # - "static://..."
         # - "/static/..."
@@ -1551,7 +1637,8 @@ def _strip_media_and_masks_for_media_id(
 
 
 def _offload_media_in_steps(owner_id: Optional[str], wf_id: str, steps: List[Dict[str, Any]], perform_uploads: bool) -> List[Dict[str, Any]]:
-    if not perform_uploads or not MEDIA_BUCKET:
+    target_bucket = (MEDIA_BUCKET or UPLOADS_BUCKET or "").strip() or None
+    if not perform_uploads or not target_bucket:
         return steps
     out: List[Dict[str, Any]] = []
     static_root = os.getenv("STATIC_ROOT", "/static")
@@ -1570,17 +1657,36 @@ def _offload_media_in_steps(owner_id: Optional[str], wf_id: str, steps: List[Dic
                 if not isinstance(path, str) or not path:
                     new_media.append(obj)
                     continue
+                normalized_path = path
+                if normalized_path.startswith("http://") or normalized_path.startswith("https://"):
+                    try:
+                        parsed = urlparse(normalized_path)
+                        normalized_path = unquote(parsed.path or "")
+                    except Exception:
+                        normalized_path = path
                 if path.startswith("http://") or path.startswith("https://"):
-                    new_media.append(obj)
-                    continue
+                    if not normalized_path.startswith("/static/"):
+                        new_media.append(obj)
+                        continue
                 abs_path = None
-                if path.startswith("static://"):
-                    rel = path[len("static://") :].lstrip("/")
+                if normalized_path.startswith("static://"):
+                    rel = normalized_path[len("static://") :].lstrip("/")
                     abs_path = os.path.join(static_root, rel)
-                elif path.startswith("/static/"):
-                    rel = path[len("/static/") :]
+                elif normalized_path.startswith("/static/"):
+                    rel = normalized_path[len("/static/") :]
                     abs_path = os.path.join(static_root, rel)
-                else:
+                elif normalized_path.startswith("static/"):
+                    rel = normalized_path[len("static/") :]
+                    abs_path = os.path.join(static_root, rel)
+                elif os.path.isabs(normalized_path):
+                    try:
+                        candidate_abs = os.path.abspath(normalized_path)
+                        static_abs = os.path.abspath(static_root)
+                        if candidate_abs == static_abs or candidate_abs.startswith(static_abs.rstrip(os.sep) + os.sep):
+                            abs_path = candidate_abs
+                    except Exception:
+                        abs_path = None
+                if not abs_path:
                     new_media.append(obj)
                     continue
                 if not abs_path or not os.path.exists(abs_path):
@@ -1588,15 +1694,18 @@ def _offload_media_in_steps(owner_id: Optional[str], wf_id: str, steps: List[Dic
                     continue
                 meta = None
                 try:
+                    logger.info("[_offload_media_in_steps] Attempting upload: file=%s, bucket=%s", abs_path, target_bucket)
                     meta = upload_to_bucket(
                         abs_path,
-                        MEDIA_BUCKET,
+                        target_bucket,
                         owner_id=owner_id,
                         workflow_id=wf_id,
                         step_id=str(s.get("id") or ""),
                         kind="media",
                     )
-                except Exception:
+                    logger.info("[_offload_media_in_steps] upload_to_bucket returned: %s", meta)
+                except Exception as e:
+                    logger.exception("[_offload_media_in_steps] Exception during upload_to_bucket: %s", e)
                     meta = None
                 uploaded = False
                 if meta and meta.get("bucket") and meta.get("key"):
@@ -1614,7 +1723,8 @@ def _offload_media_in_steps(owner_id: Optional[str], wf_id: str, steps: List[Dic
                     uploaded = True
                 if not uploaded:
                     try:
-                        logger.warning("[_offload_media_in_steps] Upload failed for %s", abs_path)
+                        logger.warning("[_offload_media_in_steps] Upload failed for %s (bucket=%s, owner=%s, wf=%s, step=%s)",
+                                       abs_path, target_bucket, owner_id, wf_id, str(s.get("id") or ""))
                     except Exception:
                         pass
                 if uploaded:
@@ -1921,7 +2031,7 @@ def _normalize_path_for_comparison(path: str) -> str:
     if not p:
         return ""
 
-    # Strip query/fragment first so signed URL token churn does not affect matching.
+    # Strip query/fragment first so that signed URL token churn does not affect matching.
     q_idx = p.find("?")
     if q_idx >= 0:
         p = p[:q_idx]
@@ -2130,21 +2240,9 @@ def update_workflow(request: Request, workflow_id: str, payload: Dict[str, Any],
         raise HTTPException(status_code=404, detail="Workflow not found")
     
     existing = workflows[0]
-    # Permission rules:
-    # - If the workflow has an owner, it must match the caller.
-    # - If unowned and caller is authenticated, allow claiming by setting owner_id.
-    wf_owner = existing.get("owner_id")
-    if wf_owner:
-        if wf_owner != owner_id:
-            raise HTTPException(status_code=403, detail="Forbidden")
-    else:
-        # Claim the workflow for this authenticated user
-        payload = dict(payload or {})
-
+    _require_workflow_owner(existing, owner_id)
     # Build update patch
     patch: Dict[str, Any] = {}
-    if not wf_owner and owner_id:
-        patch["owner_id"] = owner_id
     if "name" in payload:
         patch["name"] = payload["name"]
     if "request" in payload:
@@ -2243,11 +2341,7 @@ def delete_workflow(request: Request, workflow_id: str, authorization: Optional[
         raise HTTPException(status_code=404, detail="Workflow not found")
     
     existing = workflows[0]
-    # Permission check: only owner can delete
-    wf_owner = existing.get("owner_id")
-    if wf_owner and wf_owner != owner_id:
-        raise HTTPException(status_code=403, detail="Forbidden")
-
+    _require_workflow_owner(existing, owner_id)
     # Best-effort cleanup of external storage (Supabase buckets) and local
     # static files associated with this workflow before deleting the DB row.
     steps = existing.get("steps") or []
@@ -2263,43 +2357,8 @@ def delete_workflow(request: Request, workflow_id: str, authorization: Optional[
     # directly referenced in the workflow steps (e.g. binary masks).
     try:
         static_root = os.path.abspath(os.getenv("STATIC_ROOT", "/static"))
-        local_paths = _collect_local_static_paths_from_steps(steps)
-        deleted = 0
-        for raw in local_paths:
-            if not raw:
-                continue
-            p = str(raw)
-
-            rel: Optional[str] = None
-            # Normalize supported prefixes into a relative path under static_root
-            if p.startswith("static://"):
-                rel = p[len("static://") :].lstrip("/")
-            elif p.startswith("/static/"):
-                rel = p[len("/static/") :]
-            elif p.startswith("static/"):
-                rel = p[len("static/") :]
-            else:
-                # Treat bare relative paths as static-relative; skip absolute
-                # paths and external URLs for safety.
-                if os.path.isabs(p) or p.startswith("http://") or p.startswith("https://"):
-                    continue
-                rel = p.lstrip("/")
-
-            if not rel:
-                continue
-
-            abs_path = os.path.abspath(os.path.join(static_root, rel))
-            # Safety: never delete outside STATIC_ROOT
-            if not abs_path.startswith(static_root.rstrip(os.sep) + os.sep) and abs_path != static_root:
-                continue
-
-            try:
-                if os.path.exists(abs_path) and os.path.isfile(abs_path):
-                    os.remove(abs_path)
-                    deleted += 1
-            except Exception:
-                continue
-
+        local_paths = _collect_local_static_paths_from_value(existing)
+        deleted = _delete_local_static_paths(local_paths, static_root)
         if deleted:
             logger.info("[delete_workflow] wf_id=%s cleaned %d local static files", workflow_id, deleted)
     except Exception:
@@ -2330,10 +2389,7 @@ def clear_workflow_data(request: Request, workflow_id: str, authorization: Optio
     if not workflows:
         raise HTTPException(status_code=404, detail="Workflow not found")
     existing = workflows[0]
-    wf_owner = existing.get("owner_id")
-    if wf_owner and wf_owner != owner_id:
-        raise HTTPException(status_code=403, detail="Forbidden")
-
+    _require_workflow_owner(existing, owner_id)
     steps = existing.get("steps") or []
     refs = _collect_storage_refs_from_steps(steps)
     for ref in refs:
@@ -2342,12 +2398,15 @@ def clear_workflow_data(request: Request, workflow_id: str, authorization: Optio
         except Exception:
             continue
 
+    static_root = os.path.abspath(os.getenv("STATIC_ROOT", "/static"))
+    deleted_local_files = _delete_local_static_paths(_collect_local_static_paths_from_value(existing), static_root)
+
     cleaned_steps = _strip_media_and_masks(steps)
     patch: Dict[str, Any] = {"steps": cleaned_steps}
     if db_enabled():
         db_update("workflows", workflow_id, patch)
     updated = {**existing, **patch, "id": workflow_id}
-    return {"success": True, "id": workflow_id, "message": "Workflow data cleared", "steps": updated.get("steps")}
+    return {"success": True, "id": workflow_id, "message": "Workflow data cleared", "steps": updated.get("steps"), "deleted_local_files": deleted_local_files}
 
 
 def _clear_workflow_media_impl(
@@ -2370,11 +2429,10 @@ def _clear_workflow_media_impl(
     if not workflows:
         raise HTTPException(status_code=404, detail="Workflow not found")
     existing = workflows[0]
-    wf_owner = existing.get("owner_id")
-    if wf_owner and wf_owner != owner_id:
-        raise HTTPException(status_code=403, detail="Forbidden")
-
+    _require_workflow_owner(existing, owner_id)
     steps = existing.get("steps") or []
+    static_root = os.path.abspath(os.getenv("STATIC_ROOT", "/static"))
+    local_paths_before = set(_collect_local_static_paths_from_value(existing))
     cleaned_steps, refs, target_storage_keys, removed_media_ids, removed_media_count = _strip_media_and_masks_for_media_id(steps, media_id)
     for ref in refs:
         try:
@@ -2420,6 +2478,17 @@ def _clear_workflow_media_impl(
     except Exception:
         pass
 
+    local_paths_after = set(
+        _collect_local_static_paths_from_value(
+            {
+                "steps": cleaned_steps,
+                "graph_spec": patch.get("graph_spec", existing.get("graph_spec")),
+                "timeline": patch.get("timeline", existing.get("timeline")),
+            }
+        )
+    )
+    deleted_local_files = _delete_local_static_paths(list(local_paths_before - local_paths_after), static_root)
+
     if db_enabled():
         db_update("workflows", workflow_id, patch)
     updated = {**existing, **patch, "id": workflow_id}
@@ -2443,6 +2512,7 @@ def _clear_workflow_media_impl(
         "timeline": updated.get("timeline"),
         "removed_count": removed_media_count,
         "removed_timeline_clips": total_timeline_removed,
+        "deleted_local_files": deleted_local_files,
     }
 
 

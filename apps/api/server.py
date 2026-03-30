@@ -7,7 +7,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
-from app.config import STATIC_DIR
+from app.config import STATIC_DIR, API_ALLOWED_ORIGINS
 from app.limiter import limiter
 from app.routers import core, ai, vision, auth, workflows, admin
 from app.routers import image_gen, video_gen
@@ -25,7 +25,7 @@ app.add_middleware(SlowAPIMiddleware)
 # CORS for local dev; tighten in production
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=API_ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

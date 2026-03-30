@@ -3,9 +3,9 @@ import json
 import logging
 import uuid
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, Body, Request
+from fastapi import APIRouter, HTTPException, Body, Header, Request
 
-from ..config import STATIC_DIR, RATE_LIMIT_GLOBAL
+from ..config import STATIC_DIR, RATE_LIMIT_GLOBAL, ADMIN_API_SECRET, ALLOW_TEMPLATE_MUTATIONS
 from ..limiter import limiter
 from ..db import db_enabled, db_select_where, db_insert, db_update, now_iso
 
@@ -269,8 +269,10 @@ def get_template(request: Request, template_id: str) -> Dict[str, Any]:
 
 @router.post("/{template_id}")
 @limiter.limit(RATE_LIMIT_GLOBAL)
-def update_template(request: Request, template_id: str, payload: Dict[str, Any] = Body(...)):
+def update_template(request: Request, template_id: str, payload: Dict[str, Any] = Body(...), x_admin_secret: Optional[str] = Header(default=None)):
     """Update a template's workflow definition (Dev only)."""
+    if not ALLOW_TEMPLATE_MUTATIONS or not ADMIN_API_SECRET or x_admin_secret != ADMIN_API_SECRET:
+        raise HTTPException(status_code=403, detail="Template mutations are disabled")
     if not any(t["id"] == template_id for t in TEMPLATE_METADATA):
         raise HTTPException(status_code=404, detail="Template not found")
 

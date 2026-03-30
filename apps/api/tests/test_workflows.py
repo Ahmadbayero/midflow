@@ -257,9 +257,10 @@ class TestWorkflowUpdate:
             
             assert len(result["steps"]) == 5
     
-    def test_update_workflow_claim_unowned(self, mock_db, mock_owner_id, sample_workflow_payload):
-        """Test that authenticated users can claim unowned workflows."""
+    def test_update_workflow_unowned_forbidden(self, mock_db, mock_owner_id, sample_workflow_payload):
+        """Test that unowned workflows cannot be claimed through the public API."""
         from app.routers.workflows import update_workflow
+        from fastapi import HTTPException
         
         # Insert an unowned workflow
         wf_id = str(uuid.uuid4())
@@ -276,14 +277,14 @@ class TestWorkflowUpdate:
              patch("app.routers.workflows.db_select_where", mock_db.select_where), \
              patch("app.routers.workflows.db_update", mock_db.update):
             
-            result = update_workflow(
-                workflow_id=wf_id,
-                payload={"name": "Claimed Workflow"},
-                authorization="Bearer test-token",
-            )
+            with pytest.raises(HTTPException) as exc_info:
+                update_workflow(
+                    workflow_id=wf_id,
+                    payload={"name": "Claimed Workflow"},
+                    authorization="Bearer test-token",
+                )
             
-            # Should have claimed the workflow
-            assert result.get("owner_id") == mock_owner_id
+            assert exc_info.value.status_code == 403
 
 
 class TestWorkflowDelete:

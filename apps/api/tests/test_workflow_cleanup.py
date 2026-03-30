@@ -309,6 +309,67 @@ class TestLocalStaticPathCollection:
         assert len(paths) == 0
 
 
+class TestWorkflowMediaOffload:
+    def test_offload_media_uses_uploads_bucket_for_same_origin_static_urls(self, tmp_path):
+        from app.routers.workflows import _offload_media_in_steps
+
+        static_root = tmp_path / "static"
+        processed_dir = static_root / "processed"
+        processed_dir.mkdir(parents=True, exist_ok=True)
+        edited_file = processed_dir / "edited-output.png"
+        edited_file.write_bytes(b"edited")
+
+        uploaded_calls: List[Dict[str, Any]] = []
+
+        def fake_upload(file_path, bucket, **kwargs):
+            uploaded_calls.append({
+                "file_path": file_path,
+                "bucket": bucket,
+                **kwargs,
+            })
+            return {
+                "bucket": bucket,
+                "key": f"users/{kwargs.get('owner_id')}/workflows/{kwargs.get('workflow_id')}/steps/{kwargs.get('step_id')}/edited-output.png",
+                "public_url": "https://example.supabase.co/storage/v1/object/public/uploads/users/test-owner/workflows/wf-123/steps/step_editor/edited-output.png",
+            }
+
+        steps = [
+            {
+                "id": "step_editor",
+                "media": [
+                    {
+                        "id": "editor-output-1",
+                        "url": "http://localhost:3000/static/processed/edited-output.png",
+                        "serverFilePath": "http://localhost:3000/static/processed/edited-output.png",
+                    }
+                ],
+            }
+        ]
+
+        with patch("app.routers.workflows.MEDIA_BUCKET", None), \
+             patch("app.routers.workflows.UPLOADS_BUCKET", "uploads"), \
+             patch("app.routers.workflows.upload_to_bucket", side_effect=fake_upload), \
+             patch("app.routers.workflows.os.remove") as mock_remove, \
+             patch("app.routers.workflows.os.getenv", side_effect=lambda key, default=None: str(static_root) if key == "STATIC_ROOT" else default):
+            result = _offload_media_in_steps("test-owner", "wf-123", steps, perform_uploads=True)
+
+        assert len(uploaded_calls) == 1
+        assert uploaded_calls[0]["bucket"] == "uploads"
+        assert uploaded_calls[0]["file_path"] == str(edited_file)
+        assert uploaded_calls[0]["owner_id"] == "test-owner"
+        assert uploaded_calls[0]["workflow_id"] == "wf-123"
+        assert uploaded_calls[0]["step_id"] == "step_editor"
+
+        media = result[0]["media"][0]
+        assert media["storage_ref"] == {
+            "bucket": "uploads",
+            "key": "users/test-owner/workflows/wf-123/steps/step_editor/edited-output.png",
+        }
+        assert media["url"] == "https://example.supabase.co/storage/v1/object/public/uploads/users/test-owner/workflows/wf-123/steps/step_editor/edited-output.png"
+        assert media["serverFilePath"] == "https://example.supabase.co/storage/v1/object/public/uploads/users/test-owner/workflows/wf-123/steps/step_editor/edited-output.png"
+        mock_remove.assert_called_once_with(str(edited_file))
+
+
 class TestWorkflowDeletionCleanup:
     """Test that workflow deletion cleans up storage and local files."""
     

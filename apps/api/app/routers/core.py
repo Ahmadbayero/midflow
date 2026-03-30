@@ -6,7 +6,7 @@ import os
 from ..config import RATE_LIMIT_GLOBAL
 from ..limiter import limiter
 from ..db import db_enabled, db_insert, now_iso, db_select_where
-from ..celery_client import get_task_status_payload
+from ..celery_client import get_task_status_payload, _get_task_record
 from ..auth import get_bearer_token
 from .auth import verify_any_token
 
@@ -33,11 +33,6 @@ def get_config(request: Request) -> Dict[str, Any]:
         "legacyApiEnabled": legacy,
         "mcpTransport": mcp_transport,
     }
-
-
-
-
-
 
 
 # Removed workflow endpoints - moved to workflows.py to avoid duplicate routes
@@ -140,5 +135,21 @@ def analytics_credits_by_workflow(request: Request, authorization: Optional[str]
 
 @router.get("/v1/tasks/{task_id}")
 @limiter.limit(RATE_LIMIT_GLOBAL)
-def get_task_status(request: Request, task_id: str) -> Dict[str, Any]:
+def get_task_status(request: Request, task_id: str, authorization: Optional[str] = Header(default=None), api_token: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
+    token = get_bearer_token(authorization)
+    if not token and api_token:
+        token = api_token
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    claims = verify_any_token(token)
+    owner_id = claims.get("sub") or None
+    if not owner_id:
+        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+
+    task_record = _get_task_record(task_id)
+    if not task_record:
+        raise HTTPException(status_code=404, detail="Task not found")
+    task_owner = task_record.get("owner_id")
+    if task_owner != owner_id:
+        raise HTTPException(status_code=403, detail="Forbidden")
     return get_task_status_payload(task_id)

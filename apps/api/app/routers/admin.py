@@ -11,7 +11,7 @@ from ..db import db_enabled, db_select_where
 from ..auth import get_bearer_token
 from ..routers.auth import verify_any_token
 from ..db import now_iso
-from shared.models.provider_pricing import get_provider_cost_factor, get_credits_pack_usd
+from ..profit_ledger import build_profit_ledger_entry, get_profit_ledger_rows
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
@@ -62,6 +62,47 @@ def _require_admin(secret_header: Optional[str]) -> None:
         raise HTTPException(status_code=403, detail="Admin API not configured")
     if not secret_header or secret_header != ADMIN_API_SECRET:
         raise HTTPException(status_code=403, detail="Forbidden: invalid admin secret")
+
+
+def _profit_source_rows(sub: str) -> List[Dict[str, Any]]:
+    rows = get_profit_ledger_rows(sub)
+    seen_run_ids = {
+        str(row.get("run_id") or "").strip()
+        for row in rows
+        if isinstance(row, dict) and str(row.get("run_id") or "").strip()
+    }
+    runs: List[Dict[str, Any]] = db_select_where("runs", {"owner_id": sub}, order_by="created_at", desc=False)
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        run_id = str(run.get("id") or "").strip()
+        if not run_id or run_id in seen_run_ids:
+            continue
+        try:
+            credits_used = int(run.get("credits_used") or 0)
+        except Exception:
+            credits_used = 0
+        if credits_used <= 0:
+            continue
+        synthesized = build_profit_ledger_entry(
+            owner_id=sub,
+            run_id=run_id,
+            workflow_id=run.get("workflow_id"),
+            kind=run.get("kind"),
+            credits_used=credits_used,
+            provider_id=run.get("provider"),
+            model_id=run.get("provider_model_id"),
+            settled_at=str(run.get("updated_at") or run.get("created_at") or now_iso()),
+        )
+        if synthesized:
+            rows.append(synthesized)
+    rows.sort(
+        key=lambda row: (
+            str(row.get("settled_at") or row.get("created_at") or ""),
+            str(row.get("run_id") or ""),
+        )
+    )
+    return rows
 
 
 @router.get("/counters/{sub}")
@@ -147,15 +188,12 @@ def admin_profit_blocks(
         if not sub:
             raise HTTPException(status_code=400, detail="Invalid token: missing sub claim")
 
-    # Fetch all runs for this user in chronological order
-    runs: List[Dict[str, Any]] = db_select_where("runs", {"owner_id": sub}, order_by="created_at", desc=False)
+    rows = _profit_source_rows(sub)
 
-    if not runs:
+    if not rows:
         return {"blocks": [], "summary": {"user_id": sub, "blocks": 0, "revenue_ngn": 0.0, "provider_cost_ngn": 0.0, "profit_ngn": 0.0}}
 
     credits_per_pack = 250
-    price_per_credit_ngn = 15000.0 / float(credits_per_pack)
-    credits_pack_usd = get_credits_pack_usd()
 
     blocks: List[ProfitBlock] = []
     block_index = 1
@@ -207,7 +245,7 @@ def admin_profit_blocks(
         last_run_id = None
         last_run_at = None
 
-    for r in runs:
+    for r in rows:
         credits_raw = r.get("credits_used")
         try:
             run_credits_total = int(credits_raw or 0)
@@ -216,21 +254,14 @@ def admin_profit_blocks(
         if run_credits_total <= 0:
             continue
 
-        # Derive provider+model and cost factor for this run
-        provider_id = None
-        model_id = None
         try:
-            # Some runs may store provider/model in the run row; fall back to kind if absent
-            provider_id = (r.get("provider") or "").strip() or None
-            model_id = (r.get("provider_model_id") or "").strip() or None
+            run_revenue_ngn = float(r.get("revenue_ngn") or 0.0)
         except Exception:
-            provider_id = None
-            model_id = None
-
-        factor = get_provider_cost_factor(provider_id, model_id, credits_pack_usd=credits_pack_usd)
-
-        run_revenue_ngn = float(run_credits_total) * price_per_credit_ngn
-        run_provider_cost_ngn = run_revenue_ngn * factor
+            run_revenue_ngn = 0.0
+        try:
+            run_provider_cost_ngn = float(r.get("provider_cost_ngn") or 0.0)
+        except Exception:
+            run_provider_cost_ngn = 0.0
 
         # Allocate this run's credits and cost into 250-credit blocks
         remaining_run_credits = run_credits_total
@@ -241,12 +272,12 @@ def admin_profit_blocks(
 
             # Initialize first-run metadata for the current block
             if block_credits == 0:
-                first_run_id = str(r.get("id") or "")
-                first_run_at = str(r.get("created_at") or now_iso())
+                first_run_id = str(r.get("run_id") or r.get("id") or "")
+                first_run_at = str(r.get("settled_at") or r.get("created_at") or now_iso())
 
             # Update last-run metadata for the current block
-            last_run_id = str(r.get("id") or "")
-            last_run_at = str(r.get("created_at") or now_iso())
+            last_run_id = str(r.get("run_id") or r.get("id") or "")
+            last_run_at = str(r.get("settled_at") or r.get("created_at") or now_iso())
 
             # Pro-rate revenue and cost into this block slice
             share = take / float(run_credits_total)

@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 COPY apps/api/ /app
 COPY packages/ /packages
+COPY apps/worker/static/ /app/static_seed/
 
 EXPOSE 8000
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000", "--log-level", "info"]
+CMD ["sh", "-c", "mkdir -p /static/hero /static/templates /static/uploads /static/temp /static/processed /static/exports && cp -an /app/static_seed/hero/. /static/hero/ && cp -an /app/static_seed/templates/. /static/templates/ && exec uvicorn server:app --host 0.0.0.0 --port 8000 --log-level info"]

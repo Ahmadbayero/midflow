@@ -4,9 +4,12 @@ from typing import Optional, Dict, Any, List
 import os
 import uuid
 import mimetypes
+import logging
 from datetime import datetime
 
 import requests
+
+logger = logging.getLogger(__name__)
 
 # Supabase Storage configuration. Uploads are opt-in via environment and will
 # safely no-op when storage variables are not configured.
@@ -48,6 +51,8 @@ def upload_to_bucket(
     ``None`` when storage is not configured or the upload fails.
     """
     if not bucket or not SUPABASE_URL or not SUPABASE_KEY:
+        logger.warning("[upload_to_bucket] Missing config: bucket=%s, SUPABASE_URL=%s, SUPABASE_KEY=%s",
+                       bucket, bool(SUPABASE_URL), bool(SUPABASE_KEY))
         return None
     try:
         fname = os.path.basename(file_path)
@@ -75,6 +80,9 @@ def upload_to_bucket(
         }
         with open(file_path, "rb") as f:
             resp = requests.put(url, data=f, headers=headers, timeout=60)
+        if resp.status_code not in (200, 201):
+            logger.warning("[upload_to_bucket] Upload failed: status=%s, response=%s, file=%s, bucket=%s",
+                           resp.status_code, resp.text[:500] if resp.text else "", file_path, bucket)
         if resp.status_code in (200, 201):
             base_meta: Dict[str, str] = {
                 "bucket": bucket,
@@ -98,7 +106,8 @@ def upload_to_bucket(
                 except Exception:
                     pass
             return meta
-    except Exception:
+    except Exception as e:
+        logger.exception("[upload_to_bucket] Exception during upload: file=%s, bucket=%s, error=%s", file_path, bucket, e)
         return None
     return None
 
@@ -106,6 +115,8 @@ def upload_to_bucket(
 def delete_from_bucket(bucket: Optional[str], key: Optional[str]) -> bool:
     """Delete an object from Supabase Storage. Returns True on success."""
     if not bucket or not key or not SUPABASE_URL or not SUPABASE_KEY:
+        logger.warning("[delete_from_bucket] Missing config: bucket=%s, key=%s, URL=%s, KEY=%s",
+                       bucket, bool(key), bool(SUPABASE_URL), bool(SUPABASE_KEY))
         return False
     try:
         url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}/{key}"
@@ -113,8 +124,15 @@ def delete_from_bucket(bucket: Optional[str], key: Optional[str]) -> bool:
             "Authorization": f"Bearer {SUPABASE_KEY}",
         }
         resp = requests.delete(url, headers=headers, timeout=30)
-        return resp.status_code in (200, 204)
-    except Exception:
+        if resp.status_code in (200, 204):
+            logger.info("[delete_from_bucket] Deleted: bucket=%s, key=%s", bucket, key)
+            return True
+        else:
+            logger.warning("[delete_from_bucket] Failed: bucket=%s, key=%s, status=%s, response=%s",
+                           bucket, key, resp.status_code, resp.text[:200] if resp.text else "")
+            return False
+    except Exception as e:
+        logger.exception("[delete_from_bucket] Exception: bucket=%s, key=%s, error=%s", bucket, key, e)
         return False
 
 

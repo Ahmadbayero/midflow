@@ -33,6 +33,11 @@ export function CreditsCard({
   buyLoading,
   onBuyCredits,
 }: CreditsCardProps) {
+  const normalizedPlan = (user?.plan || '').trim().toLowerCase();
+  const planLabel = normalizedPlan === 'pro' || (!!user?.email && credits?.limit === null)
+    ? 'pro'
+    : (normalizedPlan || 'free');
+
   return (
     <Card>
       <CardHeader>
@@ -42,7 +47,7 @@ export function CreditsCard({
       <CardContent>
         <div className="flex items-end gap-2">
           <div className="text-3xl font-bold">{credits?.remaining ?? '—'}</div>
-          <div className="text-gray-500">{user?.plan || 'free'}</div>
+          <div className="text-gray-500">{planLabel}</div>
         </div>
         <div className="mt-2 text-sm text-gray-600 dark:text-gray-400">
           {userLoading

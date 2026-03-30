@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from PIL import Image
 from shared.models.artifacts import resolve_uri_to_path
 from shared.models.provider_model_equivalents import get_atlascloud_equivalent, get_regenerate_model_equivalent
+from shared.models.provider_pricing import get_credits_per_unit
 from ai.utils.image_loader import load_image_pil, is_supabase_storage_path, ensure_local_path
 from ai.executor.materializer_video import (
     plan_video_style_if_applicable,
@@ -207,6 +208,16 @@ def _apply_regenerate_model_override(args_obj: Dict[str, Any]) -> Dict[str, Any]
     except Exception:
         pass
     return args_obj
+
+
+def _get_video_credits_per_second(args_obj: Dict[str, Any]) -> int:
+    try:
+        credits_per_second = get_credits_per_unit(args_obj.get("provider_id"), args_obj.get("model_id"))
+        if credits_per_second <= 2:
+            return 8
+        return int(credits_per_second)
+    except Exception:
+        return 8
 
 
 # Development-only flag to force Replicate→AtlasCloud fallback for image
@@ -1399,7 +1410,8 @@ def execute_plan_v2_dag(
 
             if total_seconds <= 0:
                 return 0
-            return int(math.ceil(total_seconds * 8.0))
+            credits_per_second = _get_video_credits_per_second(args)
+            return int(math.ceil(total_seconds * float(credits_per_second)))
         except Exception:
             return 0
 
@@ -4579,8 +4591,9 @@ def execute_plan_v2_dag(
                             # base 8 credits/second rate, so scale down the requirement.
                             if credits_needed and full_tool_name == "video.gen.auto_caption_batch":
                                 try:
+                                    rate = _get_video_credits_per_second(args_i if isinstance(args_i, dict) else {})
                                     credits_needed = int(
-                                        math.ceil(float(credits_needed) / 8.0)
+                                        math.ceil(float(credits_needed) / float(rate or 8))
                                     )
                                 except Exception:
                                     credits_needed = 0
@@ -4835,13 +4848,10 @@ def execute_plan_v2_dag(
                                     credits_video = 0
                                 if credits_video:
                                     if full_tool_name == "video.gen.auto_caption_batch":
-                                        # _estimate_video_credits_for_args currently charges
-                                        # 8 credits per second. For auto captioning we want
-                                        # 1 credit per second, so scale down by a factor of 8
-                                        # and round up.
                                         try:
+                                            rate = _get_video_credits_per_second(base_args)
                                             credits_video = int(
-                                                math.ceil(float(credits_video) / 8.0)
+                                                math.ceil(float(credits_video) / float(rate or 8))
                                             )
                                         except Exception:
                                             credits_video = 0
@@ -5048,8 +5058,9 @@ def execute_plan_v2_dag(
                     # base 8 credits/second rate, so scale down the requirement.
                     if credits_needed and full_tool_name == "video.gen.auto_caption_batch":
                         try:
+                            rate = _get_video_credits_per_second(args_base if isinstance(args_base, dict) else {})
                             credits_needed = int(
-                                math.ceil(float(credits_needed) / 8.0)
+                                math.ceil(float(credits_needed) / float(rate or 8))
                             )
                         except Exception:
                             credits_needed = 0
@@ -5299,8 +5310,9 @@ def execute_plan_v2_dag(
                         if credits_video:
                             if full_tool_name == "video.gen.auto_caption_batch":
                                 try:
+                                    rate = _get_video_credits_per_second(args_base if isinstance(args_base, dict) else {})
                                     credits_video = int(
-                                        math.ceil(float(credits_video) / 8.0)
+                                        math.ceil(float(credits_video) / float(rate or 8))
                                     )
                                 except Exception:
                                     credits_video = 0

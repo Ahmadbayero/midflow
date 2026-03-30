@@ -12,6 +12,7 @@ from ..redis_client import ensure_defaults, get_credits, consume_credits
 from ..schemas import VideoGenerateRequest, VideoExportRequest
 from shared.models.video_providers import list_providers, default_model_for_mode
 from shared.models.video_model_advanced_params import get_video_model_advanced_params
+from shared.models.provider_pricing import get_credits_per_unit
 
 from ..config import RATE_LIMIT_GLOBAL
 from ..limiter import limiter
@@ -59,6 +60,10 @@ def video_providers(request: Request, authorization: Optional[str] = Header(defa
                         mid = m.get("id")
                         if not isinstance(mid, str) or not mid:
                             continue
+                        credits_per_generation = get_credits_per_unit(str(pid or ""), mid)
+                        if credits_per_generation <= 2:
+                            credits_per_generation = 8
+                        m["credits_per_generation"] = credits_per_generation
                         adv = get_video_model_advanced_params(str(pid or ""), mid)
                         if adv:
                             m["advanced_params"] = adv
@@ -142,7 +147,10 @@ def video_generate(payload: VideoGenerateRequest, request: Request, authorizatio
         secs = _coerce_seconds(sec_val) or 5.0
         total_seconds += max(secs, 1.0)
 
-    credits_needed = int(math.ceil(total_seconds * 8.0)) if total_seconds > 0 else 0
+    credits_per_second = get_credits_per_unit(payload.provider_id, payload.model_id)
+    if credits_per_second <= 2:
+        credits_per_second = 8
+    credits_needed = int(math.ceil(total_seconds * float(credits_per_second))) if total_seconds > 0 else 0
     cur = get_credits(owner_id)
     if cur < credits_needed:
         raise HTTPException(status_code=403, detail=f"Insufficient credits. Need {credits_needed}, have {cur}. Upgrade to continue.")

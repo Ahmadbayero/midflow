@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Step } from '../../types/workflow';
 import { UploadedMediaFile } from '../../types/media'; // Assuming path to UploadedMediaFile
@@ -219,7 +219,7 @@ export function StepCard({
   onEdit,
   onSave,
   onDelete,
-  onChangeType,
+  onChangeType: _onChangeType,
   onActionClick,
   onOpenEditor,
   onManualMaskCreation,
@@ -238,17 +238,17 @@ export function StepCard({
   inputValues,
   onInputChange,
   validationError,
-  isEditorOpen,
-  refiningStepId,
-  allSteps,
-  isStepDisabledByUpload,
+  isEditorOpen: _isEditorOpen,
+  refiningStepId: _refiningStepId,
+  allSteps: _allSteps,
+  isStepDisabledByUpload: _isStepDisabledByUpload,
   isActionLoading,
-  actionError,
+  actionError: _actionError,
   executionStatus,
   hidePreview = false,
   hoveredPromptIndex,
 }: StepCardProps): React.ReactElement {
-  const typeOptions = useMemo(() => (
+  const _typeOptions = useMemo(() => (
     [
       { value: 'upload', label: 'Upload' },
       { value: 'input_text', label: 'Input' },
@@ -259,12 +259,10 @@ export function StepCard({
   ), []);
   const [title, setTitle] = useState(normalizeStepTitle(step));
   const [description, setDescription] = useState(normalizeStepDescription(step));
-  const [localType, setLocalType] = useState<Step["component_type"]>(step.component_type);
   // const [uploadedPreviews, setUploadedPreviews] = useState<string[]>([]); // Removed, will use allUploadedMediaFiles directly
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [previewGroupKey, setPreviewGroupKey] = useState<string | null>(null);
-  const [showAllModels, setShowAllModels] = useState(false);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [draggingInputMediaId, setDraggingInputMediaId] = useState<string | null>(null);
@@ -535,7 +533,6 @@ export function StepCard({
   }, [step.id, step.component_type, promptCardCount]);
   const isVideoStep = (step as any)?.media_type === 'video';
   const isAudioStep = (step as any)?.media_type === 'audio';
-  const showVideoAdvanced = isVideoStep;
 
   const isKlingCharacterReplaceStep = useMemo(() => {
     try {
@@ -645,18 +642,18 @@ export function StepCard({
     [showModelPicker, isGenerateImageStep, isVideoStep, chainPromptsEnabled]
   );
 
-  const getModelDisabledReasonForCurrentContext = (model: any): string => {
+  const getModelDisabledReasonForCurrentContext = useCallback((model: any): string => {
     if (!shouldRestrictChainPromptModels) return '';
     const imageInput = String((model as any)?.image_input || '').toLowerCase();
     if (imageInput === 'optional') return '';
     if (imageInput === 'required') return 'requires an input image on the first prompt';
     if (imageInput === 'none') return 'does not accept chained image input';
     return 'is incompatible with chain prompts';
-  };
+  }, [shouldRestrictChainPromptModels]);
 
-  const isModelDisabledForCurrentContext = (model: any): boolean => {
+  const isModelDisabledForCurrentContext = useCallback((model: any): boolean => {
     return getModelDisabledReasonForCurrentContext(model).length > 0;
-  };
+  }, [getModelDisabledReasonForCurrentContext]);
 
   // Helper to detect whether the current step is a dedicated upscale step.
   // We rely on the step's title/description/id heuristics for now, since the
@@ -873,7 +870,7 @@ export function StepCard({
     const creditsPerGeneration = Number.isFinite(creditsPerGenerationRaw) && creditsPerGenerationRaw > 0
       ? Math.trunc(creditsPerGenerationRaw)
       : 2;
-    const costLabel = isVideoStep ? '8x per second' : `${creditsPerGeneration}x`;
+    const costLabel = isVideoStep ? `${creditsPerGeneration}x per second` : `${creditsPerGeneration}x`;
     const metaParts = [tagsStr, costLabel].filter(Boolean);
     const meta = metaParts.length ? `  ${metaParts.join('  ')}` : '';
 
@@ -1136,13 +1133,13 @@ export function StepCard({
   }, [isTtsStep]);
 
   // Keep helper for upstream features; avoid title/ID heuristics
-  const getAllowedMediaIdsForStep = useMemo(() => {
+  const _getAllowedMediaIdsForStep = useMemo(() => {
     return (sId: string): Set<string> => {
       try {
         const direct = (stepUploadedMediaFiles || {})[sId] || {};
         const ids = Object.keys(direct || {});
         if (ids.length > 0) return new Set(ids);
-        const list = Array.isArray(allSteps) && allSteps.length > 0 ? allSteps : storeSteps;
+        const list = Array.isArray(_allSteps) && _allSteps.length > 0 ? _allSteps : storeSteps;
         const idx = list.findIndex((s: any) => s.id === sId);
         if (idx > 0) {
           for (let i = idx - 1; i >= 0; i--) {
@@ -1157,13 +1154,12 @@ export function StepCard({
       } catch {}
       return new Set<string>();
     };
-  }, [allSteps, storeSteps, stepUploadedMediaFiles]);
+  }, [_allSteps, storeSteps, stepUploadedMediaFiles]);
   useEffect(() => {
     if (showModelPicker) {
       fetchProviders().catch(() => {});
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showModelPicker]);
+  }, [showModelPicker, fetchProviders]);
   useEffect(() => {
     if (!showModelPicker) return;
     if (!Array.isArray(selectableProviders) || selectableProviders.length === 0) return;
@@ -1197,7 +1193,7 @@ export function StepCard({
     if (!currentModelId || !currentModel || !modelAllowed) {
       onInputChange('model_id', firstModel ? String((firstModel as any).id || '') : '');
     }
-  }, [selectableProviders, showModelPicker, inputValues, onInputChange, shouldRestrictChainPromptModels]);
+  }, [selectableProviders, showModelPicker, inputValues, onInputChange, shouldRestrictChainPromptModels, isModelDisabledForCurrentContext]);
   useEffect(() => {
     if (!showModelPicker) return;
     const currentValue = inputValues['aspect_ratio'] === undefined || inputValues['aspect_ratio'] === null
@@ -1270,12 +1266,11 @@ export function StepCard({
     //   }
     // }
     return false;
-  }, [isEditorOpen, isStepDisabledByUpload, refiningStepId, allSteps, step.id]);
+  }, []);
 
   // Log received step prop
   // console.log(`StepCard [${step.id} - ${step.title}]: Received step props:`, JSON.stringify(step, null, 2));
   const requiresEditor = step.requires_editor_input;
-  const editorMode = step.editor_mode;
   const editorPrompt = step.editor_prompt;
   // Heuristic: identify 'Generate Selections' type steps even if the planner didn't set supports_manual_mask_creation
   const isGenerateSelectionsHeuristic = false;
@@ -1286,7 +1281,6 @@ export function StepCard({
   useEffect(() => {
     setTitle(normalizedTitle);
     setDescription(normalizedDescription);
-    setLocalType(step.component_type);
     // Logic for uploadedPreviews removed as we now use allUploadedMediaFiles directly for previews
   }, [step, isEditing, normalizedDescription, normalizedTitle]);
 
@@ -1903,7 +1897,7 @@ export function StepCard({
           return step.component_type === 'button_action' && looksLikeStyle;
         })();
 
-        const isGenerateLikeForInputMedia = isManualStyleStepForInputMedia || isAutoCaptionStep || isAnalysisStep;
+        const _isGenerateLikeForInputMedia = isManualStyleStepForInputMedia || isAutoCaptionStep || isAnalysisStep;
 
         const showInputMediaList = isManualStyleStepForInputMedia || isAutoCaptionStep || isAnalysisStep;
 
@@ -2237,8 +2231,8 @@ export function StepCard({
                           const rawValue = inputValues[paramKey] || '';
                           const lines = rawValue ? rawValue.split('\n') : [''];
 
-                          let videoStyleSummary: string | null = null;
-                          let videoStyleError: string | null = null;
+                          let _videoStyleSummary: string | null = null;
+                          let _videoStyleError: string | null = null;
                           if (isVideoStyleStep) {
                             const providerId = inputValues['provider_id'];
                             const modelId = inputValues['model_id'];
@@ -2282,9 +2276,9 @@ export function StepCard({
                             if (styleType) {
                               const plan = planVideoStyleExecutionClient(styleType, imageCount, promptCount, chainEnabled, isVeo31Model);
                               if (plan.ok) {
-                                videoStyleSummary = plan.summary;
+                                _videoStyleSummary = plan.summary;
                               } else if (plan.error) {
-                                videoStyleError = plan.error;
+                                _videoStyleError = plan.error;
                               }
                             }
                           }
@@ -3215,7 +3209,7 @@ export function StepCard({
                     </button>
                   </div>
                   <p className="mb-4 text-xs text-gray-400">
-                    These settings map directly to the selected model's advanced input parameters on Replicate. Leave fields blank to use the model defaults.
+                    These settings map directly to the selected model&apos;s advanced input parameters on Replicate. Leave fields blank to use the model defaults.
                   </p>
               <div className="space-y-3">
                 {inlineAdvancedParams.map((param: any) => {

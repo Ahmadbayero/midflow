@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server'
 export const dynamic = 'force-dynamic'
 
 const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
+const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
 
 export async function GET(request: NextRequest) {
   try {
@@ -21,6 +23,42 @@ export async function GET(request: NextRequest) {
     const text = await resp.text()
     let data: any
     try { data = JSON.parse(text) } catch { data = { message: text } }
+
+    if (token && SUPABASE_URL && SUPABASE_ANON_KEY && resp.ok && data && typeof data === 'object') {
+      try {
+        const liveUserResp = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/auth/v1/user`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            apikey: SUPABASE_ANON_KEY,
+          },
+          cache: 'no-store',
+          signal: AbortSignal.timeout(10000),
+        })
+        const liveUser = await liveUserResp.json().catch(() => null)
+        const liveMeta = liveUser?.user_metadata || liveUser?.data || {}
+        const livePlanRaw = liveMeta?.plan
+        const livePlan = typeof livePlanRaw === 'string' ? livePlanRaw.trim().toLowerCase() : ''
+        const isPayingCustomer = liveMeta?.is_paying_customer === true
+
+        if (isPayingCustomer || livePlan === 'pro') {
+          data.user = {
+            ...(data?.user || {}),
+            plan: 'pro',
+          }
+          if (data?.credits && typeof data.credits === 'object') {
+            data.credits = {
+              ...data.credits,
+              limit: null,
+            }
+          }
+        } else if (livePlan && data?.user && typeof data.user === 'object') {
+          data.user = {
+            ...data.user,
+            plan: livePlan,
+          }
+        }
+      } catch {}
+    }
 
     const res = NextResponse.json(data, { status: resp.status })
     const setCookie = resp.headers.get('set-cookie')

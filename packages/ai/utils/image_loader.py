@@ -308,6 +308,58 @@ def get_absolute_path(path: str, static_root: Optional[str] = None) -> str:
     return os.path.abspath(os.path.join(base, path))
 
 
+def _get_internal_api_base_url() -> str:
+    for raw in (
+        os.getenv("INTERNAL_API_URL", ""),
+        os.getenv("NEXT_PUBLIC_API_URL", ""),
+    ):
+        value = str(raw or "").strip().rstrip("/")
+        if value:
+            return value
+
+    host = str(os.getenv("APP_HOST", "") or "").strip().strip("/")
+    if host:
+        if host.startswith("http://") or host.startswith("https://"):
+            return host.rstrip("/")
+        return f"https://{host}"
+
+    return "http://api:8000"
+
+
+def _static_path_to_fetchable_url(path: str) -> Optional[str]:
+    raw = str(path or "").strip()
+    if not raw:
+        return None
+
+    if raw.startswith("http://") or raw.startswith("https://"):
+        try:
+            parsed = urlparse(raw)
+            raw = parsed.path or ""
+        except Exception:
+            return None
+
+    if raw.startswith("static://"):
+        raw = "/static/" + raw[len("static://") :].lstrip("/")
+    elif raw.startswith("static/"):
+        raw = "/" + raw
+    elif os.path.isabs(raw) and not raw.startswith("/static/"):
+        try:
+            static_root = os.path.abspath(_get_static_root())
+            candidate = os.path.abspath(raw)
+            prefix = static_root.rstrip(os.sep) + os.sep
+            if candidate != static_root and not candidate.startswith(prefix):
+                return None
+            rel = os.path.relpath(candidate, static_root).replace(os.sep, "/")
+            raw = f"/static/{rel.lstrip('/')}"
+        except Exception:
+            return None
+
+    if not raw.startswith("/static/"):
+        return None
+
+    return f"{_get_internal_api_base_url()}{raw}"
+
+
 def _resolve_local_static_from_url(url: str) -> Optional[str]:
     """If a URL points to /static/*, try to find the local file.
     
@@ -382,22 +434,30 @@ def load_image_pil(
     from PIL import Image
     
     resolved_path = get_absolute_path(image_path)
+    remote_url: Optional[str] = None
     
     # Check if resolved path is a URL
     if resolved_path.startswith("http://") or resolved_path.startswith("https://"):
+        remote_url = resolved_path
+    else:
+        if os.path.exists(resolved_path):
+            return Image.open(resolved_path).convert(mode)
+        remote_url = _static_path_to_fetchable_url(image_path) or _static_path_to_fetchable_url(resolved_path)
+        if not remote_url:
+            return Image.open(resolved_path).convert(mode)
+
+    if remote_url:
         # Try local static file first (optimization)
-        local_candidate = _resolve_local_static_from_url(resolved_path)
+        local_candidate = _resolve_local_static_from_url(remote_url)
         if local_candidate and os.path.exists(local_candidate):
             return Image.open(local_candidate).convert(mode)
         
         # Download from remote
-        response = requests.get(resolved_path, timeout=DEFAULT_HTTP_TIMEOUT_SEC)
+        response = requests.get(remote_url, timeout=DEFAULT_HTTP_TIMEOUT_SEC)
         response.raise_for_status()
         image_data = BytesIO(response.content)
         return Image.open(image_data).convert(mode)
-    else:
-        # Local file path
-        return Image.open(resolved_path).convert(mode)
+    return Image.open(resolved_path).convert(mode)
 
 
 def load_image_cv2(
@@ -428,11 +488,27 @@ def load_image_cv2(
         flags = cv2.IMREAD_COLOR
     
     resolved_path = get_absolute_path(image_path)
+    remote_url: Optional[str] = None
     
     # Check if resolved path is a URL
     if resolved_path.startswith("http://") or resolved_path.startswith("https://"):
+        remote_url = resolved_path
+    else:
+        if os.path.exists(resolved_path):
+            img = cv2.imread(resolved_path, flags)
+            if img is None:
+                raise ValueError(f"Could not read image: {resolved_path}")
+            return img
+        remote_url = _static_path_to_fetchable_url(image_path) or _static_path_to_fetchable_url(resolved_path)
+        if not remote_url:
+            img = cv2.imread(resolved_path, flags)
+            if img is None:
+                raise ValueError(f"Could not read image: {resolved_path}")
+            return img
+
+    if remote_url:
         # Try local static file first (optimization)
-        local_candidate = _resolve_local_static_from_url(resolved_path)
+        local_candidate = _resolve_local_static_from_url(remote_url)
         if local_candidate and os.path.exists(local_candidate):
             img = cv2.imread(local_candidate, flags)
             if img is None:
@@ -440,11 +516,11 @@ def load_image_cv2(
             return img
         
         # Download to temp file (cv2.imread doesn't support URLs)
-        temp_path = download_to_temp(resolved_path)
+        temp_path = download_to_temp(remote_url)
         try:
             img = cv2.imread(temp_path, flags)
             if img is None:
-                raise ValueError(f"Could not read downloaded image from: {resolved_path}")
+                raise ValueError(f"Could not read downloaded image from: {remote_url}")
             return img
         finally:
             # Clean up temp file
@@ -452,12 +528,10 @@ def load_image_cv2(
                 os.remove(temp_path)
             except Exception:
                 pass
-    else:
-        # Local file path
-        img = cv2.imread(resolved_path, flags)
-        if img is None:
-            raise ValueError(f"Could not read image: {resolved_path}")
-        return img
+    img = cv2.imread(resolved_path, flags)
+    if img is None:
+        raise ValueError(f"Could not read image: {resolved_path}")
+    return img
 
 
 def ensure_local_path(image_path: str, suffix: str = ".png") -> str:
@@ -477,6 +551,11 @@ def ensure_local_path(image_path: str, suffix: str = ".png") -> str:
     
     # Already local
     if not resolved_path.startswith("http://") and not resolved_path.startswith("https://"):
+        if os.path.exists(resolved_path):
+            return resolved_path
+        fallback_url = _static_path_to_fetchable_url(image_path) or _static_path_to_fetchable_url(resolved_path)
+        if fallback_url:
+            return download_to_temp(fallback_url, suffix)
         return resolved_path
     
     # Try local static file first

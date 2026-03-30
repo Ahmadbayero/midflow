@@ -56,7 +56,7 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
   if (stepsWithMedia.length === 0) {
     return (
       <div className="p-4">
-        <p className="text-gray-500">No media available from previous steps.</p>
+        <p style={{ color: 'var(--editor-text-muted)' }}>No media available from previous steps.</p>
       </div>
     );
   }
@@ -239,7 +239,7 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
 
         return (
           <div key={step.id} className="mb-4">
-            <h4 className="text-sm font-semibold text-gray-200 mb-2 px-3 sticky top-0 bg-[#0a0a0f]/95 backdrop-blur-sm py-2 z-10 border-b border-white/[0.06]">
+            <h4 className="text-sm font-semibold mb-2 px-3 sticky top-0 backdrop-blur-sm py-2 z-10 border-b" style={{ color: 'var(--editor-text-primary)', background: 'color-mix(in srgb, var(--editor-bg-primary) 95%, transparent)', borderColor: 'var(--editor-border)' }}>
               {step.title || `Step ${steps.findIndex(s => s.id === step.id) + 1}`}
             </h4>
             <div className="grid grid-cols-2 gap-3 px-3">
@@ -274,10 +274,11 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                 return (
                   <div
                     key={media.id}
-                    className={`relative aspect-square rounded-xl border-2 overflow-hidden cursor-pointer bg-white/[0.02] shadow-sm transition-all
+                    className={`relative aspect-square rounded-xl border-2 overflow-hidden cursor-pointer shadow-sm transition-all
                                 ${isCurrentlyActive
-                                  ? 'border-violet-500 ring-2 ring-violet-500/50 ring-offset-2 ring-offset-[#0a0a0f]'
-                                  : 'border-white/[0.06] hover:border-white/20 hover:shadow-md'}`}
+                                  ? 'border-violet-500'
+                                  : 'hover:shadow-md'}`}
+                    style={isCurrentlyActive ? { background: 'var(--editor-bg-secondary)', boxShadow: '0 0 0 2px color-mix(in srgb, var(--editor-accent) 42%, transparent)' } : { background: 'var(--editor-bg-secondary)', borderColor: 'var(--editor-border)' }}
                     draggable
                     onDragStart={(e) => handleDragStart(e, media, step.id)}
                     onClick={(e) => {
@@ -336,7 +337,7 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                       </div>
                     ) : isAudio ? (
                       /* Audio: show waveform icon with filename */
-                      <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-800 to-slate-900 text-gray-200 px-3 text-center gap-2">
+                      <div className="w-full h-full flex flex-col items-center justify-center px-3 text-center gap-2" style={{ background: 'linear-gradient(135deg, color-mix(in srgb, var(--editor-bg-tertiary) 95%, transparent) 0%, color-mix(in srgb, var(--editor-bg-secondary) 100%, black) 100%)', color: 'var(--editor-text-primary)' }}>
                         {/* Audio waveform icon */}
                         <div className="flex items-end gap-[3px] h-8">
                           <div className="w-1 bg-emerald-400 rounded-full animate-pulse" style={{ height: '40%', animationDelay: '0ms' }} />
@@ -347,7 +348,7 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                           <div className="w-1 bg-emerald-400 rounded-full animate-pulse" style={{ height: '50%', animationDelay: '750ms' }} />
                           <div className="w-1 bg-emerald-400 rounded-full animate-pulse" style={{ height: '90%', animationDelay: '900ms' }} />
                         </div>
-                        <span className="truncate w-full text-[10px] text-gray-300">{media.name || 'Audio'}</span>
+                        <span className="truncate w-full text-[10px]" style={{ color: 'var(--editor-text-secondary)' }}>{media.name || 'Audio'}</span>
                       </div>
                     ) : (
                       <img src={media.url} alt={media.name} className="w-full h-full object-cover" />
@@ -363,7 +364,7 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
               })}
             </div>
             {stepIndex < stepsWithMedia.length - 1 && (
-              <hr className="my-4 border-white/[0.06]" />
+              <hr className="my-4" style={{ borderColor: 'var(--editor-border)' }} />
             )}
           </div>
         );

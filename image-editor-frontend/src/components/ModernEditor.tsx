@@ -2499,9 +2499,9 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     currentTime < timelineBounds.end;
 
   return (
-    <div className="flex h-full w-full min-w-0 bg-[#0a0a0f] text-white relative">
+    <div className="flex h-full w-full min-w-0 relative" style={{ background: 'var(--editor-bg-primary)', color: 'var(--editor-text-primary)' }}>
       <div className="flex flex-1 min-w-0 overflow-x-hidden overflow-y-auto">
-        <div className="w-16 bg-[#0a0a0f] border-r border-white/[0.06] flex-shrink-0">
+        <div className="w-16 border-r flex-shrink-0" style={{ background: 'var(--editor-bg-secondary)', borderColor: 'var(--editor-border)' }}>
           <Toolbar 
             activeTool={currentActiveTool} 
             onToolChange={handleToolChange}
@@ -2511,7 +2511,8 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
         </div>
         <div
           ref={editorContainerRef}
-          className="flex-1 min-w-0 bg-[#0a0a0f] flex"
+          className="flex-1 min-w-0 flex"
+          style={{ background: 'var(--editor-bg-primary)' }}
           tabIndex={0}
           onKeyDown={(e) => {
             const target = e.target as HTMLElement | null;
@@ -2523,15 +2524,16 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
           <div className="flex-1 min-w-0 w-full h-full flex flex-col min-h-0">
             {onTimelineChange && (
               <div className="flex items-center justify-between px-3 pt-3 pb-1">
-                <div className="inline-flex rounded-full bg-white/[0.03] border border-white/[0.08] p-0.5 text-[11px]">
+                <div className="inline-flex rounded-full p-0.5 text-[11px]" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
                   <button
                     type="button"
                     onClick={() => setActiveEditorTab('canvas')}
                     className={`px-3 py-1.5 rounded-full font-medium transition-colors ${
                       activeEditorTab === 'canvas'
                         ? 'bg-violet-500 text-white shadow-sm'
-                        : 'text-gray-400 hover:text-gray-100'
+                        : 'hover:bg-black/5 dark:hover:bg-white/[0.05]'
                     }`}
+                    style={activeEditorTab === 'canvas' ? undefined : { color: 'var(--editor-text-secondary)' }}
                   >
                     Selections
                   </button>
@@ -2541,19 +2543,20 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     className={`px-3 py-1.5 rounded-full font-medium transition-colors ${
                       activeEditorTab === 'timeline'
                         ? 'bg-violet-500 text-white shadow-sm'
-                        : 'text-gray-400 hover:text-gray-100'
+                        : 'hover:bg-black/5 dark:hover:bg-white/[0.05]'
                     }`}
+                    style={activeEditorTab === 'timeline' ? undefined : { color: 'var(--editor-text-secondary)' }}
                   >
                     Timeline
                   </button>
                 </div>
               </div>
             )}
-            <div ref={canvasContainerRef} className="relative flex-1 w-full min-h-0 overflow-hidden bg-black/40 rounded-xl m-2">
+            <div ref={canvasContainerRef} className="relative flex-1 w-full min-h-0 overflow-hidden rounded-xl m-2" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
               {isLoading && (
-                <div className="absolute inset-0 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center z-50 rounded-xl">
-                  <div className="text-white text-2xl font-semibold">Processing...</div>
-                  <div className="text-gray-400 mt-2">This may take a moment.</div>
+                <div className="absolute inset-0 backdrop-blur-sm flex flex-col items-center justify-center z-50 rounded-xl" style={{ background: 'var(--editor-overlay)' }}>
+                  <div className="text-2xl font-semibold" style={{ color: 'var(--editor-accent-text)' }}>Processing...</div>
+                  <div className="mt-2" style={{ color: 'rgba(255,255,255,0.8)' }}>This may take a moment.</div>
                 </div>
               )}
               {error && (
@@ -2569,10 +2572,10 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
               )}
               {activeEditorTab === 'canvas' || !onTimelineChange ? (
                 isVideoMedia && onTimelineChange ? (
-                  <div className="flex items-center justify-center w-full h-full text-sm text-gray-400">
+                  <div className="flex items-center justify-center w-full h-full text-sm" style={{ color: 'var(--editor-text-secondary)' }}>
                     <div className="text-center max-w-sm px-4">
-                      <div className="text-base mb-2 text-gray-100">Video editing uses the Timeline tab</div>
-                      <div className="text-xs text-gray-500">
+                      <div className="text-base mb-2" style={{ color: 'var(--editor-text-primary)' }}>Video editing uses the Timeline tab</div>
+                      <div className="text-xs" style={{ color: 'var(--editor-text-muted)' }}>
                         Switch to the Timeline tab to trim, sequence, and preview video clips. Selections are available for images only.
                       </div>
                     </div>
@@ -2607,7 +2610,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     )}
                     {isCropToolActive && (
                       <div className="pointer-events-none absolute inset-0 z-30">
-                        <div className="pointer-events-auto absolute left-4 top-4 w-72 rounded-[26px] border border-white/10 bg-[#0b0d13]/95 p-2 shadow-2xl backdrop-blur-sm">
+                        <div className="pointer-events-auto absolute left-4 top-4 w-72 rounded-[26px] p-2 shadow-2xl backdrop-blur-sm" style={{ border: '1px solid var(--editor-border)', background: 'color-mix(in srgb, var(--editor-bg-elevated) 92%, transparent)' }}>
                           {showCropOptions && (
                             <div className="space-y-1">
                               {CROP_PRESET_OPTIONS.map((option) => (
@@ -2621,23 +2624,25 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                                   className={`flex w-full items-center justify-between rounded-2xl px-3 py-3 text-left transition-all ${
                                     cropPreset === option.id
                                       ? 'bg-white/[0.08] text-white'
-                                      : 'text-gray-300 hover:bg-white/[0.04]'
+                                      : 'hover:bg-black/5 dark:hover:bg-white/[0.04]'
                                   }`}
+                                  style={cropPreset === option.id ? undefined : { color: 'var(--editor-text-secondary)' }}
                                 >
                                   <span className="text-sm font-medium">{option.label}</span>
-                                  <span className="text-xs text-gray-400">{option.subtitle}</span>
+                                  <span className="text-xs" style={{ color: 'var(--editor-text-muted)' }}>{option.subtitle}</span>
                                 </button>
                               ))}
                             </div>
                           )}
-                          <div className={`flex items-center justify-between gap-2 px-1 ${showCropOptions ? 'mt-3 border-t border-white/10 pt-3' : ''}`}>
+                          <div className={`flex items-center justify-between gap-2 px-1 ${showCropOptions ? 'mt-3 pt-3' : ''}`} style={showCropOptions ? { borderTop: '1px solid var(--editor-border)' } : undefined}>
                             <button
                               type="button"
                               onClick={() => {
                                 if (!cropImageSize.width || !cropImageSize.height) return;
                                 setCropRect(makeCropRectForPreset(cropImageSize.width, cropImageSize.height, cropPreset));
                               }}
-                              className="px-3 py-2 text-xs font-medium text-gray-300 bg-white/[0.04] hover:bg-white/[0.08] rounded-xl transition-all border border-white/10"
+                              className="px-3 py-2 text-xs font-medium rounded-xl transition-all border hover:bg-black/5 dark:hover:bg-white/[0.08]"
+                              style={{ color: 'var(--editor-text-secondary)', background: 'var(--editor-bg-secondary)', borderColor: 'var(--editor-border)' }}
                             >
                               Reset
                             </button>
@@ -2665,29 +2670,29 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                         >
                           <div
                             ref={selectionTaskPanelRef}
-                            style={{ width: '42rem', maxWidth: 'calc(100vw - 2rem)' }}
-                            className="rounded-xl border border-white/15 bg-[#0f1118]/90 p-2.5 shadow-2xl backdrop-blur-sm"
+                            className="rounded-xl p-2.5 shadow-2xl backdrop-blur-sm"
+                            style={{ width: '42rem', maxWidth: 'calc(100vw - 2rem)', border: '1px solid var(--editor-border)', background: 'color-mix(in srgb, var(--editor-bg-elevated) 94%, transparent)' }}
                           >
                             <div
                               onPointerDown={handleSelectionTaskPanelPointerDown}
                               onPointerMove={handleSelectionTaskPanelPointerMove}
                               onPointerUp={handleSelectionTaskPanelPointerUp}
                               onPointerCancel={handleSelectionTaskPanelPointerUp}
-                              style={{ touchAction: 'none' }}
-                              className="mb-2 flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[11px] text-gray-400 cursor-move select-none"
+                              className="mb-2 flex items-center justify-center rounded-lg px-2 py-1 text-[11px] cursor-move select-none"
+                              style={{ touchAction: 'none', border: '1px solid var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-muted)' }}
                             >
                               Drag to move
                             </div>
                           <div className="mb-2 flex items-center justify-between gap-3">
-                            <div className="text-xs font-medium tracking-wide text-gray-200">Selection action</div>
-                            <div className="text-[11px] text-gray-400">{selections.length} selection{selections.length === 1 ? '' : 's'}</div>
+                            <div className="text-xs font-medium tracking-wide" style={{ color: 'var(--editor-text-primary)' }}>Selection action</div>
+                            <div className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>{selections.length} selection{selections.length === 1 ? '' : 's'}</div>
                           </div>
                           <div className="mb-2 grid grid-cols-1 md:grid-cols-4 gap-2 items-center">
                             <div className="md:col-span-1">
                               <select
                                 value={activeSelectionTask}
                                 onChange={(e) => handleSelectionTaskChange(e.target.value)}
-                                className="w-full rounded-md border border-white/15 bg-[#0b0d13] px-2.5 py-2 text-sm text-gray-100 focus:border-violet-400 focus:outline-none"
+                                className="editor-select focus:border-violet-400 focus:outline-none"
                               >
                                 <option value="remove_background" disabled={!hasMaskSelections}>Remove background</option>
                                 <option value="upscale" disabled={!canUpscaleSelection}>Upscale</option>
@@ -2699,7 +2704,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                                 value={selectionProviderId}
                                 onChange={(e) => handleSelectionProviderChange(e.target.value)}
                                 disabled={activeSelectionTask === 'remove_background' || isUpscaleSelectionTask}
-                                className="w-full rounded-md border border-white/15 bg-[#0b0d13] px-2.5 py-2 text-sm text-gray-100 focus:border-violet-400 focus:outline-none disabled:opacity-50"
+                                className="editor-select focus:border-violet-400 focus:outline-none disabled:opacity-50"
                               >
                                 <option value="" disabled>Provider</option>
                                 {(Array.isArray(compatibleSelectionProviders) ? compatibleSelectionProviders : []).map((p: any) => (
@@ -2712,7 +2717,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                                 value={selectionModelId}
                                 onChange={(e) => handleSelectionModelChange(e.target.value)}
                                 disabled={activeSelectionTask === 'remove_background'}
-                                className="w-full rounded-md border border-white/15 bg-[#0b0d13] px-2.5 py-2 text-sm text-gray-100 focus:border-violet-400 focus:outline-none disabled:opacity-50"
+                                className="editor-select focus:border-violet-400 focus:outline-none disabled:opacity-50"
                               >
                                 <option value="" disabled>Model</option>
                                 {(Array.isArray(selectedInpaintModels) ? selectedInpaintModels : []).map((m: any) => (
@@ -2737,7 +2742,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                               onChange={(e) => handleSelectionPromptChange(e.target.value)}
                               rows={2}
                               placeholder="Tell the editor what to do with the selected area"
-                              className="w-full resize-y rounded-md border border-white/15 bg-[#0b0d13] px-2.5 py-2 text-sm text-gray-100 placeholder:text-gray-500 focus:border-violet-400 focus:outline-none"
+                              className="editor-input w-full resize-y placeholder:text-[var(--editor-text-muted)] focus:border-violet-400 focus:outline-none"
                             />
                           )}
                           </div>
@@ -2800,7 +2805,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                           <div className="absolute inset-0 bg-black pointer-events-none" style={transitionPreviewStyles.blackoutStyle} />
                         )}
                         {renderPreviewLayer(activeVisualTransitionPreview.incoming, transitionPreviewStyles.incomingStyle, transitionVideoRef)}
-                        <div className="absolute left-4 top-4 rounded-full border border-fuchsia-400/40 bg-black/40 px-3 py-1 text-[10px] uppercase tracking-[0.18em] text-fuchsia-200 backdrop-blur-sm">
+                        <div className="absolute left-4 top-4 rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.18em] backdrop-blur-sm" style={{ border: '1px solid color-mix(in srgb, var(--editor-accent) 40%, transparent)', background: 'color-mix(in srgb, var(--editor-bg-primary) 65%, transparent)', color: 'color-mix(in srgb, var(--editor-accent) 70%, white)' }}>
                           {formatTransitionPreviewLabel(activeVisualTransitionPreview.type)}
                         </div>
                       </div>
@@ -2821,7 +2826,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                         );
                       }
                       return (
-                        <div className="flex items-center justify-center w-full h-full text-sm text-gray-500">
+                        <div className="flex items-center justify-center w-full h-full text-sm" style={{ color: 'var(--editor-text-muted)' }}>
                           <div className="text-center">
                             <div className="text-lg mb-2">Image clip has no URL</div>
                           </div>
@@ -2894,7 +2899,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                   }
 
                   return (
-                    <div className="flex items-center justify-center w-full h-full text-sm text-gray-500">
+                    <div className="flex items-center justify-center w-full h-full text-sm" style={{ color: 'var(--editor-text-muted)' }}>
                       <div className="text-center">
                         <div className="text-lg mb-2">No media at playhead</div>
                         <div className="text-xs">
@@ -2909,19 +2914,20 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
           </div>
           {activeEditorTab === 'timeline' && onTimelineChange && (
             <div className="flex-shrink-0 h-58 min-w-0 mt-1 mx-2 flex flex-col">
-              <div className="mb-1 px-1 text-xs text-gray-300 min-w-0">
+              <div className="mb-1 px-1 text-xs min-w-0" style={{ color: 'var(--editor-text-secondary)' }}>
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    className="px-2 py-1 rounded border border-white/20 bg-white/[0.04] hover:bg-white/[0.08] disabled:opacity-40 text-[11px]"
+                    className="px-2 py-1 rounded border hover:bg-black/5 dark:hover:bg-white/[0.08] disabled:opacity-40 text-[11px]"
+                    style={{ borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
                     onClick={handleTogglePlay}
                     disabled={!hasAnyVideoClips}
                   >
                     {isPlaying ? '⏸ Pause' : '▶ Play'}
                   </button>
                   {activeVideoClip && (
-                    <div className="flex items-center gap-1 text-[10px] text-gray-400">
+                    <div className="flex items-center gap-1 text-[10px]" style={{ color: 'var(--editor-text-muted)' }}>
                       <span>Vol</span>
                       <input
                         type="range"
@@ -2938,11 +2944,11 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                       />
                     </div>
                   )}
-                  <div className="w-px h-4 bg-white/10 mx-1 hidden sm:block" />
-                  <span className="text-[10px] text-gray-500">{Math.max(0, currentTime).toFixed(1)}s</span>
-                  <div className="w-px h-4 bg-white/10 mx-1 hidden lg:block" />
+                  <div className="w-px h-4 mx-1 hidden sm:block" style={{ background: 'var(--editor-border)' }} />
+                  <span className="text-[10px]" style={{ color: 'var(--editor-text-muted)' }}>{Math.max(0, currentTime).toFixed(1)}s</span>
+                  <div className="w-px h-4 mx-1 hidden lg:block" style={{ background: 'var(--editor-border)' }} />
                   <div className="flex items-center gap-2 min-w-[170px]">
-                    <span className="text-[10px] uppercase tracking-[0.18em] text-gray-500">Zoom</span>
+                    <span className="text-[10px] uppercase tracking-[0.18em]" style={{ color: 'var(--editor-text-muted)' }}>Zoom</span>
                     <input
                       type="range"
                       min={1}
@@ -2952,18 +2958,19 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                       onChange={event => setTimelineZoom(parseFloat(event.target.value))}
                       className="w-24 accent-violet-400"
                     />
-                    <span className="text-[10px] text-gray-300 min-w-[38px]">{timelineZoom.toFixed(2)}x</span>
+                    <span className="text-[10px] min-w-[38px]" style={{ color: 'var(--editor-text-secondary)' }}>{timelineZoom.toFixed(2)}x</span>
                   </div>
-                  <span className="hidden xl:inline text-[10px] text-gray-500">Space: play/pause • S: split • Del: delete</span>
+                  <span className="hidden xl:inline text-[10px]" style={{ color: 'var(--editor-text-muted)' }}>Space: play/pause • S: split • Del: delete</span>
                   </div>
                   <div className="ml-auto flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       className={`px-2 py-1 rounded text-[11px] ${
                         selectedClip
-                          ? 'border border-white/20 bg-white/[0.04] hover:bg-white/[0.08]'
-                          : 'border border-white/10 bg-white/[0.02] text-gray-500 cursor-not-allowed'
+                          ? 'border hover:bg-black/5 dark:hover:bg-white/[0.08]'
+                          : 'border cursor-not-allowed'
                       }`}
+                      style={selectedClip ? { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' } : { borderColor: 'var(--editor-border)', background: 'color-mix(in srgb, var(--editor-bg-secondary) 70%, transparent)', color: 'var(--editor-text-muted)' }}
                       onClick={handleSpeedToggle}
                       disabled={!selectedClip}
                       title="Cycle playback speed (0.5x - 3.0x)"
@@ -2980,9 +2987,10 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                       type="button"
                       className={`px-2 py-1 rounded text-[11px] ${
                         canSplit
-                          ? 'border border-white/20 bg-white/[0.04] hover:bg-white/[0.08]'
-                          : 'border border-white/10 bg-white/[0.02] text-gray-500 cursor-not-allowed'
+                          ? 'border hover:bg-black/5 dark:hover:bg-white/[0.08]'
+                          : 'border cursor-not-allowed'
                       }`}
+                      style={canSplit ? { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' } : { borderColor: 'var(--editor-border)', background: 'color-mix(in srgb, var(--editor-bg-secondary) 70%, transparent)', color: 'var(--editor-text-muted)' }}
                       onClick={handleSplit}
                       disabled={!canSplit}
                       title="Split selected clip at playhead (S)"
@@ -3021,7 +3029,8 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
           <div className="absolute top-4 right-4 z-20 flex space-x-3">
             <button 
               onClick={handleCancelClick}
-              className="px-5 py-2.5 text-sm font-medium text-gray-300 bg-white/[0.05] hover:bg-white/[0.1] rounded-lg transition-all border border-white/10"
+              className="px-5 py-2.5 text-sm font-medium rounded-lg transition-all border hover:bg-black/5 dark:hover:bg-white/[0.1]"
+              style={{ color: 'var(--editor-text-secondary)', background: 'color-mix(in srgb, var(--editor-bg-elevated) 88%, transparent)', borderColor: 'var(--editor-border)' }}
             >
               Cancel
             </button>
@@ -3040,15 +3049,15 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
       {/* Export Modal */}
       {showExportModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="bg-[#1a1a1f] border border-white/10 rounded-xl p-6 w-[420px] shadow-2xl">
-            <h2 className="text-lg font-semibold text-white mb-2">Export Timeline</h2>
-            <p className="text-sm text-gray-400 mb-4">
+          <div className="border rounded-xl p-6 w-[420px] shadow-2xl" style={{ background: 'var(--editor-bg-elevated)', borderColor: 'var(--editor-border)', color: 'var(--editor-text-primary)' }}>
+            <h2 className="text-lg font-semibold mb-2" style={{ color: 'var(--editor-text-primary)' }}>Export Timeline</h2>
+            <p className="text-sm mb-4" style={{ color: 'var(--editor-text-secondary)' }}>
               Choose export settings for your final video.
             </p>
 
             <div className="space-y-4 mb-4">
               <div>
-                <div className="text-xs font-medium text-gray-300 mb-1">Resolution</div>
+                <div className="text-xs font-medium mb-1" style={{ color: 'var(--editor-text-secondary)' }}>Resolution</div>
                 <div className="grid grid-cols-3 gap-2 text-xs">
                   <button
                     type="button"
@@ -3056,11 +3065,12 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     className={`px-2 py-2 rounded border text-left transition-all ${
                       exportResolution === 'match_first'
                         ? 'border-blue-400 bg-blue-500/10 text-blue-200'
-                        : 'border-white/10 bg-white/[0.03] text-gray-300 hover:bg-white/[0.06]'
+                        : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                     }`}
+                    style={exportResolution === 'match_first' ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-secondary)' }}
                   >
                     <div className="font-medium">Match first</div>
-                    <div className="text-[10px] text-gray-400">Use first clip size</div>
+                    <div className="text-[10px]" style={{ color: 'var(--editor-text-muted)' }}>Use first clip size</div>
                   </button>
                   <button
                     type="button"
@@ -3068,11 +3078,12 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     className={`px-2 py-2 rounded border text-left transition-all ${
                       exportResolution === 'v_1080x1920'
                         ? 'border-blue-400 bg-blue-500/10 text-blue-200'
-                        : 'border-white/10 bg-white/[0.03] text-gray-300 hover:bg-white/[0.06]'
+                        : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                     }`}
+                    style={exportResolution === 'v_1080x1920' ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-secondary)' }}
                   >
                     <div className="font-medium">1080×1920</div>
-                    <div className="text-[10px] text-gray-400">Vertical</div>
+                    <div className="text-[10px]" style={{ color: 'var(--editor-text-muted)' }}>Vertical</div>
                   </button>
                   <button
                     type="button"
@@ -3080,17 +3091,18 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     className={`px-2 py-2 rounded border text-left transition-all ${
                       exportResolution === 'h_1920x1080'
                         ? 'border-blue-400 bg-blue-500/10 text-blue-200'
-                        : 'border-white/10 bg-white/[0.03] text-gray-300 hover:bg-white/[0.06]'
+                        : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                     }`}
+                    style={exportResolution === 'h_1920x1080' ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-secondary)' }}
                   >
                     <div className="font-medium">1920×1080</div>
-                    <div className="text-[10px] text-gray-400">Horizontal</div>
+                    <div className="text-[10px]" style={{ color: 'var(--editor-text-muted)' }}>Horizontal</div>
                   </button>
                 </div>
               </div>
 
               <div>
-                <div className="text-xs font-medium text-gray-300 mb-1">Frame rate</div>
+                <div className="text-xs font-medium mb-1" style={{ color: 'var(--editor-text-secondary)' }}>Frame rate</div>
                 <div className="grid grid-cols-3 gap-2 text-xs">
                   {[24, 30, 60].map(fps => (
                     <button
@@ -3100,8 +3112,9 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                       className={`px-2 py-2 rounded border transition-all ${
                         exportFps === fps
                           ? 'border-blue-400 bg-blue-500/10 text-blue-200'
-                          : 'border-white/10 bg-white/[0.03] text-gray-300 hover:bg-white/[0.06]'
+                          : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                       }`}
+                      style={exportFps === fps ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-secondary)' }}
                     >
                       <div className="font-medium">{fps} fps</div>
                     </button>
@@ -3119,12 +3132,13 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                 <div className="font-medium text-green-300">
                   {isExporting ? '⏳ Rendering...' : '🎬 Export as Video'}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">Render and download final MP4 video</div>
+                <div className="text-xs mt-1" style={{ color: 'var(--editor-text-muted)' }}>Render and download final MP4 video</div>
               </button>
             </div>
             <button
               onClick={() => setShowExportModal(false)}
-              className="mt-4 w-full px-4 py-2 rounded-lg border border-white/10 text-gray-400 hover:text-white hover:bg-white/[0.05] transition-all"
+              className="mt-4 w-full px-4 py-2 rounded-lg border hover:bg-black/5 dark:hover:bg-white/[0.05] transition-all"
+              style={{ borderColor: 'var(--editor-border)', color: 'var(--editor-text-secondary)' }}
             >
               Cancel
             </button>

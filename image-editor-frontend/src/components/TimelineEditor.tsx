@@ -1023,16 +1023,16 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
   }, [canSplit, handleSplitAtPlayhead, onSplitStateChange]);
 
   return (
-    <div className="h-full min-w-0 flex flex-col bg-[#050509] border-l border-white/[0.06] text-xs text-gray-200">
+    <div className="h-full min-w-0 flex flex-col border-l text-xs" style={{ background: 'var(--editor-bg-primary)', borderColor: 'var(--editor-border)', color: 'var(--editor-text-primary)' }}>
       <div className="flex-1 min-w-0 flex flex-col gap-2 p-2 overflow-x-hidden overflow-y-auto">
         <div className="flex flex-row gap-2">
           <div className="flex flex-col gap-2 px-2">
             {tracks.map((track: any) => (
               <div key={String(track.id)} className="flex items-center h-[56px]">
-                <div className="w-16 text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+                <div className="w-16 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--editor-text-muted)' }}>
                   {track.label}
                 </div>
-                <div className="flex-1 h-px bg-white/[0.08]" />
+                <div className="flex-1 h-px" style={{ background: 'var(--editor-border)' }} />
               </div>
             ))}
           </div>
@@ -1064,8 +1064,9 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                   <div
                     key={String(track.id)}
                     className={`relative flex items-center gap-1 rounded-md border ${
-                      isActive ? 'border-violet-500 bg-violet-500/10' : 'border-white/[0.08] bg-white/[0.02]'
+                      isActive ? 'border-violet-500 bg-violet-500/10' : ''
                     } min-h-[56px] px-2 py-1`}
+                    style={isActive ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)' }}
                     onDrop={e => handleTrackDrop(String(track.id), e)}
                     onDragOver={e => handleTrackDragOver(String(track.id), e)}
                     onDragLeave={e => handleTrackDragLeave(String(track.id), e)}
@@ -1112,7 +1113,7 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                                 onMouseDown={e => handleResizeStart(String(track.id), String(clip.id), 'right', e)}
                               />
                               <span className="truncate max-w-[80px]">{clip.label || clip.mediaId}</span>
-                              <span className="text-[10px] text-gray-200 ml-1">{formatSeconds(duration)}</span>
+                              <span className="text-[10px] ml-1" style={{ color: 'color-mix(in srgb, var(--editor-text-primary) 85%, transparent)' }}>{formatSeconds(duration)}</span>
                               <button
                                 type="button"
                                 className="ml-1 px-1 rounded border border-red-500/60 text-[9px] text-red-300 hover:bg-red-500/20"
@@ -1154,7 +1155,7 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                         })}
                       </div>
                     ) : (
-                      <div className="text-[11px] text-gray-500">Drop media here</div>
+                      <div className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Drop media here</div>
                     )}
                   </div>
                 );
@@ -1166,19 +1167,21 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
       {transitionEditor && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 px-4" onClick={() => setTransitionEditor(null)}>
           <div
-            className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#090912] p-5 shadow-2xl shadow-black/40"
+            className="w-full max-w-xl rounded-2xl border p-5 shadow-2xl shadow-black/40"
+            style={{ borderColor: 'var(--editor-border)', background: 'var(--editor-bg-elevated)', color: 'var(--editor-text-primary)' }}
             onClick={event => event.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-4 mb-4">
               <div>
-                <h3 className="text-sm font-semibold text-white">Choose Transition</h3>
-                <p className="text-xs text-gray-400 mt-1">
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--editor-text-primary)' }}>Choose Transition</h3>
+                <p className="text-xs mt-1" style={{ color: 'var(--editor-text-muted)' }}>
                   Overlap: {formatSeconds(transitionEditor.duration)}
                 </p>
               </div>
               <button
                 type="button"
-                className="rounded-md border border-white/10 px-2 py-1 text-[11px] text-gray-300 hover:bg-white/[0.06]"
+                className="rounded-md border px-2 py-1 text-[11px] hover:bg-black/5 dark:hover:bg-white/[0.06]"
+                style={{ borderColor: 'var(--editor-border)', color: 'var(--editor-text-secondary)' }}
                 onClick={() => setTransitionEditor(null)}
               >
                 Close
@@ -1194,8 +1197,9 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                     className={`rounded-xl border px-4 py-3 text-left transition-colors ${
                       isSelectedOption
                         ? 'border-violet-400 bg-violet-500/15 text-white'
-                        : 'border-white/10 bg-white/[0.03] text-gray-200 hover:bg-white/[0.06]'
+                        : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                     }`}
+                    style={isSelectedOption ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
                     onClick={() =>
                       applyTransitionSelection(
                         transitionEditor.clipId,
@@ -1207,7 +1211,7 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                     }
                   >
                     <div className="text-sm font-medium">{option.label}</div>
-                    <div className="text-[11px] text-gray-400 mt-1">{option.description}</div>
+                    <div className="text-[11px] mt-1" style={{ color: 'var(--editor-text-muted)' }}>{option.description}</div>
                   </button>
                 );
               })}

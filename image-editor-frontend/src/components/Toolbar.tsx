@@ -37,7 +37,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
   };
 
   return (
-    <div className="h-full p-2 flex flex-col items-center justify-start pt-4 space-y-2">
+    <div className="h-full p-2 flex flex-col items-center justify-start pt-4 space-y-2" style={{ color: 'var(--editor-text-primary)' }}>
       {/* Regular tools */}
       {tools.map((tool) => (
         <button
@@ -47,9 +47,10 @@ const Toolbar: React.FC<ToolbarProps> = ({
           className={`w-12 h-12 flex flex-col items-center justify-center rounded-xl transition-all duration-200 
             ${activeTool === tool.id 
               ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-500/25'
-              : 'text-gray-400 hover:bg-white/[0.05] hover:text-white'
+              : 'hover:bg-black/5 dark:hover:bg-white/[0.05]'
             } 
             ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+          style={activeTool === tool.id ? undefined : { color: 'var(--editor-text-secondary)' }}
           title={tool.label}
         >
           <tool.icon className="h-5 w-5" />
@@ -64,8 +65,9 @@ const Toolbar: React.FC<ToolbarProps> = ({
           onClick={mediaButton.action}
           disabled={disabled}
           className={`w-12 h-12 flex flex-col items-center justify-center rounded-xl transition-all duration-200 
-            text-gray-400 hover:bg-white/[0.05] hover:text-white 
+            hover:bg-black/5 dark:hover:bg-white/[0.05] 
             ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+          style={{ color: 'var(--editor-text-secondary)' }}
           title={mediaButton.label}
         >
           <mediaButton.icon className="h-5 w-5" />

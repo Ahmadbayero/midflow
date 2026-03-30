@@ -23,19 +23,6 @@ from ai.utils.image_loader import (
 
 logger = logging.getLogger(__name__)
 
-# Import the refactored auto-mask-and-select pipeline from the 'packages' directory.
-# This replaces the old, fragile dynamic import from the 'backend' directory.
-try:
-    # '/packages' is on PYTHONPATH; import top-level 'ai' package directly
-    from ai.pipelines.auto_mask import (
-        auto_mask_and_select_core as _auto_mask_and_select_core,
-    )
-    logger.info("Successfully imported auto_mask_and_select_core from ai.pipelines.auto_mask")
-except ImportError as e:
-    logger.error(f"CRITICAL: Failed to import auto_mask_and_select_core from ai.pipelines.auto_mask: {e}")
-    _auto_mask_and_select_core = None
-
-
 def _to_abs(path: str) -> str:
     """Convert /static/... or static/... into absolute path under STATIC_ROOT.
     
@@ -446,11 +433,10 @@ def auto_mask_and_select_task(
             workflow_id,
             step_id,
         )
-        if _auto_mask_and_select_core is None:
-            raise ImportError("auto_mask_and_select_core not available. Check worker logs for import errors.")
-
+        from ai.pipelines.auto_mask import auto_mask_and_select_core
+ 
         # The pipeline function is synchronous and returns a dict result.
-        result = _auto_mask_and_select_core(
+        result = auto_mask_and_select_core(
             user_request=user_request,
             exemplar_image_path=exemplar_image_path,
             exemplar_binary_mask_path=exemplar_binary_mask_path,

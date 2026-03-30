@@ -2752,7 +2752,7 @@ def execute_plan_v2_dag(
                         try:
                             items = args_base.get("items")
                             if isinstance(items, list):
-                                for it in items:
+                                for idx, it in enumerate(items):
                                     if isinstance(it, dict) and "prompt" in it:
                                         it["prompt"] = _resolve_step_expr(it.get("prompt"))
                         except Exception:
@@ -3012,24 +3012,29 @@ def execute_plan_v2_dag(
                             raise primary_err
 
                     logger.info("[Materializer] Text-to-image tool returned: %s", res_t2i)
-                    # Check for tool-level failure (success=False or missing artifacts with error)
+                    # Check for tool-level failure (success=False)
                     if isinstance(res_t2i, dict):
-                        # Explicit success=False indicates tool failure
-                        if res_t2i.get("success") is False:
+                        arts_all = res_t2i.get("artifacts", []) if isinstance(res_t2i.get("artifacts"), list) else []
+                        arts = [
+                            a for a in arts_all
+                            if isinstance(a, dict) and a.get("type") != "ui/error"
+                        ]
+                        error_arts = [
+                            a for a in arts_all
+                            if isinstance(a, dict) and a.get("type") == "ui/error"
+                        ]
+                        if res_t2i.get("success") is False and not arts:
                             err_raw = res_t2i.get("error") or res_t2i.get("message") or "Tool execution failed"
                             raise RuntimeError(str(err_raw))
-                        # Missing artifacts with error message also indicates failure
-                        if not res_t2i.get("artifacts"):
-                            err_raw = res_t2i.get("error") or res_t2i.get("text")
-                            if isinstance(err_raw, str) and err_raw.strip():
-                                raise RuntimeError(str(err_raw))
-                    arts_t2i = res_t2i.get("artifacts", []) if isinstance(res_t2i, dict) else []
+                    else:
+                        arts = []
+                        error_arts = []
                     # Ensure each artifact has a proper static:// or /static/ URI so the frontend
                     # can load images directly without seeing raw filesystem paths.
                     # Also inject model_id and t2i_prompt_index into artifact metadata for UI display.
                     try:
-                        items_used = args_base.get("items", []) if isinstance(args_base, dict) else []
-                        for idx, art in enumerate(arts_t2i):
+                        items_used = args_base.get("items")
+                        for idx, art in enumerate(arts):
                             if not isinstance(art, dict):
                                 continue
                             u = art.get("uri")
@@ -3071,7 +3076,7 @@ def execute_plan_v2_dag(
                                         pass
                     except Exception:
                         pass
-                    logger.info("[Materializer] Text-to-image produced %d artifacts", len(arts_t2i))
+                    logger.info("[Materializer] Text-to-image produced %d artifacts", len(arts))
                     # Credits per artifacts
                     try:
                         spec = reg_t2i.get(t2i.tool) or reg_t2i.get(_normalize_tool_name(t2i.tool))
@@ -3082,13 +3087,14 @@ def execute_plan_v2_dag(
                         per_art = 2
                     # Apply model-based overrides (e.g., google/nano-banana-pro -> 10 credits per image)
                     per_call, per_art = _adjust_credits_for_model(per_call, per_art, model_id_used)
-                    total = per_call + per_art * len(arts_t2i)
+                    total = per_call + per_art * len(arts)
                     if total:
                         credit_iface.consume_credits(owner_id, total)
-                    node_outputs[t2i.id] = arts_t2i
-                    artifacts.extend(arts_t2i)
+                    node_outputs[t2i.id] = arts
+                    artifacts.extend(arts)
+                    artifacts.extend(error_arts)
                     if on_event:
-                        on_event({"type": "plan_node_done", "node_id": t2i.id, "run_id": run_id, "produced": len(arts_t2i)})
+                        on_event({"type": "plan_node_done", "node_id": t2i.id, "run_id": run_id, "produced": len(arts)})
                 except Exception as e:
                     logger.exception("[Materializer] text-to-image step failed in optimized path")
                     raw_msg = str(e) if e is not None else ""
@@ -3096,7 +3102,7 @@ def execute_plan_v2_dag(
                     # Normalize provider-specific errors to clearer user-facing messages.
                     try:
                         lm = raw_msg.lower()
-                        # Replicate 503 / Service Unavailable  model temporarily down.
+                        # Replicate 503 / Service Unavailable  model temporarily down.
                         if "replicateerror" in lm and ("status: 503" in lm or "503 service unavailable" in lm or "service unavailable" in lm):
                             prov = str(provider_id_used or "replicate").strip().lower() if provider_id_used else "replicate"
                             backup = None
@@ -3697,17 +3703,31 @@ def execute_plan_v2_dag(
                             else:
                                 call_name = tool_name
                             try:
-                                res = call_tool(call_name, args_agg)
-                                # Check for tool-level failure (success=False)
-                                if isinstance(res, dict) and res.get("success") is False:
-                                    err_raw = res.get("error") or res.get("message") or "Tool execution failed"
-                                    raise RuntimeError(str(err_raw))
+                                res = call_tool(
+                                    call_name,
+                                    args_agg,
+                                )
+                                if isinstance(res, dict):
+                                    arts_all = res.get("artifacts", []) if isinstance(res.get("artifacts"), list) else []
+                                    arts = [
+                                        a for a in arts_all
+                                        if isinstance(a, dict) and a.get("type") != "ui/error"
+                                    ]
+                                    error_arts = [
+                                        a for a in arts_all
+                                        if isinstance(a, dict) and a.get("type") == "ui/error"
+                                    ]
+                                    if res.get("success") is False and not arts:
+                                        err_raw = res.get("error") or res.get("message") or "Tool execution failed"
+                                        raise RuntimeError(str(err_raw))
+                                else:
+                                    arts = []
+                                    error_arts = []
                                 # Check for missing artifacts with error
-                                if isinstance(res, dict) and not res.get("artifacts"):
+                                if isinstance(res, dict) and not (res.get("artifacts") if isinstance(res.get("artifacts"), list) else []):
                                     err_raw = res.get("error") or res.get("text")
                                     if isinstance(err_raw, str) and err_raw.strip():
                                         raise RuntimeError(str(err_raw))
-                                arts = res.get("artifacts", []) if isinstance(res, dict) else []
                                 model_id_eff = None
                                 try:
                                     if isinstance(args_agg, dict):
@@ -3719,6 +3739,7 @@ def execute_plan_v2_dag(
                                 if tot:
                                     credit_iface.consume_credits(owner_id, tot)
                                 collected.extend(arts)
+                                collected.extend(error_arts)
                             except Exception as e:
                                 raw_msg = str(e) if e is not None else ""
                                 msg = raw_msg.strip() or "Image generation failed. Please try again with different inputs."
@@ -3902,14 +3923,26 @@ def execute_plan_v2_dag(
                                 call_name = tool_name
                             try:
                                 res = call_tool(call_name, args_agg)
-                                if isinstance(res, dict) and res.get("success") is False:
-                                    err_raw = res.get("error") or res.get("message") or "Tool execution failed"
-                                    raise RuntimeError(str(err_raw))
-                                if isinstance(res, dict) and not res.get("artifacts"):
+                                if isinstance(res, dict):
+                                    arts_all = res.get("artifacts", []) if isinstance(res.get("artifacts"), list) else []
+                                    arts = [
+                                        a for a in arts_all
+                                        if isinstance(a, dict) and a.get("type") != "ui/error"
+                                    ]
+                                    error_arts = [
+                                        a for a in arts_all
+                                        if isinstance(a, dict) and a.get("type") == "ui/error"
+                                    ]
+                                    if res.get("success") is False and not arts:
+                                        err_raw = res.get("error") or res.get("message") or "Tool execution failed"
+                                        raise RuntimeError(str(err_raw))
+                                else:
+                                    arts = []
+                                    error_arts = []
+                                if isinstance(res, dict) and not (res.get("artifacts") if isinstance(res.get("artifacts"), list) else []):
                                     err_raw = res.get("error") or res.get("text")
                                     if isinstance(err_raw, str) and err_raw.strip():
                                         raise RuntimeError(str(err_raw))
-                                arts = res.get("artifacts", []) if isinstance(res, dict) else []
                                 model_id_eff = None
                                 try:
                                     if isinstance(args_agg, dict):
@@ -3921,6 +3954,7 @@ def execute_plan_v2_dag(
                                 if tot:
                                     credit_iface.consume_credits(owner_id, tot)
                                 collected.extend(arts)
+                                collected.extend(error_arts)
                             except Exception as e:
                                 raw_msg = str(e) if e is not None else ""
                                 msg = raw_msg.strip() or "Image generation failed. Please try again with different inputs."
@@ -4502,11 +4536,9 @@ def execute_plan_v2_dag(
                             continue
                         # Prefer full registry name for generator tools (image.gen.*, video.gen.*, voice.gen.*)
                         # so MCP tools are addressed by their canonical FastMCP name instead of short aliases
-                        # like gen.text_to_speech which are not registered.
+                        # like 'gen.text_to_speech' which are not registered.
                         if isinstance(full_tool_name, str) and (
-                            full_tool_name.startswith("image.gen.")
-                            or full_tool_name.startswith("video.gen.")
-                            or full_tool_name.startswith("voice.gen.")
+                            full_tool_name.startswith("image.gen.") or full_tool_name.startswith("video.gen.") or full_tool_name.startswith("voice.gen.")
                         ):
                             call_name = full_tool_name
                         else:
@@ -4749,16 +4781,27 @@ def execute_plan_v2_dag(
                                 if not did_fallback:
                                     raise primary_err
 
-                            # Check for tool-level failure (success=False)
-                            if isinstance(res, dict) and res.get("success") is False:
-                                err_raw = res.get("error") or res.get("message") or "Tool execution failed"
-                                raise RuntimeError(str(err_raw))
+                            if isinstance(res, dict):
+                                arts_all = res.get("artifacts", []) if isinstance(res.get("artifacts"), list) else []
+                                arts = [
+                                    a for a in arts_all
+                                    if isinstance(a, dict) and a.get("type") != "ui/error"
+                                ]
+                                error_arts = [
+                                    a for a in arts_all
+                                    if isinstance(a, dict) and a.get("type") == "ui/error"
+                                ]
+                                if res.get("success") is False and not arts:
+                                    err_raw = res.get("error") or res.get("message") or "Tool execution failed"
+                                    raise RuntimeError(str(err_raw))
+                            else:
+                                arts = []
+                                error_arts = []
                             # Check for missing artifacts with error
-                            if isinstance(res, dict) and not res.get("artifacts"):
+                            if isinstance(res, dict) and not (res.get("artifacts") if isinstance(res.get("artifacts"), list) else []):
                                 err_raw = res.get("error") or res.get("text")
                                 if isinstance(err_raw, str) and err_raw.strip():
                                     raise RuntimeError(str(err_raw))
-                            arts = res.get("artifacts", []) if isinstance(res, dict) else []
                             # For video.gen.* tools, charge credits based on requested
                             # video duration (summing across items). Most tools use the
                             # default rate (currently 8 credits/sec); auto captioning is
@@ -4800,7 +4843,7 @@ def execute_plan_v2_dag(
                                     credit_iface.consume_credits(owner_id, tot)
                             # Annotate media_id and t2i_prompt_index on artifacts
                             try:
-                                items_used = args_i.get("items", []) if isinstance(args_i, dict) else []
+                                items_used = args_i.get("items")
                                 for idx, a in enumerate(arts):
                                     if isinstance(a, dict):
                                         md = a.get("metadata") or {}
@@ -5199,16 +5242,27 @@ def execute_plan_v2_dag(
                         if not did_fallback:
                             raise primary_err
 
-                    # Check for tool-level failure (success=False)
-                    if isinstance(res, dict) and res.get("success") is False:
-                        err_raw = res.get("error") or res.get("message") or "Tool execution failed"
-                        raise RuntimeError(str(err_raw))
+                    if isinstance(res, dict):
+                        arts_all = res.get("artifacts", []) if isinstance(res.get("artifacts"), list) else []
+                        arts = [
+                            a for a in arts_all
+                            if isinstance(a, dict) and a.get("type") != "ui/error"
+                        ]
+                        error_arts = [
+                            a for a in arts_all
+                            if isinstance(a, dict) and a.get("type") == "ui/error"
+                        ]
+                        if res.get("success") is False and not arts:
+                            err_raw = res.get("error") or res.get("message") or "Tool execution failed"
+                            raise RuntimeError(str(err_raw))
+                    else:
+                        arts = []
+                        error_arts = []
                     # Check for missing artifacts with error
-                    if isinstance(res, dict) and not res.get("artifacts"):
+                    if isinstance(res, dict) and not (res.get("artifacts") if isinstance(res.get("artifacts"), list) else []):
                         err_raw = res.get("error") or res.get("text")
                         if isinstance(err_raw, str) and err_raw.strip():
                             raise RuntimeError(str(err_raw))
-                    arts = res.get("artifacts", []) if isinstance(res, dict) else []
                     # For video.gen.* tools, charge 8 credits per second of requested
                     # video duration using advanced options/defaults, rather than the
                     # generic per-call/per-artifact pricing. Auto captioning is cheaper

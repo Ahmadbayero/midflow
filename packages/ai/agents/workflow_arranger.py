@@ -323,6 +323,7 @@ def _build_analysis_block(
     *,
     analysis_pool: List[Dict[str, Any]],
     generate_pool: List[Dict[str, Any]],
+    video_style_pool: List[Dict[str, Any]],
     video_generate_pool: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     analysis_config = _take_first_matching_config(analysis_pool, lambda s: str(s.get("kind") or "") == "analyze_video")
@@ -341,15 +342,21 @@ def _build_analysis_block(
     block: List[Dict[str, Any]] = [analysis_config, generate_config]
 
     if media_mode == "video":
-        video_generate_config = _take_first_matching_config(
-            video_generate_pool,
-            lambda s: str(s.get("kind") or "") == "video_generate",
+        video_style_config = _take_first_matching_config(
+            video_style_pool,
+            lambda s: str(s.get("kind") or "") == "video_style",
         )
-        if video_generate_config is None:
-            video_generate_config = {"kind": "video_generate"}
+        if video_style_config is None:
+            video_style_config = _take_first_matching_config(
+                video_generate_pool,
+                lambda s: str(s.get("kind") or "") == "video_generate",
+            )
+        if video_style_config is None:
+            video_style_config = {"kind": "video_style"}
         else:
-            video_generate_config = dict(video_generate_config)
-        block.append(video_generate_config)
+            video_style_config = dict(video_style_config)
+        video_style_config["kind"] = "video_style"
+        block.append(video_style_config)
 
     return block
 
@@ -379,11 +386,20 @@ def _build_product_photo_video_style_ads_flow(
         {"kind": "analyze_video"},
     )
     analysis_config["media_mode"] = "video"
-    video_generate_config = _preserve_first_kind_config(
+    video_style_config = _take_first_matching_config(
         preserved_configs,
-        "video_generate",
-        {"kind": "video_generate", "prompt": user_request},
+        lambda s: str(s.get("kind") or "") == "video_style",
     )
+    if video_style_config is None:
+        video_style_config = _take_first_matching_config(
+            preserved_configs,
+            lambda s: str(s.get("kind") or "") == "video_generate",
+        )
+    if video_style_config is None:
+        video_style_config = {"kind": "video_style", "prompt": user_request}
+    else:
+        video_style_config = dict(video_style_config)
+    video_style_config["kind"] = "video_style"
     editor_config = _preserve_first_kind_config(preserved_configs, "editor", {"kind": "editor"})
     download_config = _preserve_first_kind_config(preserved_configs, "download", {"kind": "download"})
 
@@ -392,7 +408,7 @@ def _build_product_photo_video_style_ads_flow(
         generate_config,
         style_config,
         analysis_config,
-        video_generate_config,
+        video_style_config,
         editor_config,
         download_config,
     ]
@@ -442,6 +458,7 @@ def _normalize_analysis_blocks(step_configs: List[Dict[str, Any]], user_request:
     upload_pool = [dict(s) for s in result if str(s.get("kind") or "") == "upload"]
     analysis_pool = [dict(s) for s in result if str(s.get("kind") or "") == "analyze_video"]
     generate_pool = [dict(s) for s in result if str(s.get("kind") or "") == "generate"]
+    video_style_pool = [dict(s) for s in result if str(s.get("kind") or "") == "video_style"]
     video_generate_pool = [dict(s) for s in result if str(s.get("kind") or "") == "video_generate"]
 
     upload_allowed = ["image", "video"] if len(set(requested_modes)) > 1 else ([requested_modes[0]] if requested_modes else ["image"])
@@ -455,6 +472,7 @@ def _normalize_analysis_blocks(step_configs: List[Dict[str, Any]], user_request:
                 media_mode,
                 analysis_pool=analysis_pool,
                 generate_pool=generate_pool,
+                video_style_pool=video_style_pool,
                 video_generate_pool=video_generate_pool,
             )
         )
@@ -540,7 +558,7 @@ Do NOT use "style" for explainer videos - use "generate" instead (pure text-to-i
 3. "generate" does NOT need upload (it creates images from text prompts only)
 4. "video_generate" does NOT need upload (it creates videos from text prompts only). Use this when the user asks for a video **only from text**, with no mention of using specific images as the visual reference.
 5. "blend" REQUIRES images from either "upload" or "style" or "generate" (it combines existing images into one)
-6. "analyze_video" REQUIRES an uploaded reference media step before it. You may create up to TWO analysis blocks total in a workflow: one for images and one for videos. They must not be contiguous. Each analysis block MUST be followed immediately by downstream generation steps: image-analysis => analyze_video -> generate ; video-analysis => analyze_video -> generate -> video_generate. There must be AT MOST ONE upload step in the entire workflow; if both images and videos are needed, use a single upload step that allows both file types and let downstream steps use the relevant media. Only use IMAGE analysis when the images are explicit reference/style guides the user wants to recreate. Do NOT analyze the user's own product photos when those photos are the source assets for the ad; in that case prefer upload -> generate -> style. For mixed requests like product photos + a video style reference, prefer upload(image+video) -> generate -> style -> analyze_video -> video_generate.
+6. "analyze_video" REQUIRES an uploaded reference media step before it. You may create up to TWO analysis blocks total in a workflow: one for images and one for videos. They must not be contiguous. Each analysis block MUST be followed immediately by downstream generation steps: image-analysis => analyze_video -> generate ; video-analysis => analyze_video -> generate -> video_style. There must be AT MOST ONE upload step in the entire workflow; if both images and videos are needed, use a single upload step that allows both file types and let downstream steps use the relevant media. Only use IMAGE analysis when the images are explicit reference/style guides the user wants to recreate. Do NOT analyze the user's own product photos when those photos are the source assets for the ad; in that case prefer upload -> generate -> style. For mixed requests like product photos + a video style reference, prefer upload(image+video) -> generate -> style -> analyze_video -> video_style.
 7. Include an "editor" step when manual selection or refinement is needed (for example, background/object removal requests, or complex compositing) or when the user explicitly asks to edit/refine visuals.
 8. "upscale" needs images from either "upload" or "style" or "generate" (it enhances/enlarges images)
 9. "download" is ALWAYS the last step
@@ -634,13 +652,13 @@ User: "generate a 5 second AI video of a cat walking through a forest"
 Output: {"steps": [{"kind": "video_generate", "title": "Generate Cat Video", "prompt": "a cute cat walking through a mystical forest, cinematic lighting, 5 second video"}, {"kind": "editor"}, {"kind": "download"}]}
 
 User: "i want to create a product ad from a given video"
-Output: {"steps": [{"kind": "upload", "title": "Upload Reference Video", "allowed_file_types": ["video"]}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "high-end product ad keyframes inspired by the reference video, premium lighting, clean hero composition, product-forward framing, polished commercial styling"}, {"kind": "video_generate", "title": "Generate Video (AI)", "prompt": "cinematic product ad video inspired by the reference video, confident camera movement, premium lighting, clear product hero moments, fast-paced social ad energy"}, {"kind": "editor"}, {"kind": "download"}]}
+Output: {"steps": [{"kind": "upload", "title": "Upload Reference Video", "allowed_file_types": ["video"]}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "high-end product ad keyframes inspired by the reference video, premium lighting, clean hero composition, product-forward framing, polished commercial styling"}, {"kind": "video_style", "title": "Style Video (AI)", "prompt": "animate the generated product ad keyframes into a cinematic product ad video with confident camera movement, premium lighting, clear product hero moments, and fast-paced social ad energy"}, {"kind": "editor"}, {"kind": "download"}]}
 
 User: "create ads from my reference images and my reference video for tiktok"
-Output: {"steps": [{"kind": "upload", "title": "Upload Reference Media", "allowed_file_types": ["image", "video"]}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "scroll-stopping TikTok product ad stills inspired by the reference images, bold framing, trendy color contrast, clear product focus, creator-style authenticity"}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "key ad frames inspired by the reference video, social-first composition, premium product emphasis, energetic lifestyle staging"}, {"kind": "video_generate", "title": "Generate Video (AI)", "prompt": "TikTok-ready ad video inspired by the reference video, fast hook in the opening seconds, product hero shots, lifestyle motion, energetic pacing, branded call-to-action feel"}, {"kind": "editor"}, {"kind": "download"}]}
+Output: {"steps": [{"kind": "upload", "title": "Upload Reference Media", "allowed_file_types": ["image", "video"]}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "scroll-stopping TikTok product ad stills inspired by the reference images, bold framing, trendy color contrast, clear product focus, creator-style authenticity"}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "key ad frames inspired by the reference video, social-first composition, premium product emphasis, energetic lifestyle staging"}, {"kind": "video_style", "title": "Style Video (AI)", "prompt": "animate the generated key ad frames into a TikTok-ready product ad video with a strong opening hook, product hero shots, energetic lifestyle motion, and branded call-to-action pacing"}, {"kind": "editor"}, {"kind": "download"}]}
 
 User: "use my product photos and video to make premium tiktok ads"
-Output: {"steps": [{"kind": "upload", "title": "Upload Product Photos and Video", "allowed_file_types": ["image", "video"]}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "premium TikTok ad stills for the product, bold framing, premium lighting, modern social-first composition"}, {"kind": "style", "title": "Stylize Images (AI)", "prompt": "refine the generated product ad stills into polished premium creatives with consistent styling and high-end commercial finish"}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "video_generate", "title": "Generate Video (AI)", "prompt": "premium TikTok product ad video matching the pacing, motion language, and visual energy of the reference video while featuring the product clearly"}, {"kind": "editor"}, {"kind": "download"}]}
+Output: {"steps": [{"kind": "upload", "title": "Upload Product Photos and Video", "allowed_file_types": ["image", "video"]}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "premium TikTok ad stills for the product, bold framing, premium lighting, modern social-first composition"}, {"kind": "style", "title": "Stylize Images (AI)", "prompt": "refine the generated product ad stills into polished premium creatives with consistent styling and high-end commercial finish"}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "video_style", "title": "Style Video (AI)", "prompt": "animate the polished product ad stills into a premium TikTok product ad video matching the pacing, motion language, and visual energy of the reference video while featuring the product clearly"}, {"kind": "editor"}, {"kind": "download"}]}
 
 User: "i want to create a video of a comedian on stage cracking jokes on a nigerian wedding occasion."
 Output: {"steps": [
@@ -1428,7 +1446,7 @@ def _fallback_arrangement(user_request: str) -> List[str]:
     req = user_request.lower()
 
     if _is_product_photo_video_style_ads_intent(user_request):
-        return ["upload", "generate", "style", "analyze_video", "video_generate", "editor", "download"]
+        return ["upload", "generate", "style", "analyze_video", "video_style", "editor", "download"]
 
     analysis_modes = _infer_analysis_media_modes(user_request, [])
     if analysis_modes:
@@ -1436,7 +1454,7 @@ def _fallback_arrangement(user_request: str) -> List[str]:
         for mode in analysis_modes[:2]:
             kinds.extend(["analyze_video", "generate"])
             if mode == "video":
-                kinds.append("video_generate")
+                kinds.append("video_style")
             elif mode == "image" and _is_reference_image_video_creation_intent(user_request):
                 kinds.append("video_style")
         kinds.append("download")
@@ -1448,7 +1466,7 @@ def _fallback_arrangement(user_request: str) -> List[str]:
         return ["generate", "tts", "video_style", "editor", "download"]
 
     if _is_reference_video_ads_intent(user_request):
-        return ["upload", "analyze_video", "generate", "video_generate", "editor", "download"]
+        return ["upload", "analyze_video", "generate", "video_style", "editor", "download"]
 
     # UGC-style short-form product ads (TikTok/Reels) should follow the
     # same overall pipeline as the UGC content ads template.
@@ -1560,7 +1578,7 @@ def _validate_and_fix_configs(step_configs: List[Dict[str, Any]], user_request: 
     result = list(step_configs)
     if _is_product_photo_video_style_ads_intent(user_request):
         logger.info(
-            "[WorkflowArranger] Detected product-photo plus video-style-reference ad intent; using upload(images) -> generate -> style -> upload(video) -> analyze_video -> video_generate -> editor -> download pattern"
+            "[WorkflowArranger] Detected product-photo plus video-style-reference ad intent; using upload(images+video) -> generate -> style -> analyze_video -> video_style -> editor -> download pattern"
         )
         return _build_product_photo_video_style_ads_flow(result, user_request)
 
@@ -1576,6 +1594,7 @@ def _validate_and_fix_configs(step_configs: List[Dict[str, Any]], user_request: 
         upload_pool = [dict(s) for s in result if str(s.get("kind") or "") == "upload"]
         analysis_pool = [dict(s) for s in result if str(s.get("kind") or "") == "analyze_video"]
         generate_pool = [dict(s) for s in result if str(s.get("kind") or "") == "generate"]
+        video_style_pool = [dict(s) for s in result if str(s.get("kind") or "") == "video_style"]
         video_generate_pool = [dict(s) for s in result if str(s.get("kind") or "") == "video_generate"]
         editor_config = _preserve_first_kind_config([dict(s) for s in result], "editor", {"kind": "editor"})
         download_config = _preserve_first_kind_config([dict(s) for s in result], "download", {"kind": "download"})
@@ -1584,6 +1603,7 @@ def _validate_and_fix_configs(step_configs: List[Dict[str, Any]], user_request: 
             "video",
             analysis_pool=analysis_pool,
             generate_pool=generate_pool,
+            video_style_pool=video_style_pool,
             video_generate_pool=video_generate_pool,
         ) + [editor_config, download_config]
 

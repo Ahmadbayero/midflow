@@ -1,14 +1,16 @@
 'use client'
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, Suspense } from 'react';
 import Link from 'next/link';
+import { useSearchParams, useRouter } from 'next/navigation';
 import Header from '@/components/Header';
+import PublicBetaBanner from '@/components/PublicBetaBanner';
+import SiteFooter from '@/components/SiteFooter';
 import { useAuth } from '@/context/AuthProvider';
 import { resetAppState } from '@/utils/stateReset';
 import { TaskInputForm } from '@/components/home/TaskInputForm';
 import { GlowingEffect } from '@/components/ui/glowing-effect';
 import {
-  Zap,
   ArrowRight,
   Workflow,
   Wand2,
@@ -19,7 +21,8 @@ import {
 import { listTemplates } from '@/services/templateService';
 import { Template } from '@/types/workflow';
 
-const SECTION_IDS = ['hero', 'features', 'final'] as const;
+const HERO_BETA_BANNER_DISMISSED_KEY = 'midflow.hero_beta_banner.dismissed';
+const SECTION_IDS = ['hero', 'showcase', 'features', 'final'] as const;
 type HomeSectionId = (typeof SECTION_IDS)[number];
 type HeroMediaKind = 'video' | 'image';
 
@@ -174,25 +177,109 @@ const buildHeroMediaTiles = (templates: Template[]): HeroMediaTile[] => {
   return ordered;
 };
 
+const HeroVideoTile = ({ src }: { src: string }) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.setAttribute('muted', '');
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', 'true');
+
+    const tryPlay = () => {
+      const playPromise = video.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {});
+      }
+    };
+
+    if (video.readyState >= 2) {
+      tryPlay();
+    }
+
+    video.addEventListener('loadedmetadata', tryPlay);
+    video.addEventListener('canplay', tryPlay);
+
+    return () => {
+      video.removeEventListener('loadedmetadata', tryPlay);
+      video.removeEventListener('canplay', tryPlay);
+    };
+  }, [src]);
+
+  return (
+    <video
+      ref={videoRef}
+      src={src}
+      className="w-full h-full object-cover"
+      playsInline
+      muted
+      loop
+      autoPlay
+      preload="metadata"
+    />
+  );
+};
+
 const HomePage = () => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<HomeSectionId, HTMLElement | null>>({
     hero: null,
+    showcase: null,
     features: null,
     final: null,
   });
+  const showcaseWrapperRef = useRef<HTMLDivElement | null>(null);
+  const showcaseCardsRef = useRef<HTMLDivElement | null>(null);
   const { user, loading, isAnonymous } = useAuth();
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const [oauthError, setOauthError] = useState<{ code: string; description: string } | null>(null);
   const [revealedSections, setRevealedSections] = useState<Record<HomeSectionId, boolean>>({
     hero: true,
+    showcase: false,
     features: false,
     final: false,
   });
   const [heroMediaTiles, setHeroMediaTiles] = useState<HeroMediaTile[]>([]);
+  const [showHeroBetaBanner, setShowHeroBetaBanner] = useState<boolean>(true);
+  const [showcaseScrollProgress, setShowcaseScrollProgress] = useState(0);
   const isSignedIn = !loading && !!user && !isAnonymous;
 
   // Clear stale workflow/editor state on landing
   useEffect(() => {
     try { resetAppState(); } catch {}
+  }, []);
+
+  // Detect OAuth errors in URL params (e.g., expired state from delayed Google sign-in)
+  useEffect(() => {
+    const errorCode = searchParams?.get('error_code');
+    const errorDescription = searchParams?.get('error_description');
+    
+    if (errorCode === 'bad_oauth_state' || errorCode === 'invalid_request') {
+      setOauthError({
+        code: errorCode,
+        description: errorDescription?.replace(/\+/g, ' ') || 'Your sign-in session expired. Please try again.',
+      });
+      // Clean the URL without triggering a reload
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, '', '/');
+      }
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    try {
+      if (typeof window === 'undefined') return;
+      const dismissed = window.localStorage.getItem(HERO_BETA_BANNER_DISMISSED_KEY);
+      if (dismissed === 'true') {
+        setShowHeroBetaBanner(false);
+      }
+    } catch {}
   }, []);
 
   const handleReset = () => {
@@ -238,6 +325,48 @@ const HomePage = () => {
   const setSectionRef = (id: HomeSectionId) => (node: HTMLElement | null) => {
     sectionRefs.current[id] = node;
   };
+
+  // Scroll hijacking: convert vertical scroll to horizontal card scroll in showcase section
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    const wrapper = showcaseWrapperRef.current;
+    const cards = showcaseCardsRef.current;
+    if (!container || !wrapper || !cards) return;
+
+    const handleScroll = () => {
+      const wrapperRect = wrapper.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      
+      // Calculate how far we've scrolled into the wrapper
+      const wrapperTop = wrapperRect.top - containerRect.top;
+      const stickyOffset = 0; // The sticky element sticks at top: 0
+      
+      // The scroll range is from when wrapper top hits container top until wrapper bottom exits
+      const scrollableDistance = wrapper.offsetHeight - container.offsetHeight;
+      const scrolled = -wrapperTop;
+      
+      if (scrolled <= 0) {
+        // Haven't reached the section yet
+        setShowcaseScrollProgress(0);
+        cards.scrollLeft = 0;
+      } else if (scrolled >= scrollableDistance) {
+        // Past the section
+        setShowcaseScrollProgress(1);
+        cards.scrollLeft = cards.scrollWidth - cards.offsetWidth;
+      } else {
+        // In the hijacked scroll zone
+        const progress = scrolled / scrollableDistance;
+        setShowcaseScrollProgress(progress);
+        const maxScroll = cards.scrollWidth - cards.offsetWidth;
+        cards.scrollLeft = progress * maxScroll;
+      }
+    };
+
+    container.addEventListener('scroll', handleScroll, { passive: true });
+    handleScroll(); // Initial call
+
+    return () => container.removeEventListener('scroll', handleScroll);
+  }, []);
 
   useEffect(() => {
     let isCancelled = false;
@@ -293,8 +422,93 @@ const HomePage = () => {
     { step: '3', title: 'Refine & run', description: 'Tweak prompts, choose models, draw selections in the editor, then hit run. Results appear instantly.' },
   ];
 
+  type ShowcaseCard = {
+    id: string;
+    title: string;
+    description: string;
+    imageLabel: string;
+    imageSrc?: string;
+  };
+
+  const SHOWCASE_CARDS: ShowcaseCard[] = [
+    {
+      id: '00',
+      title: 'Object Selection for Precision Edits',
+      description: 'Isolate products, people, and key regions with precise AI-assisted masking so you can retouch, replace, and composite without messy manual work.',
+      imageLabel: 'Mask overlays and object targeting',
+      imageSrc: '/showcase/object_selection.png',
+    },
+    {
+      id: '01',
+      title: 'Prompt Chaining for Consistent Storyboards',
+      description: 'chain multiple prompts in Generation step so scenes, characters, and visual style stay coherent across an entire storyboard or campaign.',
+      imageLabel: 'Connected workflow steps',
+      imageSrc: '/showcase/Prompt_chaining.png',
+    },
+    {
+      id: '02',
+      title: 'Analyze Reference Media',
+      description: 'Analyze reference images and videos to generate automatic prompts, visual direction, and better starting context',
+      imageLabel: 'Reference asset to prompt context',
+      imageSrc: '/showcase/Analyze_media.png',
+    },
+    {
+      id: '04',
+      title: 'Built-In Timeline Editor',
+      description: 'Arrange clips, fine-tune timing, and preview the flow of your video directly inside the workflow without bouncing between separate tools.',
+      imageLabel: 'Clip sequencing and timing',
+      imageSrc: '/showcase/Timeline_editor.png',
+    },
+  ];
+
   return (
     <main className="relative h-screen overflow-hidden">
+      {/* OAuth Error Modal */}
+      {oauthError && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <div
+            className="mx-4 max-w-md w-full rounded-xl p-6 shadow-2xl"
+            style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}
+          >
+            <div className="flex items-center gap-3 mb-4">
+              <div
+                className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
+                style={{ background: 'color-mix(in srgb, var(--editor-warning) 15%, transparent)' }}
+              >
+                <svg className="w-5 h-5" style={{ color: 'var(--editor-warning)' }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+              </div>
+              <h2 className="text-lg font-semibold" style={{ color: 'var(--editor-text-primary)' }}>
+                Sign-in session expired
+              </h2>
+            </div>
+            <p className="text-sm mb-6 leading-relaxed" style={{ color: 'var(--editor-text-muted)' }}>
+              The sign-in process took too long and the session expired. This can happen if the Google sign-in page was left open for a while. Please try signing in again.
+            </p>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setOauthError(null)}
+                className="flex-1 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors"
+                style={{ background: 'var(--editor-bg-tertiary)', color: 'var(--editor-text-secondary)', border: '1px solid var(--editor-border)' }}
+              >
+                Dismiss
+              </button>
+              <button
+                onClick={() => {
+                  setOauthError(null);
+                  router.push('/auth');
+                }}
+                className="flex-1 px-4 py-2.5 rounded-lg text-sm font-medium text-white transition-colors"
+                style={{ background: 'var(--editor-accent)' }}
+              >
+                Try again
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Clean background */}
       <div className="fixed inset-0" style={{ background: 'var(--editor-bg-primary)' }} />
 
@@ -321,14 +535,7 @@ const HomePage = () => {
                 >
                   {tile.src ? (
                     tile.kind === 'video' ? (
-                      <video
-                        src={tile.src}
-                        className="w-full h-full object-cover"
-                        playsInline
-                        muted
-                        loop
-                        autoPlay
-                      />
+                      <HeroVideoTile src={tile.src} />
                     ) : (
                       <img
                         src={tile.src}
@@ -372,11 +579,110 @@ const HomePage = () => {
               </p>
             </div>
 
+            {showHeroBetaBanner ? (
+              <PublicBetaBanner
+                className="mx-auto mb-6 max-w-3xl"
+                description="You’re using an early version of MidFlow on its official home. Expect rapid improvements, occasional rough edges, and frequent workflow upgrades as we harden the experience."
+                dismissLabel="Hide"
+                onDismiss={() => {
+                  setShowHeroBetaBanner(false);
+                  try {
+                    window.localStorage.setItem(HERO_BETA_BANNER_DISMISSED_KEY, 'true');
+                  } catch {}
+                }}
+              />
+            ) : null}
+
             <div className="transition-all duration-700 ease-out" style={{ transitionDelay: revealedSections.hero ? '120ms' : '0ms' }}>
               <TaskInputForm />
             </div>
           </div>
         </section>
+
+        {/* Showcase section with scroll hijacking */}
+        <div
+          ref={showcaseWrapperRef}
+          className="relative"
+          style={{ height: '300vh' }}
+        >
+          <section
+            ref={setSectionRef('showcase')}
+            data-home-section-id="showcase"
+            className="sticky top-0 h-screen flex items-center py-16 sm:py-20 overflow-hidden"
+            style={{ background: 'var(--home-sections-bg)', borderTop: '1px solid var(--editor-border)' }}
+          >
+            <div className={`w-full transition-all duration-700 ease-out ${getSectionRevealClass('showcase')}`}>
+              {/* Full-width horizontal scroll container */}
+              <div className="relative w-full">
+                <div className="pointer-events-none absolute inset-y-0 right-0 w-20 z-10" style={{ background: 'linear-gradient(270deg, var(--home-sections-bg) 0%, transparent 100%)' }} />
+                <div
+                  ref={showcaseCardsRef}
+                  className="flex items-start gap-10 sm:gap-12 lg:gap-16 overflow-x-hidden px-6 sm:px-10 lg:px-16 pb-2"
+                  style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+                >
+                  {/* Title as first scrolling item */}
+                  <div className="shrink-0 w-[280px] sm:w-[320px] lg:w-[360px] pt-2">
+                    <h2 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-tight" style={{ color: 'var(--editor-text-primary)' }}>
+                      See how MidFlow works
+                    </h2>
+                  </div>
+                  {SHOWCASE_CARDS.map((card, i) => (
+                    <article
+                      key={card.id}
+                      className={`shrink-0 min-w-[320px] w-[85vw] sm:min-w-[400px] sm:w-[400px] lg:min-w-[400px] lg:w-[480px] transition-all duration-500 ease-out ${
+                        revealedSections.showcase ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
+                      }`}
+                      style={{
+                        background: 'var(--home-feature-card-bg)',
+                        border: '1px solid var(--editor-border)',
+                        boxShadow: 'var(--home-feature-card-shadow)',
+                        transitionDelay: revealedSections.showcase ? `${100 + i * 80}ms` : '0ms',
+                      }}
+                    >
+                      {/* Number label */}
+                      <div
+                        className="text-[13px] font-semibold tracking-[0.2em] mb-4"
+                        style={{ color: 'var(--editor-accent)' }}
+                      >
+                        [{card.id}]
+                      </div>
+
+                      {/* Title (fixed height to keep image rows aligned) */}
+                      <h3
+                        className="text-lg sm:text-xl lg:text-[22px] font-bold tracking-tight leading-tight mb-6 line-clamp-2 min-h-[3.5rem]"
+                        style={{ color: 'var(--editor-text-primary)' }}
+                      >
+                        {card.title}
+                      </h3>
+
+                      {/* Image area */}
+                      <div
+                        className="relative overflow-hidden rounded-xl aspect-[4/3] mb-6"
+                        style={{ border: '1px solid rgba(255,255,255,0.1)' }}
+                      >
+                        {card.imageSrc ? (
+                          <img
+                            src={card.imageSrc}
+                            alt={card.title}
+                            className="w-full h-full object-right object-contain"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div className="w-full h-full" style={{ background: 'rgba(20,20,25,0.8)' }} />
+                        )}
+                      </div>
+
+                      {/* Description */}
+                      <p className="text-sm leading-relaxed" style={{ color: 'var(--editor-text-muted)' }}>
+                        {card.description}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
 
         {/* Features + Final sections wrapper with shared pipeline SVG background */}
         <div className="relative" style={{ background: 'var(--home-sections-bg)' }}>
@@ -484,7 +790,7 @@ const HomePage = () => {
               {features.map((feature, i) => (
                 <div
                   key={feature.title}
-                  className={`relative overflow-hidden p-5 sm:p-6 rounded-xl transition-all duration-500 ease-out group ${
+                  className={`relative overflow-hidden p-5 sm:p-6 rounded-xl transition-all duration-500 ease-out ${
                     revealedSections.features ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
                   }`}
                   style={{
@@ -630,17 +936,7 @@ const HomePage = () => {
             </div>
           </div>
 
-          <footer className="py-6 sm:py-8" style={{ borderTop: '1px solid var(--editor-border)' }}>
-            <div className="container mx-auto px-4 sm:px-6 max-w-5xl">
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Zap className="w-4 h-4" style={{ color: 'var(--editor-accent)' }} />
-                  <span className="text-sm font-medium" style={{ color: 'var(--editor-text-muted)' }}>MidFlow</span>
-                </div>
-                <span className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>(c) 2025 MidFlow. All rights reserved.</span>
-              </div>
-            </div>
-          </footer>
+          <SiteFooter />
         </section>
         </div>
       </div>
@@ -648,4 +944,12 @@ const HomePage = () => {
   );
 };
 
-export default HomePage;
+function HomePageWrapper() {
+  return (
+    <Suspense fallback={<div className="min-h-screen" style={{ background: 'var(--editor-bg-primary)' }} />}>
+      <HomePage />
+    </Suspense>
+  );
+}
+
+export default HomePageWrapper;

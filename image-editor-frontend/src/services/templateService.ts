@@ -17,9 +17,13 @@ async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
   return fetch(input, { ...init, headers });
 }
 
+async function publicFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  return fetch(input, init);
+}
+
 export async function listTemplates(): Promise<Template[]> {
   const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-  const resp = await authFetch(`${API_BASE}/v1/templates`, {
+  const resp = await publicFetch(`${API_BASE}/v1/templates`, {
     method: 'GET',
   });
   
@@ -32,7 +36,7 @@ export async function listTemplates(): Promise<Template[]> {
 
 export async function getTemplate(templateId: string): Promise<any> {
   const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-  const resp = await authFetch(`${API_BASE}/v1/templates/${encodeURIComponent(templateId)}`, {
+  const resp = await publicFetch(`${API_BASE}/v1/templates/${encodeURIComponent(templateId)}`, {
     method: 'GET',
   });
   

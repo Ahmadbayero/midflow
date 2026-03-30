@@ -18,7 +18,7 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       PYTHONPATH: /app:/packages
       STATIC_ROOT: /static
-      ENABLE_LEGACY_API: ${ENABLE_LEGACY_API:-1}
+      ENABLE_LEGACY_API: ${ENABLE_LEGACY_API:-0}
       MCP_TRANSPORT: ${MCP_TRANSPORT:-stdio}
     depends_on:
       - redis
@@ -39,7 +39,7 @@ services:
       PYTHONPATH: /app:/packages
       HYDRA_FULL_ERROR: "1"
       STATIC_ROOT: /static
-      ENABLE_LEGACY_API: ${ENABLE_LEGACY_API:-1}
+      ENABLE_LEGACY_API: ${ENABLE_LEGACY_API:-0}
       MCP_TRANSPORT: ${MCP_TRANSPORT:-stdio}
     depends_on:
       - redis

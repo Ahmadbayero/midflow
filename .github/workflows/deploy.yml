@@ -17,8 +17,17 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 30m
           script: |
+            set -euo pipefail
             cd /root/midflow
-            git pull origin main
+            git fetch origin main
+
+            if git sparse-checkout list >/dev/null 2>&1; then
+              git sparse-checkout disable || true
+            fi
+
+            git checkout main
+            git reset --hard origin/main
+            test -f infra/docker-compose.prod.yml
             
             # Pass environment variables to Docker Compose build
             set -a

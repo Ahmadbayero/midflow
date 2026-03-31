@@ -1897,9 +1897,9 @@ export function StepCard({
           return step.component_type === 'button_action' && looksLikeStyle;
         })();
 
-        const _isGenerateLikeForInputMedia = isManualStyleStepForInputMedia || isAutoCaptionStep || isAnalysisStep;
+        const _isGenerateLikeForInputMedia = isManualStyleStepForInputMedia || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep;
 
-        const showInputMediaList = isManualStyleStepForInputMedia || isAutoCaptionStep || isAnalysisStep;
+        const showInputMediaList = isManualStyleStepForInputMedia || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep;
 
         return (
           <div className="mt-4">

@@ -23,7 +23,11 @@ from ..auth import get_bearer_token
 from ..routers.auth import verify_any_token
 from ..db import db_enabled, db_insert, db_update, now_iso
 from ..profit_ledger import write_run_profit_ledger
-from ..routers.workflows import attach_artifacts_to_workflow
+from ..routers.workflows import (
+    attach_artifacts_to_workflow,
+    _refresh_supabase_media_urls,
+    _select_workflow_steps_by_ids,
+)
 from ..redis_client import ensure_defaults, get_credits, consume_credits, publish_event, get_events, set_paused, is_paused
 from ai.executor.orchestrator import (
     execute_batch_cutouts_with_masks,
@@ -160,6 +164,41 @@ def _infer_primary_model_from_plan(pv2: PlanV2, run_ctx: Dict[str, Any]) -> Tupl
             return prov, model
 
     return None, None
+
+
+def _extract_dataset_assets_from_workflow_steps(steps: Any) -> List[Dict[str, Any]]:
+    upload_assets: List[Dict[str, Any]] = []
+    fallback_assets: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    def _append_asset(target: List[Dict[str, Any]], media: Dict[str, Any]) -> None:
+        media_id = str(media.get("id") or media.get("media_id") or "").strip()
+        image_uri_raw = media.get("serverFilePath") or media.get("url")
+        image_uri = str(image_uri_raw or "").strip()
+        if not media_id or not image_uri:
+            return
+        dedupe_key = f"{media_id}|{image_uri}"
+        if dedupe_key in seen_keys:
+            return
+        seen_keys.add(dedupe_key)
+        target.append({"media_id": media_id, "image_uri": image_uri})
+
+    if not isinstance(steps, list):
+        return upload_assets
+
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        media = step.get("media")
+        if not isinstance(media, list) or not media:
+            continue
+        component_type = str(step.get("component_type") or "").strip().lower()
+        target = upload_assets if component_type == "upload" else fallback_assets
+        for item in media:
+            if isinstance(item, dict):
+                _append_asset(target, item)
+
+    return upload_assets or fallback_assets
 
 
 @router.get("/models")
@@ -995,6 +1034,23 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
                 "media_id": getattr(a, "media_id", None),
                 "image_uri": getattr(a, "image_uri", None),
             })
+    if not dataset_assets:
+        try:
+            workflow_id = str((payload.run_ctx or {}).get("workflow_id") or "").strip()
+            if workflow_id:
+                steps_by_wf = _select_workflow_steps_by_ids(sub, [workflow_id])
+                workflow_steps = steps_by_wf.get(workflow_id)
+                workflow_steps = _refresh_supabase_media_urls(workflow_steps)
+                hydrated_assets = _extract_dataset_assets_from_workflow_steps(workflow_steps)
+                if hydrated_assets:
+                    dataset_assets = hydrated_assets
+                    logger.info(
+                        "[API] execute-plan-v2 hydrated dataset=%d from workflow=%s",
+                        len(dataset_assets),
+                        workflow_id,
+                    )
+        except Exception:
+            pass
     iface = CreditIface(get_credits=get_credits, consume_credits=_tracking_consume_credits)
     print(".........THIS IS WHERE THE MAGIC ENDS.........")
     # Helper: DB-backed event for this run

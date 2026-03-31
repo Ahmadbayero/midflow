@@ -3492,6 +3492,15 @@ def execute_plan_v2_dag(
             except Exception:
                 is_voice_changer_tool = False
 
+            is_lipsync_tool = False
+            try:
+                if isinstance(full_tool_name, str) and full_tool_name == "video.gen.video_lipsync_batch":
+                    is_lipsync_tool = True
+                elif isinstance(tool_name, str) and tool_name == "video_lipsync_batch":
+                    is_lipsync_tool = True
+            except Exception:
+                is_lipsync_tool = False
+
             # Detect video generation tools (video.gen.*) so we can enforce per-step
             # execution gating using metadata.ui_step_id, mirroring the behavior for
             # blend/text-to-image tools. This prevents video nodes from running when
@@ -3556,7 +3565,7 @@ def execute_plan_v2_dag(
             # outputs from a previous step), build synthetic iteration
             # contexts directly from dataset_assets so that the blend tool
             # can aggregate all input image_uris in a single call.
-            if (is_blend_tool or is_voice_changer_tool) and not parent_iters and dataset_assets:
+            if (is_blend_tool or is_voice_changer_tool or is_lipsync_tool) and not parent_iters and dataset_assets:
                 try:
                     synth: List[Dict[str, Any]] = []
                     for row in (dataset_assets or []):

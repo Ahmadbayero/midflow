@@ -208,8 +208,8 @@ def _register_default_tools() -> None:
             name="video.gen.video_lipsync_batch",
             title="Video Generation: Lip Sync (Batch)",
             description=(
-                "Lip sync editing over one or more videos using Replicate models such as "
-                "kwaivgi/kling-lip-sync or sync/lipsync-2-pro. Takes an input video and an "
+                "Lip sync editing over one or more videos using the Replicate model "
+                "sync/lipsync-2-pro. Takes an input video and an "
                 "audio track (or synthesized speech) and produces a new lip-synced video."
             ),
             kind="edit",
@@ -222,7 +222,7 @@ def _register_default_tools() -> None:
                         enum=["replicate"],
                     ),
                     "model_id": string_param(
-                        "Model id on provider (e.g., kwaivgi/kling-lip-sync, sync/lipsync-2-pro)",
+                        "Model id on provider (supported: sync/lipsync-2-pro)",
                         required=True,
                     ),
                     "prompt": string_param("Optional text prompt/instruction"),

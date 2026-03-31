@@ -2113,9 +2113,7 @@ def build_steps_from_configs(
                 "component_type": "button_action",
                 "required_parameters": [
                     {"key": "provider_id", "label": "Provider ID", "default_value": provider_id},
-                    # Default to the Kling lip-sync model on Replicate; users can change this.
-                    {"key": "model_id", "label": "Model ID", "default_value": "kwaivgi/kling-lip-sync"},
-                    {"key": "prompt", "label": "Prompt", "default_value": step_prompt},
+                    {"key": "model_id", "label": "Model ID", "default_value": "sync/lipsync-2-pro"},
                 ],
                 "media_type": "video",
                 "origin": "agent",
@@ -2585,7 +2583,6 @@ def build_workflow_spec_from_configs(
                     "params": {
                         "provider_id": f"${{step.{step_id}.provider_id}}",
                         "model_id": f"${{step.{step_id}.model_id}}",
-                        "prompt": f"${{step.{step_id}.prompt}}",
                     },
                 },
                 "ui": {

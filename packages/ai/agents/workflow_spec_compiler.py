@@ -635,7 +635,8 @@ def build_plan_v2_from_spec(spec: WorkflowSpec, *, dataset_key: str = "dataset.a
 
         vg_params.setdefault("provider_id", f"${{step.{video_step.id}.provider_id}}")
         vg_params.setdefault("model_id", f"${{step.{video_step.id}.model_id}}")
-        vg_params.setdefault("prompt", f"${{step.{video_step.id}.prompt}}")
+        if vg_tool_cfg.name != "video.gen.video_lipsync_batch":
+            vg_params.setdefault("prompt", f"${{step.{video_step.id}.prompt}}")
 
         vg_items: List[Dict[str, Any]] = []
 
@@ -1207,7 +1208,8 @@ def build_plan_v2_from_spec(spec: WorkflowSpec, *, dataset_key: str = "dataset.a
 
         vs_params.setdefault("provider_id", f"${{step.{video_style_step.id}.provider_id}}")
         vs_params.setdefault("model_id", f"${{step.{video_style_step.id}.model_id}}")
-        vs_params.setdefault("prompt", f"${{step.{video_style_step.id}.prompt}}")
+        if vs_tool_cfg.name != "video.gen.video_lipsync_batch":
+            vs_params.setdefault("prompt", f"${{step.{video_style_step.id}.prompt}}")
 
         vs_items: List[Dict[str, Any]] = []
 
@@ -2760,7 +2762,8 @@ def build_plan_v2_from_spec(spec: WorkflowSpec, *, dataset_key: str = "dataset.a
         video_params: Dict[str, Any] = dict(video_tool_cfg.params or {})
         video_params.setdefault("provider_id", f"${{step.{video_style_step.id}.provider_id}}")
         video_params.setdefault("model_id", f"${{step.{video_style_step.id}.model_id}}")
-        video_params.setdefault("prompt", f"${{step.{video_style_step.id}.prompt}}")
+        if video_tool_cfg.name != "video.gen.video_lipsync_batch":
+            video_params.setdefault("prompt", f"${{step.{video_style_step.id}.prompt}}")
 
         video_items: List[Dict[str, Any]] = []
 

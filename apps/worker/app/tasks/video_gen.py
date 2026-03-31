@@ -315,6 +315,15 @@ def video_gen_video_lipsync_batch_task(
         if provider_id != "replicate":
             raise RuntimeError(f"Unsupported provider: {provider_id}")
 
+        expected_model = "sync/lipsync-2-pro"
+        if (model_id or "").split(":")[0] != expected_model.split(":")[0]:
+            logger.warning(
+                "[tasks.video_gen_video_lipsync_batch] overriding model_id '%s' to supported lipsync model '%s'",
+                model_id,
+                expected_model,
+            )
+            model_id = expected_model
+
         from ai.vision.providers.replicate import generate_video_lipsync  # lazy import
 
         output_paths: List[str] = []
@@ -353,14 +362,13 @@ def video_gen_video_lipsync_batch_task(
             if out_dir and not os.path.exists(out_dir):
                 os.makedirs(out_dir, exist_ok=True)
 
-            it_prompt = (it.get("prompt") or prompt or "").strip()
             it_options = it.get("options") or options or {}
 
             data = generate_video_lipsync(
                 model_id=model_id,
                 video_path=video_path,
                 audio_path=audio_path,
-                prompt=it_prompt or None,
+                prompt=None,
                 options=it_options,
             )
 

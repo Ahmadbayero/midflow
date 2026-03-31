@@ -1341,8 +1341,6 @@ def generate_video_lipsync(
                 inputs["prompt"] = prompt
             elif "instruction" in props:
                 inputs["instruction"] = prompt
-            else:
-                inputs["prompt"] = prompt
         else:
             inputs["prompt"] = prompt
             inputs["text"] = prompt

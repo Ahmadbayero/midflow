@@ -175,13 +175,24 @@ def _extract_dataset_assets_from_workflow_steps(steps: Any) -> List[Dict[str, An
         media_id = str(media.get("id") or media.get("media_id") or "").strip()
         image_uri_raw = media.get("serverFilePath") or media.get("url")
         image_uri = str(image_uri_raw or "").strip()
+        media_type_raw = str(media.get("type") or "").strip().lower()
+        media_type: Optional[str] = None
+        if media_type_raw == "image" or media_type_raw.startswith("image/"):
+            media_type = "image"
+        elif media_type_raw == "video" or media_type_raw.startswith("video/"):
+            media_type = "video"
+        elif media_type_raw == "audio" or media_type_raw.startswith("audio/"):
+            media_type = "audio"
         if not media_id or not image_uri:
             return
         dedupe_key = f"{media_id}|{image_uri}"
         if dedupe_key in seen_keys:
             return
         seen_keys.add(dedupe_key)
-        target.append({"media_id": media_id, "image_uri": image_uri})
+        item = {"media_id": media_id, "image_uri": image_uri}
+        if media_type:
+            item["media_type"] = media_type
+        target.append(item)
 
     if not isinstance(steps, list):
         return upload_assets

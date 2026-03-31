@@ -132,7 +132,8 @@ def build_case_7d_generate_blend_video_style(
     video_params: Dict[str, Any] = dict(video_cfg.params or {})
     video_params.setdefault("provider_id", f"${{step.{video_step.id}.provider_id}}")
     video_params.setdefault("model_id", f"${{step.{video_step.id}.model_id}}")
-    video_params.setdefault("prompt", f"${{step.{video_step.id}.prompt}}")
+    if video_cfg.name != "video.gen.video_lipsync_batch":
+        video_params.setdefault("prompt", f"${{step.{video_step.id}.prompt}}")
 
     video_items: List[Dict[str, Any]] = []
 
@@ -381,7 +382,8 @@ def build_case_7c_generate_blend_video_generate(
 
     vg_params.setdefault("provider_id", f"${{step.{video_step.id}.provider_id}}")
     vg_params.setdefault("model_id", f"${{step.{video_step.id}.model_id}}")
-    vg_params.setdefault("prompt", f"${{step.{video_step.id}.prompt}}")
+    if vg_tool_cfg.name != "video.gen.video_lipsync_batch":
+        vg_params.setdefault("prompt", f"${{step.{video_step.id}.prompt}}")
 
     vg_items: List[Dict[str, Any]] = []
 

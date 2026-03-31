@@ -758,7 +758,7 @@ export async function executePlanV2WithSSE(
     workflowId: string;
     stepId: string;
     graphSpec: any;
-    datasetAssets: Array<{ media_id: string; image_uri: string }>;
+    datasetAssets: Array<{ media_id: string; image_uri: string; media_type?: 'image' | 'video' | 'audio' }>;
     stepInputValues?: Record<string, Record<string, any>>;
     verifiedMasksByMedia?: Record<string, any[]>;
     beforeByMediaIdServerPath?: Record<string, string>;

@@ -3295,6 +3295,9 @@ def execute_plan_v2_dag(
                     continue
                 mid = str(row.get("media_id"))
                 item_ctx = {"media_id": mid, "asset_id": mid, "asset_uri": row.get("image_uri")}
+                media_type = row.get("media_type")
+                if isinstance(media_type, str) and media_type.strip():
+                    item_ctx["media_type"] = media_type.strip().lower()
                 # Add mask_uris if available
                 mask_uris = verified_masks.get(mid) or []
                 if mask_uris:
@@ -3572,11 +3575,15 @@ def execute_plan_v2_dag(
                         if not isinstance(row, dict):
                             continue
                         mid = str(row.get("media_id"))
-                        synth.append({
+                        item_ctx = {
                             "media_id": mid,
                             "asset_id": mid,
                             "asset_uri": row.get("image_uri"),
-                        })
+                        }
+                        media_type = row.get("media_type")
+                        if isinstance(media_type, str) and media_type.strip():
+                            item_ctx["media_type"] = media_type.strip().lower()
+                        synth.append(item_ctx)
                     if synth:
                         parent_iters = synth
                 except Exception:

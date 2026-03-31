@@ -216,8 +216,7 @@ function buildStep(kind: ManualStepKind, id: string, existingSteps: Step[], next
       media_type: 'video',
       required_parameters: [
         { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
-        { key: 'model_id', label: 'Model', default_value: 'kwaivgi/kling-lip-sync' },
-        { key: 'prompt', label: 'Prompt', default_value: '' },
+        { key: 'model_id', label: 'Model', default_value: 'sync/lipsync-2-pro' },
       ],
       origin: 'manual',
     } as Step
@@ -617,11 +616,16 @@ function buildWorkflowSpecFromSteps(params: {
         input_from,
         tool: {
           name: toolName,
-          params: {
-            provider_id: `\${step.${step.id}.provider_id}`,
-            model_id: `\${step.${step.id}.model_id}`,
-            prompt: `\${step.${step.id}.prompt}`,
-          },
+          params: isLipsyncStep
+            ? {
+                provider_id: `\${step.${step.id}.provider_id}`,
+                model_id: `\${step.${step.id}.model_id}`,
+              }
+            : {
+                provider_id: `\${step.${step.id}.provider_id}`,
+                model_id: `\${step.${step.id}.model_id}`,
+                prompt: `\${step.${step.id}.prompt}`,
+              },
         },
         ui: {
           component_type: 'button_action',

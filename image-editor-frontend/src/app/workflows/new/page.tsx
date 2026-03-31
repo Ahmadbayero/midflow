@@ -539,8 +539,7 @@ export default function NewWorkflowBuilderPage() {
           component_type: 'button_action',
           required_parameters: [
             { key: 'provider_id', label: 'Provider ID', default_value: providerId || 'replicate' },
-            { key: 'model_id', label: 'Model ID', default_value: 'kwaivgi/kling-lip-sync' },
-            { key: 'prompt', label: 'Prompt', default_value: prompt || '' },
+            { key: 'model_id', label: 'Model ID', default_value: 'sync/lipsync-2-pro' },
           ],
           media_type: 'video',
         } as Step;

@@ -490,6 +490,21 @@ def detect_lipsync_pair(
                 audio_candidate: Optional[str] = None
                 ordered_uris: List[str] = []
 
+                def _kind_for_iter(it: Dict[str, Any], uri: str) -> Optional[str]:
+                    media_type = str(it.get("media_type") or "").strip().lower()
+                    if media_type in {"video", "audio"}:
+                        return media_type
+                    if media_type.startswith("video/"):
+                        return "video"
+                    if media_type.startswith("audio/"):
+                        return "audio"
+                    ext = os.path.splitext(str(uri))[1].lower()
+                    if ext in video_exts:
+                        return "video"
+                    if ext in audio_exts:
+                        return "audio"
+                    return None
+
                 for it in parent_iters:
                     if not isinstance(it, dict):
                         continue
@@ -497,16 +512,28 @@ def detect_lipsync_pair(
                     if not isinstance(u, str) or not u:
                         continue
                     ordered_uris.append(u)
-                    ext = os.path.splitext(str(u))[1].lower()
-                    if ext in video_exts and video_candidate is None:
+                    kind = _kind_for_iter(it, u)
+                    if kind == "video" and video_candidate is None:
                         video_candidate = u
-                    if ext in audio_exts and audio_candidate is None:
+                    if kind == "audio" and audio_candidate is None:
                         audio_candidate = u
 
                 if video_candidate and audio_candidate:
                     lipsync_video_uri = video_candidate
                     lipsync_audio_uri = audio_candidate
                     lipsync_pair = True
+                elif video_candidate and len(ordered_uris) >= 2:
+                    fallback_audio = next((u for u in ordered_uris if u != video_candidate), None)
+                    if isinstance(fallback_audio, str) and fallback_audio:
+                        lipsync_video_uri = video_candidate
+                        lipsync_audio_uri = fallback_audio
+                        lipsync_pair = True
+                elif audio_candidate and len(ordered_uris) >= 2:
+                    fallback_video = next((u for u in ordered_uris if u != audio_candidate), None)
+                    if isinstance(fallback_video, str) and fallback_video:
+                        lipsync_video_uri = fallback_video
+                        lipsync_audio_uri = audio_candidate
+                        lipsync_pair = True
                 elif len(ordered_uris) >= 2:
                     # Fallback: use the first two URIs in order when we can't
                     # confidently detect video vs audio by extension.

@@ -182,13 +182,6 @@ def list_providers() -> List[Dict[str, Any]]:
                         "video_style_type": "B",
                     },
                     {
-                        "id": "kwaivgi/kling-lip-sync",
-                        "name": "Kling Lip Sync (Kling)",
-                        "modes": ["video_to_video"],
-                        "default_for": [],
-                        "image_input": "none",
-                    },
-                    {
                         "id": "sync/lipsync-2-pro",
                         "name": "Lipsync 2 Pro (Sync Labs)",
                         "modes": ["video_to_video"],

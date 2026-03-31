@@ -1868,8 +1868,7 @@ export default function WorkflowPage() {
         media_type: 'video',
         required_parameters: [
           { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
-          { key: 'model_id', label: 'Model', default_value: 'kwaivgi/kling-lip-sync' },
-          { key: 'prompt', label: 'Prompt', default_value: '' },
+          { key: 'model_id', label: 'Model', default_value: 'sync/lipsync-2-pro' },
         ],
         origin: 'manual',
       } as Step;
@@ -3360,12 +3359,35 @@ export default function WorkflowPage() {
           return false;
         })();
 
+        const isLipsyncVideoStep = (() => {
+          try {
+            const g = (planToUse as any)?.graph;
+            if (!g || !Array.isArray(g.nodes)) return false;
+            for (const n of g.nodes as any[]) {
+              if (!n || typeof n !== 'object') continue;
+              const uiStepId = String((n.metadata?.ui_step_id ?? '') as string);
+              if (!uiStepId || uiStepId !== stepId) continue;
+              const toolNameRaw = (n as any).tool;
+              if (!toolNameRaw) continue;
+              const lower = String(toolNameRaw).toLowerCase();
+              if (lower === 'video.gen.video_lipsync_batch' || lower.endsWith('video.gen.video_lipsync_batch')) {
+                return true;
+              }
+              const norm = lower.split('.').pop();
+              if (norm === 'video_lipsync_batch') return true;
+            }
+          } catch {
+            // best-effort only
+          }
+          return false;
+        })();
+
         // Build datasetAssets with strict priority:
         // 1) Selected media from the immediately previous step (if any)
         // 2) Otherwise, fall back to input images (uploaded media for this step or nearest upload step above)
         const idxForStep = steps.findIndex(s => s.id === stepId);
         const beforeByMediaIdServerPath: Record<string, string> = {};
-        let datasetAssets: { media_id: string; image_uri: string }[] = [];
+        let datasetAssets: { media_id: string; image_uri: string; media_type?: 'image' | 'video' | 'audio' }[] = [];
         const isVideoStep = (step as any)?.media_type === 'video';
         const isAudioStep = (step as any)?.media_type === 'audio';
 
@@ -3384,6 +3406,24 @@ export default function WorkflowPage() {
           ? (step as any).title.toLowerCase()
           : '';
         const idLower = (step?.id || '').toLowerCase();
+        const classifyMediaType = (media: any): 'image' | 'video' | 'audio' | null => {
+          try {
+            const tRaw = (media as any)?.type ?? '';
+            const t = String(tRaw || '').toLowerCase();
+            if (t === 'image' || t.startsWith('image/')) return 'image';
+            if (t === 'video' || t.startsWith('video/')) return 'video';
+            if (t === 'audio' || t.startsWith('audio/')) return 'audio';
+
+            const path = String((media as any)?.serverFilePath || (media as any)?.url || (media as any)?.name || '').toLowerCase();
+            if (!path) return null;
+            if (path.endsWith('.png') || path.endsWith('.jpg') || path.endsWith('.jpeg') || path.endsWith('.webp')) return 'image';
+            if (path.endsWith('.mp4') || path.endsWith('.webm') || path.endsWith('.mov') || path.endsWith('.mkv') || path.endsWith('.avi') || path.endsWith('.m4v')) return 'video';
+            if (path.endsWith('.mp3') || path.endsWith('.wav') || path.endsWith('.m4a') || path.endsWith('.aac') || path.endsWith('.flac') || path.endsWith('.ogg')) return 'audio';
+          } catch {
+            return null;
+          }
+          return null;
+        };
         
         // Detect composite/blend steps - these need ALL selected input media, not just
         // outputs from the previous step. They aggregate multiple images into one call.
@@ -3431,6 +3471,31 @@ export default function WorkflowPage() {
             }
           } catch (e) {
             console.warn('[handleActionClick] Failed to validate input media for Kling video-to-video step:', e);
+          }
+        }
+
+        if (isLipsyncVideoStep) {
+          try {
+            const inputMediaForThisStep = getInputMediaForStep(stepId);
+            const excludedSet = excludedInputMediaByStep[stepId];
+            const included = (inputMediaForThisStep || []).filter(m => !excludedSet || !excludedSet.has(m.id));
+
+            const videoItems = included.filter((m: any) => classifyMediaType(m) === 'video');
+            const audioItems = included.filter((m: any) => classifyMediaType(m) === 'audio');
+
+            if (included.length !== 2 || videoItems.length !== 1 || audioItems.length !== 1) {
+              console.warn(
+                `[handleActionClick] Lipsync step ${stepId}: expected exactly one video and one audio, got total=${included.length}, videos=${videoItems.length}, audio=${audioItems.length}`,
+              );
+              try {
+                alert('Select exactly two input media items for lip sync: one video and one audio file.');
+              } catch {}
+              setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+              setNodeStatusForStep(stepId, 'error');
+              return;
+            }
+          } catch (e) {
+            console.warn('[handleActionClick] Failed to validate input media for lipsync step:', e);
           }
         }
 
@@ -3516,9 +3581,10 @@ export default function WorkflowPage() {
               if (!image_uri) return null;
               const mid = String(m.id || m.media_id);
               const serverPath = toServerWebPath(m.serverFilePath || m.url);
+              const mediaType = classifyMediaType(m);
               if (serverPath) beforeByMediaIdServerPath[mid] = serverPath;
-              return { media_id: mid, image_uri };
-            }).filter((a): a is { media_id: string; image_uri: string } => !!a);
+              return { media_id: mid, image_uri, media_type: mediaType || undefined };
+            }).filter(Boolean) as { media_id: string; image_uri: string; media_type?: 'image' | 'video' | 'audio' }[];
 
             if (assetsFromUi.length > 0) {
               const prevCount = datasetAssets.length;
@@ -3839,6 +3905,12 @@ export default function WorkflowPage() {
           if (key && currentStepInputs[key] == null && defVal != null) {
             currentStepInputs[key] = String(defVal);
           }
+        }
+        if (isLipsyncVideoStep) {
+          currentStepInputs['provider_id'] = 'replicate';
+          currentStepInputs['model_id'] = 'sync/lipsync-2-pro';
+          delete currentStepInputs['prompt'];
+          delete currentStepInputs['prompts'];
         }
         // Normalize prompt keys for the active step
         if (currentStepInputs['prompts'] == null && typeof currentStepInputs['prompt'] === 'string') {

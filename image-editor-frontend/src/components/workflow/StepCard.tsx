@@ -687,6 +687,7 @@ export function StepCard({
       return provList
         .filter((provider: any) => {
           if (!provider) return false;
+          if (isVideoLipsyncStep) return String((provider as any).id || '') === 'replicate';
           if (isUpscaleStep) return String((provider as any).id || '') === 'replicate';
           return true;
         })
@@ -697,7 +698,7 @@ export function StepCard({
           if (isKlingCharacterReplaceStep) {
             models = allModels.filter((m: any) => m && m.id === 'kwaivgi/kling-v2.6-motion-control');
           } else if (isVideoLipsyncStep && provider && (provider as any).id === 'replicate') {
-            models = allModels.filter((m: any) => m && (m.id === 'kwaivgi/kling-lip-sync' || m.id === 'sync/lipsync-2-pro'));
+            models = allModels.filter((m: any) => m && m.id === 'sync/lipsync-2-pro');
           } else {
             models = allModels.filter((m: any) => {
               if (!m) return false;
@@ -1055,8 +1056,8 @@ export function StepCard({
     return key === 'size' ? '7.25rem' : '6rem';
   }, [resolutionParam]);
   const shouldShowAdvancedButton = useMemo(() => {
-    return !isVideoStep && Array.isArray(inlineAdvancedParams) && inlineAdvancedParams.length > 0;
-  }, [inlineAdvancedParams, isVideoStep]);
+    return (isVideoLipsyncStep || !isVideoStep) && Array.isArray(inlineAdvancedParams) && inlineAdvancedParams.length > 0;
+  }, [inlineAdvancedParams, isVideoLipsyncStep, isVideoStep]);
   const stepUploadedMediaFiles = useWorkflowStore(s => s.stepUploadedMediaFiles);
   const storeSteps = useWorkflowStore(s => s.steps);
   const setGraphDirty = useWorkflowStore(s => s.setGraphDirty);
@@ -2102,7 +2103,7 @@ export function StepCard({
                   </div>
                 </div>
               </div>
-              {wantsPrompt && promptParamKeys.length > 0 && (
+              {!isVideoLipsyncStep && wantsPrompt && promptParamKeys.length > 0 && (
                 <div className="space-y-4 mt-4">
                   {promptParamKeys.map((paramKey) => {
                     const params = Array.isArray(step.required_parameters) ? (step.required_parameters as any[]) : [];

@@ -4,7 +4,16 @@ export const dynamic = 'force-dynamic'
 
 const PLAUSIBLE_BASE = 'http://187.124.171.31:63718'
 
-export async function GET(_request: NextRequest, { params }: { params: Promise<{ script: string }> }) {
+function rewritePlausibleScript(body: string, requestOrigin: string): string {
+  if (!body) return body
+  return body
+    .split(PLAUSIBLE_BASE)
+    .join(requestOrigin)
+    .split(PLAUSIBLE_BASE.replaceAll('/', '\\/'))
+    .join(requestOrigin.replaceAll('/', '\\/'))
+}
+
+export async function GET(request: NextRequest, { params }: { params: Promise<{ script: string }> }) {
   const { script } = await params
 
   try {
@@ -17,12 +26,15 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     })
 
     const body = await upstream.text()
+    const rewrittenBody = rewritePlausibleScript(body, request.nextUrl.origin)
 
-    return new Response(body, {
+    return new Response(rewrittenBody, {
       status: upstream.status,
       headers: {
         'Content-Type': upstream.headers.get('content-type') || 'application/javascript; charset=utf-8',
-        'Cache-Control': upstream.ok ? 'public, max-age=3600, s-maxage=3600' : 'no-store',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        Pragma: 'no-cache',
+        Expires: '0',
       },
     })
   } catch (error: any) {
@@ -30,7 +42,9 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       status: 502,
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        Pragma: 'no-cache',
+        Expires: '0',
       },
     })
   }

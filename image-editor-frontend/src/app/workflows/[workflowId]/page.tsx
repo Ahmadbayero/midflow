@@ -4004,6 +4004,18 @@ export default function WorkflowPage() {
             friendly = 'The selected model does not support using a previous image as input. Please choose a model that supports image input or enter a single prompt.';
           } else if (lower.includes('image is required')) {
             friendly = 'The selected model requires an image input. Please upload an image or choose a model that can generate from text alone.';
+          } else if (
+            isLipsyncVideoStep && (
+              lower.includes('certificate_verify_failed') ||
+              lower.includes('hostname mismatch') ||
+              lower.includes('certificate verify failed') ||
+              lower.includes('api.sync.so') ||
+              lower.includes('httpx.connecterror') ||
+              lower.includes('httpcore.connecterror') ||
+              (lower.includes('ssl') && lower.includes('connecterror'))
+            )
+          ) {
+            friendly = 'Lip-sync provider error. Please try again.';
           }
           try { alert(friendly); } catch {}
           setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));

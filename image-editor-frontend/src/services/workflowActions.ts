@@ -122,7 +122,7 @@ function buildStep(kind: ManualStepKind, id: string, existingSteps: Step[], next
       description: getCanonicalStepDescription('upload'),
       component_type: 'upload',
       required_parameters: [],
-      allowed_file_types: nextKind === 'analyze_video' ? ['image', 'video'] : ['image'],
+      allowed_file_types: ['image', 'video', 'audio'],
       max_files: 8,
       origin: 'manual',
     } as Step
@@ -449,7 +449,7 @@ function buildWorkflowSpecFromSteps(params: {
             max_files: typeof step.max_files === 'number' ? step.max_files : 8,
             allowed_file_types: Array.isArray(step.allowed_file_types) && step.allowed_file_types.length > 0
               ? step.allowed_file_types
-              : ['image'],
+              : ['image', 'video', 'audio'],
           },
         },
       })

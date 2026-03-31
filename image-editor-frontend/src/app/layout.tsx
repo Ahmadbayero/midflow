@@ -28,7 +28,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning className="h-full">
       <head>
-        <script async src="http://187.124.171.31:63718/js/pa-c9bJq0HpoVyqWYk_nlSiv.js"></script>
+        <script async src="/js/pa-c9bJq0HpoVyqWYk_nlSiv.js"></script>
         <script
           dangerouslySetInnerHTML={{
             __html:

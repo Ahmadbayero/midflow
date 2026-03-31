@@ -20,7 +20,8 @@ router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 # auto-captioning while preserving the existing image formats.
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv"}
-ALLOWED_UPLOAD_EXTENSIONS = ALLOWED_IMAGE_EXTENSIONS | ALLOWED_VIDEO_EXTENSIONS
+ALLOWED_AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
+ALLOWED_UPLOAD_EXTENSIONS = ALLOWED_IMAGE_EXTENSIONS | ALLOWED_VIDEO_EXTENSIONS | ALLOWED_AUDIO_EXTENSIONS
 UPLOADS_BUCKET = (os.getenv("SUPABASE_STORAGE_BUCKET") or "uploads").strip()
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -67,7 +68,12 @@ async def upload_media(
             detail=f"Invalid file format. Supported: {', '.join(sorted(ALLOWED_UPLOAD_EXTENSIONS))}",
         )
 
-    file_type = "video" if ext in ALLOWED_VIDEO_EXTENSIONS else "image"
+    if ext in ALLOWED_VIDEO_EXTENSIONS:
+        file_type = "video"
+    elif ext in ALLOWED_AUDIO_EXTENSIONS:
+        file_type = "audio"
+    else:
+        file_type = "image"
 
     # Enforce upload limit for free/anonymous plans
     if normalized_plan in {"free", "anon", "anonymous"}:

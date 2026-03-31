@@ -46,7 +46,7 @@ export default function RootLayout({
         <AuthProvider>
           <ThemeProviders 
             attribute="class" 
-            defaultTheme="brand"
+            defaultTheme="dark"
             themes={['brand', 'light', 'dark']}
             enableSystem={false} 
           >

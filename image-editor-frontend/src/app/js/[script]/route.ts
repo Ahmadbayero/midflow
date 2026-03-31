@@ -3,17 +3,22 @@ import { NextRequest } from 'next/server'
 export const dynamic = 'force-dynamic'
 
 const PLAUSIBLE_BASE = 'http://187.124.171.31:63718'
+const PLAUSIBLE_EVENT_PATH = '/api/event'
 
-function rewritePlausibleScript(body: string, requestOrigin: string): string {
+function rewritePlausibleScript(body: string): string {
   if (!body) return body
   return body
+    .split(`${PLAUSIBLE_BASE}/api/event`)
+    .join(PLAUSIBLE_EVENT_PATH)
+    .split(`${PLAUSIBLE_BASE}/api/event`.replaceAll('/', '\\/'))
+    .join(PLAUSIBLE_EVENT_PATH.replaceAll('/', '\\/'))
     .split(PLAUSIBLE_BASE)
-    .join(requestOrigin)
+    .join('')
     .split(PLAUSIBLE_BASE.replaceAll('/', '\\/'))
-    .join(requestOrigin.replaceAll('/', '\\/'))
+    .join('')
 }
 
-export async function GET(request: NextRequest, { params }: { params: Promise<{ script: string }> }) {
+export async function GET(_request: NextRequest, { params }: { params: Promise<{ script: string }> }) {
   const { script } = await params
 
   try {
@@ -26,7 +31,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     })
 
     const body = await upstream.text()
-    const rewrittenBody = rewritePlausibleScript(body, request.nextUrl.origin)
+    const rewrittenBody = rewritePlausibleScript(body)
 
     return new Response(rewrittenBody, {
       status: upstream.status,

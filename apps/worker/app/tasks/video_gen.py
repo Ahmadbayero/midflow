@@ -315,14 +315,14 @@ def video_gen_video_lipsync_batch_task(
         if provider_id != "replicate":
             raise RuntimeError(f"Unsupported provider: {provider_id}")
 
-        expected_model = "sync/lipsync-2-pro"
-        if (model_id or "").split(":")[0] != expected_model.split(":")[0]:
-            logger.warning(
-                "[tasks.video_gen_video_lipsync_batch] overriding model_id '%s' to supported lipsync model '%s'",
-                model_id,
-                expected_model,
-            )
-            model_id = expected_model
+        model_base = (model_id or "").split(":", 1)[0].strip()
+        supported_models = {
+            "sync/lipsync-2-pro": "video",
+            "veed/fabric-1.0": "image",
+        }
+        expected_input = supported_models.get(model_base)
+        if expected_input is None:
+            raise RuntimeError(f"Unsupported lipsync model: {model_id}")
 
         from ai.vision.providers.replicate import generate_video_lipsync  # lazy import
 
@@ -330,24 +330,39 @@ def video_gen_video_lipsync_batch_task(
         cleanup_paths: List[str] = []
 
         for it in items or []:
+            raw_image = it.get("image_path") or it.get("image_uri")
             raw_video = it.get("video_path") or it.get("video_uri")
             raw_audio = it.get("audio_path") or it.get("audio_uri")
             raw_out = it.get("output_path") or it.get("output_uri")
 
-            if not raw_video:
+            if expected_input == "image" and not raw_image:
+                raise RuntimeError("Missing input image for talking-head lipsync item")
+            if expected_input == "video" and not raw_video:
                 raise RuntimeError("Missing input video for lipsync item")
             if not raw_audio:
                 raise RuntimeError("Missing input audio for lipsync item")
             if not raw_out:
                 raise RuntimeError("Missing output path for lipsync item")
 
-            try:
-                video_path = ensure_local_path(
-                    _to_abs(raw_video),
-                    suffix=os.path.splitext(str(raw_video))[1] or ".mp4",
-                )
-            except Exception:
-                video_path = _to_abs(raw_video)
+            image_path = None
+            if raw_image:
+                try:
+                    image_path = ensure_local_path(
+                        _to_abs(raw_image),
+                        suffix=os.path.splitext(str(raw_image))[1] or ".png",
+                    )
+                except Exception:
+                    image_path = _to_abs(raw_image)
+
+            video_path = None
+            if raw_video:
+                try:
+                    video_path = ensure_local_path(
+                        _to_abs(raw_video),
+                        suffix=os.path.splitext(str(raw_video))[1] or ".mp4",
+                    )
+                except Exception:
+                    video_path = _to_abs(raw_video)
 
             try:
                 audio_path = ensure_local_path(
@@ -366,8 +381,9 @@ def video_gen_video_lipsync_batch_task(
 
             data = generate_video_lipsync(
                 model_id=model_id,
-                video_path=video_path,
                 audio_path=audio_path,
+                image_path=image_path,
+                video_path=video_path,
                 prompt=None,
                 options=it_options,
             )

@@ -15,9 +15,86 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const siteUrl = "https://midflow.ai";
+const siteTitle = "MidFlow | AI Workflow Builder for Image and Video Creation";
+const siteDescription = "Build AI image and video workflows with MidFlow. Generate, edit, stylize, lip-sync, caption, and export content in structured pipelines.";
+const structuredData = [
+  {
+    "@context": "https://schema.org",
+    "@type": "Organization",
+    name: "MidFlow",
+    url: siteUrl,
+    email: "founder@midflow.ai",
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    name: "MidFlow",
+    url: siteUrl,
+    description: siteDescription,
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    name: "MidFlow",
+    applicationCategory: "MultimediaApplication",
+    operatingSystem: "Web",
+    url: siteUrl,
+    description: siteDescription,
+    offers: {
+      "@type": "Offer",
+      price: "0",
+      priceCurrency: "USD",
+    },
+  },
+];
+
 export const metadata: Metadata = {
-  title: "MidFlow — Build AI Media Workflows",
-  description: "Create image and video editing pipelines with AI. Combine models, automate steps, and bring your ideas to life.",
+  metadataBase: new URL(siteUrl),
+  title: {
+    default: siteTitle,
+    template: "%s | MidFlow",
+  },
+  description: siteDescription,
+  applicationName: "MidFlow",
+  keywords: [
+    "AI workflow builder",
+    "AI image workflows",
+    "AI video workflows",
+    "AI content pipeline",
+    "AI lip sync",
+    "image and video creation",
+  ],
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
+  },
+  openGraph: {
+    type: "website",
+    url: siteUrl,
+    siteName: "MidFlow",
+    title: siteTitle,
+    description: siteDescription,
+    images: [
+      {
+        url: "/showcase/Prompt_chaining.png",
+        alt: "MidFlow AI workflow builder",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: siteTitle,
+    description: siteDescription,
+    images: ["/showcase/Prompt_chaining.png"],
+  },
 };
 
 export default function RootLayout({
@@ -28,6 +105,12 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning className="h-full">
       <head>
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(structuredData),
+          }}
+        />
         <script async src="/js/pa-c9bJq0HpoVyqWYk_nlSiv.js"></script>
         <script
           dangerouslySetInnerHTML={{

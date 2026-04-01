@@ -1320,14 +1320,18 @@ def generate_text_to_video(
 def generate_video_lipsync(
     *,
     model_id: str,
-    video_path: str,
     audio_path: str,
+    image_path: Optional[str] = None,
+    video_path: Optional[str] = None,
     prompt: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     if replicate is None:
         raise RuntimeError("replicate package not installed in worker")
     _require_token()
+
+    if not image_path and not video_path:
+        raise RuntimeError("Either image_path or video_path is required for lipsync generation")
 
     model_ref = _normalize_model_id(model_id)
     schema = _get_model_schema(model_ref)
@@ -1387,27 +1391,46 @@ def generate_video_lipsync(
                 if k not in reserved:
                     inputs[k] = v
 
+    img_f = None
     vid_f = None
     aud_f = None
     extra_files: List[Any] = []
     try:
-        vid_f = open(video_path, "rb")
+        if image_path:
+            img_f = open(image_path, "rb")
+        if video_path:
+            vid_f = open(video_path, "rb")
         aud_f = open(audio_path, "rb")
 
         if props:
-            v_spec = _select_video_field(props)
-            if v_spec and isinstance(v_spec, dict):
-                vname = v_spec.get("name")
-                is_v_array = bool(v_spec.get("is_array"))
-                if vname:
-                    if is_v_array:
-                        inputs[vname] = [vid_f]
-                    else:
-                        inputs[vname] = vid_f
-            else:
-                inputs.setdefault("video", vid_f)
-                inputs.setdefault("input_video", vid_f)
-                inputs.setdefault("video_file_input", vid_f)
+            if img_f is not None:
+                img_spec = _select_image_field(props)
+                if img_spec and isinstance(img_spec, dict):
+                    iname = img_spec.get("name")
+                    is_i_array = bool(img_spec.get("is_array"))
+                    if iname:
+                        if is_i_array:
+                            inputs[iname] = [img_f]
+                        else:
+                            inputs[iname] = img_f
+                else:
+                    inputs.setdefault("image", img_f)
+                    inputs.setdefault("input_image", img_f)
+
+            if vid_f is not None:
+                v_spec = _select_video_field(props)
+                if v_spec and isinstance(v_spec, dict):
+                    vname = v_spec.get("name")
+                    is_v_array = bool(v_spec.get("is_array"))
+                    if vname:
+                        if is_v_array:
+                            inputs[vname] = [vid_f]
+                        else:
+                            inputs[vname] = vid_f
+                else:
+                    inputs.setdefault("video", vid_f)
+                    inputs.setdefault("input_video", vid_f)
+                    inputs.setdefault("video_file_input", vid_f)
 
             a_spec = _select_audio_field(props)
             if a_spec and isinstance(a_spec, dict):
@@ -1422,14 +1445,23 @@ def generate_video_lipsync(
                 inputs.setdefault("audio", aud_f)
                 inputs.setdefault("input_audio", aud_f)
         else:
-            inputs["video"] = vid_f
-            inputs["input_video"] = vid_f
-            inputs["video_file_input"] = vid_f
+            if img_f is not None:
+                inputs["image"] = img_f
+                inputs["input_image"] = img_f
+            if vid_f is not None:
+                inputs["video"] = vid_f
+                inputs["input_video"] = vid_f
+                inputs["video_file_input"] = vid_f
             inputs["audio"] = aud_f
             inputs["input_audio"] = aud_f
 
         out = _replicate_run_with_retries(model_ref, inputs)
     finally:
+        try:
+            if img_f is not None:
+                img_f.close()
+        except Exception:
+            pass
         try:
             if vid_f is not None:
                 vid_f.close()

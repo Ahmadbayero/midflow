@@ -36,7 +36,7 @@ def list_providers() -> List[Dict[str, Any]]:
             {
                 "id": "replicate",
                 "name": "Replicate",
-                "capabilities": ["text_to_video", "image_to_video"],
+                "capabilities": ["text_to_video", "image_to_video", "video_to_video"],
                 "models": [
                     {
                         "id": "wan-video/wan-2.5-t2v",
@@ -184,7 +184,7 @@ def list_providers() -> List[Dict[str, Any]]:
                     {
                         "id": "sync/lipsync-2-pro",
                         "name": "Lipsync 2 Pro (Sync Labs)",
-                        "modes": ["video_to_video"],
+                        "modes": ["video_to_video", "talking_head"],
                         "default_for": [],
                         "image_input": "none",
                     },
@@ -199,6 +199,37 @@ def list_providers() -> List[Dict[str, Any]]:
                         # No image input is involved; uploads are videos instead.
                         "image_input": "none",
                     },
+                    {
+                        "id": "runwayml/gen-4.5",
+                        "name": "Gen 4.5 (Runway)",
+                        "modes": ["text_to_video", "image_to_video"],
+                        "default_for": [],
+                        "image_input": "optional",
+                        "video_style_type": "B",
+                    },
+                    {
+                        "id": "xai/grok-imagine-video",
+                        "name": "Grok Imagine Video (xAI)",
+                        "modes": ["text_to_video", "image_to_video", "video_to_video"],
+                        "default_for": [],
+                        "image_input": "optional",
+                        "video_style_type": "A",
+                    },
+                    {
+                        "id": "kwaivgi/kling-v3-video",
+                        "name": "Kling V3 Video",
+                        "modes": ["text_to_video", "image_to_video"],
+                        "default_for": [],
+                        "image_input": "optional",
+                        "video_style_type": "A",
+                    },
+                    {
+                        "id": "veed/fabric-1.0",
+                        "name": "Fabric 1.0 (VEED)",
+                        "modes": ["image_to_video", "talking_head"],
+                        "default_for": ["talking_head"],
+                        "image_input": "required",
+                    },
                 ],
             }
         )
@@ -208,7 +239,7 @@ def list_providers() -> List[Dict[str, Any]]:
             {
                 "id": "atlascloud",
                 "name": "AtlasCloud",
-                "capabilities": ["text_to_video", "image_to_video"],
+                "capabilities": ["text_to_video", "image_to_video", "video_to_video"],
                 "models": [
                     {
                         "id": "alibaba/wan-2.6/text-to-video",
@@ -413,7 +444,9 @@ def default_model_for_mode(mode: str) -> Dict[str, str] | None:
     if m in {"text_to_video", "txt2video", "txt2vid"} and _replicate_available():
         return {"provider_id": "replicate", "model_id": "wan-video/wan-2.5-t2v"}
     if m in {"image_to_video", "i2v"} and _replicate_available():
-        return {"provider_id": "replicate", "model_id": "wan-video/wan-2./image-to-video5-i2v"}
+        return {"provider_id": "replicate", "model_id": "wan-video/wan-2.5-i2v"}
+    if m in {"talking_head", "video_lipsync", "lipsync", "audio_to_video"} and _replicate_available():
+        return {"provider_id": "replicate", "model_id": "veed/fabric-1.0"}
     
     # Fallback defaults when Replicate is not configured but AtlasCloud is.
     # Prefer Seedance 1.5 Pro text-to-video on AtlasCloud for pure T2V flows

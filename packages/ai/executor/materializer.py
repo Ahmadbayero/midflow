@@ -870,10 +870,21 @@ def _adjust_credits_for_model(per_call: int, per_artifact: int, model_id: Option
         base = (model_id or "").strip().lower()
 
     target_per_artifact: int | None = None
-    if base.startswith("google/nano-banana-pro"):
-        target_per_artifact = 8
-    elif base.startswith("google/nano-banana-2"):
-        target_per_artifact = 4
+    try:
+        inferred = max(
+            get_credits_per_unit("replicate", base),
+            get_credits_per_unit("atlascloud", base),
+        )
+        if inferred > 2:
+            target_per_artifact = inferred
+    except Exception:
+        target_per_artifact = None
+
+    if target_per_artifact is None:
+        if base.startswith("google/nano-banana-pro"):
+            target_per_artifact = 8
+        elif base.startswith("google/nano-banana-2"):
+            target_per_artifact = 4
 
     if target_per_artifact is not None:
         try:
@@ -4161,7 +4172,7 @@ def execute_plan_v2_dag(
                         parent_iters=parent_iters,
                     )
 
-                    lipsync_pair, lipsync_video_uri, lipsync_audio_uri = detect_lipsync_pair(
+                    lipsync_pair, lipsync_media_uri, lipsync_audio_uri, lipsync_media_kind = detect_lipsync_pair(
                         full_tool_name=full_tool_name,
                         parent_iters=parent_iters,
                     )
@@ -4200,7 +4211,7 @@ def execute_plan_v2_dag(
                             continue
                         if (
                             lipsync_pair
-                            and lipsync_video_uri
+                            and lipsync_media_uri
                             and lipsync_audio_uri
                             and lipsync_pair_used
                         ):
@@ -4529,7 +4540,7 @@ def execute_plan_v2_dag(
 
                             if (
                                 lipsync_pair
-                                and lipsync_video_uri
+                                and lipsync_media_uri
                                 and lipsync_audio_uri
                                 and not lipsync_pair_used
                             ):
@@ -4547,7 +4558,13 @@ def execute_plan_v2_dag(
                                             out_uri_ls = out_uri_base_ls
                                         else:
                                             out_uri_ls = "static://processed/${run.id}/video/${iter.media_id}/lipsync.mp4"
-                                    first_item_ls["video_uri"] = lipsync_video_uri
+                                    model_eff_ls = str(args_i.get("model_id") or "").split(":", 1)[0].strip()
+                                    if model_eff_ls == "veed/fabric-1.0" or lipsync_media_kind == "image":
+                                        first_item_ls.pop("video_uri", None)
+                                        first_item_ls["image_uri"] = lipsync_media_uri
+                                    else:
+                                        first_item_ls.pop("image_uri", None)
+                                        first_item_ls["video_uri"] = lipsync_media_uri
                                     first_item_ls["audio_uri"] = lipsync_audio_uri
                                     first_item_ls["output_uri"] = out_uri_ls
                                     args_i["items"] = [first_item_ls]

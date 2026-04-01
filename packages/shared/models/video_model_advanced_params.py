@@ -918,6 +918,131 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
         },
     ],
 
+    # veed/fabric-1.0 (Replicate)
+    # Basic fields: model, image, audio. Advanced: resolution.
+    "veed/fabric-1.0": [
+        {
+            "key": "resolution",
+            "type": "string",
+            "description": "Resolution of the generated video.",
+            "enum": ["480p", "720p"],
+            "default": "720p",
+        },
+    ],
+
+    # xai/grok-imagine-video (Replicate)
+    # Basic fields: model, prompt, image, video. Advanced: duration,
+    # resolution, aspect_ratio.
+    "xai/grok-imagine-video": [
+        {
+            "key": "duration",
+            "type": "integer",
+            "description": "Duration of the video in seconds (1-15). Ignored when editing a video.",
+            "minimum": 1,
+            "maximum": 15,
+            "default": 5,
+        },
+        {
+            "key": "resolution",
+            "type": "string",
+            "description": "Resolution of the video. Ignored when editing a video.",
+            "enum": ["720p", "480p"],
+            "default": "720p",
+        },
+        {
+            "key": "aspect_ratio",
+            "type": "string",
+            "description": (
+                "Aspect ratio of the video. For text-to-video, defaults to 16:9. "
+                "For image-to-video, defaults to the input image's native aspect ratio. "
+                "Ignored when editing a video."
+            ),
+            "enum": ["auto", "16:9", "4:3", "1:1", "9:16", "3:4", "3:2", "2:3"],
+            "default": "auto",
+        },
+    ],
+
+    # runwayml/gen-4.5 (Replicate)
+    # Basic fields: model, prompt, image. Advanced: seed, duration,
+    # aspect_ratio.
+    "runwayml/gen-4.5": [
+        {
+            "key": "seed",
+            "type": "integer",
+            "description": "Random seed. Set for reproducible generation.",
+        },
+        {
+            "key": "duration",
+            "type": "integer",
+            "description": "Duration of the output video in seconds.",
+            "enum": [5, 10],
+            "default": 5,
+        },
+        {
+            "key": "aspect_ratio",
+            "type": "string",
+            "description": "Video aspect ratio.",
+            "enum": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"],
+            "default": "16:9",
+        },
+    ],
+
+    # kwaivgi/kling-v3-video (Replicate)
+    # Basic fields: model, prompt, start_image. Advanced: negative_prompt,
+    # end_image, mode, aspect_ratio, duration, generate_audio, multi_prompt.
+    "kwaivgi/kling-v3-video": [
+        {
+            "key": "negative_prompt",
+            "type": "string",
+            "description": "Things you do not want to see in the video. Max 2500 characters.",
+            "default": "",
+        },
+        {
+            "key": "end_image",
+            "type": "string",
+            "description": (
+                "Last frame image. Requires start_image. Supports .jpg/.jpeg/.png, "
+                "max 10MB, min 300px."
+            ),
+        },
+        {
+            "key": "mode",
+            "type": "string",
+            "description": "'standard' generates 720p, 'pro' generates 1080p.",
+            "enum": ["standard", "pro"],
+            "default": "pro",
+        },
+        {
+            "key": "aspect_ratio",
+            "type": "string",
+            "description": "Aspect ratio. Ignored when start_image is provided.",
+            "enum": ["16:9", "9:16", "1:1"],
+            "default": "16:9",
+        },
+        {
+            "key": "duration",
+            "type": "integer",
+            "description": "Video duration in seconds.",
+            "minimum": 3,
+            "maximum": 15,
+            "default": 5,
+        },
+        {
+            "key": "generate_audio",
+            "type": "boolean",
+            "description": "Generate native audio for the video.",
+            "default": False,
+        },
+        {
+            "key": "multi_prompt",
+            "type": "string",
+            "description": (
+                "JSON array of shot definitions for multi-shot mode. Each shot: {\"prompt\": \"...\", \"duration\": N}. "
+                "Max 6 shots, min 1s per shot, total must equal duration."
+            ),
+        },
+    ],
+
     # shreejalmaharjan-27/tiktok-short-captions (Replicate)
     # Note: version suffix is stripped by get_video_model_advanced_params,
     # so we key by the base model id.

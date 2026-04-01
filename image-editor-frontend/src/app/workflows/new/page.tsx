@@ -539,7 +539,7 @@ export default function NewWorkflowBuilderPage() {
           component_type: 'button_action',
           required_parameters: [
             { key: 'provider_id', label: 'Provider ID', default_value: providerId || 'replicate' },
-            { key: 'model_id', label: 'Model ID', default_value: 'sync/lipsync-2-pro' },
+            { key: 'model_id', label: 'Model ID', default_value: 'veed/fabric-1.0' },
           ],
           media_type: 'video',
         } as Step;

@@ -470,35 +470,43 @@ def detect_lipsync_pair(
     *,
     full_tool_name: Optional[str],
     parent_iters: Optional[List[Dict[str, Any]]],
-) -> Tuple[bool, Optional[str], Optional[str]]:
-    """Detect a lipsync video/audio pairing from parent iters.
+) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
+    """Detect a lipsync or talking-head media/audio pairing from parent iters.
 
-    Extracted from materializer.execute_plan_v2. Returns (lipsync_pair, video_uri, audio_uri).
+    Extracted from materializer.execute_plan_v2. Returns
+    (lipsync_pair, media_uri, audio_uri, media_kind).
     """
 
     lipsync_pair = False
-    lipsync_video_uri: Optional[str] = None
+    lipsync_media_uri: Optional[str] = None
     lipsync_audio_uri: Optional[str] = None
+    lipsync_media_kind: Optional[str] = None
 
     if isinstance(full_tool_name, str) and full_tool_name == "video.gen.video_lipsync_batch":
         try:
             if isinstance(parent_iters, list) and len(parent_iters) >= 2:
+                image_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
                 video_exts = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
                 audio_exts = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 
+                image_candidate: Optional[str] = None
                 video_candidate: Optional[str] = None
                 audio_candidate: Optional[str] = None
                 ordered_uris: List[str] = []
 
                 def _kind_for_iter(it: Dict[str, Any], uri: str) -> Optional[str]:
                     media_type = str(it.get("media_type") or "").strip().lower()
-                    if media_type in {"video", "audio"}:
+                    if media_type in {"image", "video", "audio"}:
                         return media_type
+                    if media_type.startswith("image/"):
+                        return "image"
                     if media_type.startswith("video/"):
                         return "video"
                     if media_type.startswith("audio/"):
                         return "audio"
                     ext = os.path.splitext(str(uri))[1].lower()
+                    if ext in image_exts:
+                        return "image"
                     if ext in video_exts:
                         return "video"
                     if ext in audio_exts:
@@ -513,39 +521,50 @@ def detect_lipsync_pair(
                         continue
                     ordered_uris.append(u)
                     kind = _kind_for_iter(it, u)
+                    if kind == "image" and image_candidate is None:
+                        image_candidate = u
                     if kind == "video" and video_candidate is None:
                         video_candidate = u
                     if kind == "audio" and audio_candidate is None:
                         audio_candidate = u
 
                 if video_candidate and audio_candidate:
-                    lipsync_video_uri = video_candidate
+                    lipsync_media_uri = video_candidate
                     lipsync_audio_uri = audio_candidate
+                    lipsync_media_kind = "video"
                     lipsync_pair = True
-                elif video_candidate and len(ordered_uris) >= 2:
-                    fallback_audio = next((u for u in ordered_uris if u != video_candidate), None)
-                    if isinstance(fallback_audio, str) and fallback_audio:
-                        lipsync_video_uri = video_candidate
-                        lipsync_audio_uri = fallback_audio
-                        lipsync_pair = True
+                elif image_candidate and audio_candidate:
+                    lipsync_media_uri = image_candidate
+                    lipsync_audio_uri = audio_candidate
+                    lipsync_media_kind = "image"
+                    lipsync_pair = True
                 elif audio_candidate and len(ordered_uris) >= 2:
-                    fallback_video = next((u for u in ordered_uris if u != audio_candidate), None)
-                    if isinstance(fallback_video, str) and fallback_video:
-                        lipsync_video_uri = fallback_video
+                    fallback_media = next((u for u in ordered_uris if u != audio_candidate), None)
+                    if isinstance(fallback_media, str) and fallback_media:
+                        lipsync_media_uri = fallback_media
                         lipsync_audio_uri = audio_candidate
+                        lipsync_media_kind = "video" if fallback_media == video_candidate else "image"
                         lipsync_pair = True
                 elif len(ordered_uris) >= 2:
-                    # Fallback: use the first two URIs in order when we can't
-                    # confidently detect video vs audio by extension.
                     u0 = ordered_uris[0]
                     u1 = ordered_uris[1]
                     if isinstance(u0, str) and u0 and isinstance(u1, str) and u1:
-                        lipsync_video_uri = u0
-                        lipsync_audio_uri = u1
-                        lipsync_pair = True
+                        k0 = _kind_for_iter({"media_type": ""}, u0)
+                        k1 = _kind_for_iter({"media_type": ""}, u1)
+                        if k0 in {"image", "video"} and k1 == "audio":
+                            lipsync_media_uri = u0
+                            lipsync_audio_uri = u1
+                            lipsync_media_kind = k0
+                            lipsync_pair = True
+                        elif k1 in {"image", "video"} and k0 == "audio":
+                            lipsync_media_uri = u1
+                            lipsync_audio_uri = u0
+                            lipsync_media_kind = k1
+                            lipsync_pair = True
         except Exception:
             lipsync_pair = False
-            lipsync_video_uri = None
+            lipsync_media_uri = None
             lipsync_audio_uri = None
+            lipsync_media_kind = None
 
-    return lipsync_pair, lipsync_video_uri, lipsync_audio_uri
+    return lipsync_pair, lipsync_media_uri, lipsync_audio_uri, lipsync_media_kind

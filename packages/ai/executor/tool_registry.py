@@ -208,9 +208,9 @@ def _register_default_tools() -> None:
             name="video.gen.video_lipsync_batch",
             title="Video Generation: Lip Sync (Batch)",
             description=(
-                "Lip sync editing over one or more videos using the Replicate model "
-                "sync/lipsync-2-pro. Takes an input video and an "
-                "audio track (or synthesized speech) and produces a new lip-synced video."
+                "Talking-head and lip sync generation over one or more items using Replicate models "
+                "such as veed/fabric-1.0 and sync/lipsync-2-pro. Takes either an input image plus audio "
+                "or an input video plus audio and produces a new video."
             ),
             kind="edit",
             params_schema={
@@ -222,7 +222,7 @@ def _register_default_tools() -> None:
                         enum=["replicate"],
                     ),
                     "model_id": string_param(
-                        "Model id on provider (supported: sync/lipsync-2-pro)",
+                        "Model id on provider (supported: veed/fabric-1.0, sync/lipsync-2-pro)",
                         required=True,
                     ),
                     "prompt": string_param("Optional text prompt/instruction"),
@@ -232,6 +232,7 @@ def _register_default_tools() -> None:
                         items=object_param(
                             "Batch item",
                             properties={
+                                "image_uri": {"type": "string"},
                                 "video_uri": {"type": "string"},
                                 "audio_uri": {"type": "string"},
                                 "output_uri": {"type": "string"},
@@ -241,7 +242,7 @@ def _register_default_tools() -> None:
                                     properties={},
                                 ),
                             },
-                            required_keys=["video_uri", "audio_uri", "output_uri"],
+                            required_keys=["audio_uri", "output_uri"],
                         ),
                         required=True,
                     ),
@@ -258,7 +259,7 @@ def _register_default_tools() -> None:
                 kind="celery",
                 celery_task="tasks.video_gen_video_lipsync_batch",
                 param_mapping={},
-                uri_params=["items[].video_uri", "items[].audio_uri", "items[].output_uri"],
+                uri_params=["items[].image_uri", "items[].video_uri", "items[].audio_uri", "items[].output_uri"],
                 passthrough_params=["owner_id", "workflow_id", "step_id"],
             ),
             batchable=True,

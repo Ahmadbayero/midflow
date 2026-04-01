@@ -1004,6 +1004,70 @@ def _detect_lipsync_intent(request_text: str, title: str = "", desc_or_prompt: s
     return False
 
 
+def _detect_talking_head_intent(request_text: str, title: str = "", desc_or_prompt: str = "") -> bool:
+    try:
+        combined = f"{request_text} {title} {desc_or_prompt}".lower()
+
+        direct_phrases = [
+            "talking head",
+            "talking-head",
+            "talking avatar",
+            "speaking avatar",
+            "speaking portrait",
+            "make this photo talk",
+            "make this image talk",
+            "animate this portrait with audio",
+            "animate my portrait with audio",
+            "animate my photo to speak",
+            "photo avatar",
+        ]
+        if any(p in combined for p in direct_phrases):
+            return True
+
+        image_keywords = [
+            "image",
+            "photo",
+            "portrait",
+            "headshot",
+            "avatar",
+            "selfie",
+            "face",
+            "picture",
+        ]
+        audio_keywords = [
+            "audio",
+            "voiceover",
+            "voice over",
+            "voice-over",
+            "voice track",
+            "narration",
+            "speech",
+            "dialogue",
+            "soundtrack",
+        ]
+        speech_keywords = [
+            "talk",
+            "speak",
+            "speaking",
+            "lip sync",
+            "lipsync",
+            "say",
+            "sing",
+        ]
+
+        has_image = any(k in combined for k in image_keywords)
+        has_audio = any(k in combined for k in audio_keywords)
+        has_speech = any(k in combined for k in speech_keywords)
+
+        if has_image and has_audio and has_speech:
+            if _detect_character_replacement_intent(request_text, title, desc_or_prompt):
+                return False
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def _has_video_output_intent(user_request: str) -> bool:
     req = (user_request or "").lower()
     if not req:
@@ -1497,6 +1561,8 @@ def _fallback_arrangement(user_request: str) -> List[str]:
     # Lip sync workflows: sync an existing video to a separate audio/voiceover.
     # Minimal safe pattern is upload -> video_lipsync -> download so the
     # compiler/materializer can pair video+audio from dataset assets.
+    if _detect_talking_head_intent(user_request):
+        return ["upload", "video_lipsync", "download"]
     if _detect_lipsync_intent(user_request):
         return ["upload", "video_lipsync", "download"]
 
@@ -1809,6 +1875,23 @@ def _validate_and_fix_configs(step_configs: List[Dict[str, Any]], user_request: 
     # Lip sync: when the request clearly asks to sync a video to a separate
     # audio/voiceover, prefer a simple upload -> video_lipsync -> download
     # pattern so the compiler can wire the video.gen.video_lipsync_batch tool.
+    if _detect_talking_head_intent(user_request):
+        logger.info("[WorkflowArranger] Detected talking-head intent; using upload(image+audio) -> video_lipsync -> download pattern")
+        return [
+            {
+                "kind": "upload",
+                "title": "Upload image and audio",
+                "allowed_file_types": ["image", "audio"],
+            },
+            {
+                "kind": "video_lipsync",
+                "title": "Create Talking Head Video",
+                "prompt": user_request,
+            },
+            {
+                "kind": "download",
+            },
+        ]
     if _detect_lipsync_intent(user_request):
         logger.info("[WorkflowArranger] Detected lipsync intent; using upload -> video_lipsync -> download pattern")
         return [
@@ -2105,7 +2188,15 @@ def build_steps_from_configs(
             step_title = str(config.get("title") or "Lip Sync Video")
             step_description = str(config.get("description") or "Sync an existing video to a separate voiceover or audio track.")
             step_prompt = str(config.get("prompt") or user_request or "")
-
+            default_lipsync_model = str(
+                config.get("model_id")
+                or (
+                    "veed/fabric-1.0"
+                    if _detect_talking_head_intent(user_request, step_title, step_description)
+                    else "sync/lipsync-2-pro"
+                )
+            )
+ 
             steps.append({
                 "id": step_id,
                 "title": step_title,
@@ -2113,7 +2204,7 @@ def build_steps_from_configs(
                 "component_type": "button_action",
                 "required_parameters": [
                     {"key": "provider_id", "label": "Provider ID", "default_value": provider_id},
-                    {"key": "model_id", "label": "Model ID", "default_value": "sync/lipsync-2-pro"},
+                    {"key": "model_id", "label": "Model ID", "default_value": default_lipsync_model},
                 ],
                 "media_type": "video",
                 "origin": "agent",

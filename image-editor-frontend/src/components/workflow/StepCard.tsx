@@ -591,7 +591,7 @@ export function StepCard({
       const params = Array.isArray(step.required_parameters) ? (step.required_parameters as any[]) : [];
       const modelParam = params.find((p: any) => String((p?.key ?? '') as string) === 'model_id');
       const defVal = String((modelParam?.default_value ?? '') as string).toLowerCase();
-      if (defVal === 'kwaivgi/kling-lip-sync' || defVal === 'sync/lipsync-2-pro') return true;
+      if (defVal === 'kwaivgi/kling-lip-sync' || defVal === 'sync/lipsync-2-pro' || defVal === 'veed/fabric-1.0') return true;
     } catch {
       // best-effort only
     }
@@ -698,7 +698,7 @@ export function StepCard({
           if (isKlingCharacterReplaceStep) {
             models = allModels.filter((m: any) => m && m.id === 'kwaivgi/kling-v2.6-motion-control');
           } else if (isVideoLipsyncStep && provider && (provider as any).id === 'replicate') {
-            models = allModels.filter((m: any) => m && m.id === 'sync/lipsync-2-pro');
+            models = allModels.filter((m: any) => m && ['sync/lipsync-2-pro', 'veed/fabric-1.0'].includes(String(m.id || '')));
           } else {
             models = allModels.filter((m: any) => {
               if (!m) return false;

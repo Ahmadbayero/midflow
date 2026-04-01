@@ -1681,23 +1681,52 @@ export default function WorkflowPage() {
     setEditingStepId(stepId);
   };
 
-  const handleDeleteStep = (stepId: string) => {
+  const handleDeleteStep = async (stepId: string) => {
     const target = steps.find(step => step.id === stepId);
+    if (!target) return;
     const updatedSteps = steps.filter(step => step.id !== stepId);
-    const isUploadStep = target?.component_type === 'upload';
-    const currentCase = classifyWorkflowCaseFromSteps(steps || []);
-    if (!isUploadStep && currentCase && !classifyWorkflowCaseFromSteps(updatedSteps)) {
-      alert('Step currently not supported by this workflow, please create a new workflow around this step.');
-      return;
+
+    let nextPlan: any | null = null;
+    if (updatedSteps.length > 0) {
+      const nextSpec = buildWorkflowSpecFromSteps(updatedSteps);
+      if (!nextSpec) {
+        try {
+          alert('This step could not be removed because the remaining workflow could not be rebuilt.');
+        } catch {}
+        return;
+      }
+
+      try {
+        const result = await compileWorkflowSpec(nextSpec);
+        nextPlan = result.plan || null;
+        if (!nextPlan) {
+          throw new Error('Compiled plan is missing.');
+        }
+        if (result.warning) {
+          console.warn('[Workflow] compile-spec warning after deleting step:', result.warning);
+        }
+      } catch (e: any) {
+        console.error('[Workflow] Failed to compile workflow after deleting step:', e);
+        try {
+          useWorkflowStore.getState().setError(e?.message || 'Failed to recompile workflow after deleting step.');
+        } catch {}
+        try {
+          alert('This step could not be removed because the remaining workflow failed to recompile.');
+        } catch {}
+        return;
+      }
     }
+
     setWorkflowStoreSteps(updatedSteps);
     if (editingStepId === stepId) {
       setEditingStepId(null)
     }
-    setGraphDirty(true);
+    setGraphSpec(nextPlan);
+    setGraphSpecStore(nextPlan);
+    setGraphDirty(false);
     // Persist deletion to Supabase
     if (workflowId) {
-      autoSaveGeneratedWorkflow({ steps: updatedSteps });
+      autoSaveGeneratedWorkflow({ steps: updatedSteps, graphSpecOverride: nextPlan });
     }
   }
 
@@ -1868,7 +1897,7 @@ export default function WorkflowPage() {
         media_type: 'video',
         required_parameters: [
           { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
-          { key: 'model_id', label: 'Model', default_value: 'sync/lipsync-2-pro' },
+          { key: 'model_id', label: 'Model', default_value: 'veed/fabric-1.0' },
         ],
         origin: 'manual',
       } as Step;
@@ -2060,9 +2089,13 @@ export default function WorkflowPage() {
     }
   };
 
-  const buildWorkflowSpecFromSteps = (): WorkflowSpecPayload | null => {
+  const buildWorkflowSpecFromSteps = (stepsOverride?: Step[]): WorkflowSpecPayload | null => {
     const stateNow = useWorkflowStore.getState() as any;
-    const stepsNow: Step[] = Array.isArray(stateNow?.steps) ? (stateNow.steps as Step[]) : (steps || []);
+    const stepsNow: Step[] = Array.isArray(stepsOverride)
+      ? stepsOverride
+      : Array.isArray(stateNow?.steps)
+        ? (stateNow.steps as Step[])
+        : (steps || []);
     const stepInputValuesNow: Record<string, any> = (stateNow?.stepInputValues as any) || (stepInputValues as any) || {};
 
     const sourceSteps = (stepsNow || []).filter(s => {
@@ -3480,12 +3513,31 @@ export default function WorkflowPage() {
             const excludedSet = excludedInputMediaByStep[stepId];
             const included = (inputMediaForThisStep || []).filter(m => !excludedSet || !excludedSet.has(m.id));
 
+            const modelParam = Array.isArray(step.required_parameters)
+              ? (step.required_parameters as any[]).find((p: any) => String((p?.key ?? '') as string) === 'model_id')
+              : null;
+            const selectedLipsyncModelId = String(inputsForStep['model_id'] || modelParam?.default_value || '').trim().toLowerCase();
+            const expectsImageAudio = selectedLipsyncModelId === 'veed/fabric-1.0';
+
+            const imageItems = included.filter((m: any) => classifyMediaType(m) === 'image');
             const videoItems = included.filter((m: any) => classifyMediaType(m) === 'video');
             const audioItems = included.filter((m: any) => classifyMediaType(m) === 'audio');
 
-            if (included.length !== 2 || videoItems.length !== 1 || audioItems.length !== 1) {
+            if (expectsImageAudio) {
+              if (included.length !== 2 || imageItems.length !== 1 || audioItems.length !== 1) {
+                console.warn(
+                  `[handleActionClick] Lipsync step ${stepId}: model=${selectedLipsyncModelId} expected exactly one image and one audio, got total=${included.length}, images=${imageItems.length}, audio=${audioItems.length}`,
+                );
+                try {
+                  alert('Select exactly two input media items for lip sync: one image and one audio file.');
+                } catch {}
+                setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+                setNodeStatusForStep(stepId, 'error');
+                return;
+              }
+            } else if (included.length !== 2 || videoItems.length !== 1 || audioItems.length !== 1) {
               console.warn(
-                `[handleActionClick] Lipsync step ${stepId}: expected exactly one video and one audio, got total=${included.length}, videos=${videoItems.length}, audio=${audioItems.length}`,
+                `[handleActionClick] Lipsync step ${stepId}: model=${selectedLipsyncModelId || 'unknown'} expected exactly one video and one audio, got total=${included.length}, videos=${videoItems.length}, audio=${audioItems.length}`,
               );
               try {
                 alert('Select exactly two input media items for lip sync: one video and one audio file.');
@@ -3906,11 +3958,8 @@ export default function WorkflowPage() {
             currentStepInputs[key] = String(defVal);
           }
         }
-        if (isLipsyncVideoStep) {
+        if (isLipsyncVideoStep && currentStepInputs['provider_id'] == null) {
           currentStepInputs['provider_id'] = 'replicate';
-          currentStepInputs['model_id'] = 'sync/lipsync-2-pro';
-          delete currentStepInputs['prompt'];
-          delete currentStepInputs['prompts'];
         }
         // Normalize prompt keys for the active step
         if (currentStepInputs['prompts'] == null && typeof currentStepInputs['prompt'] === 'string') {

@@ -216,7 +216,7 @@ function buildStep(kind: ManualStepKind, id: string, existingSteps: Step[], next
       media_type: 'video',
       required_parameters: [
         { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
-        { key: 'model_id', label: 'Model', default_value: 'sync/lipsync-2-pro' },
+        { key: 'model_id', label: 'Model', default_value: 'veed/fabric-1.0' },
       ],
       origin: 'manual',
     } as Step

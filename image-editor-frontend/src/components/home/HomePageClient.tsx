@@ -440,7 +440,7 @@ const HomePage = () => {
       imageSrc: '/showcase/Analyze_media.png',
     },
     {
-      id: '04',
+      id: '03',
       title: 'Built-In Timeline Editor',
       description: 'Arrange clips, fine-tune timing, and preview the flow of your video directly inside the workflow without bouncing between separate tools.',
       imageLabel: 'Clip sequencing and timing',
@@ -613,27 +613,26 @@ const HomePage = () => {
                         revealedSections.showcase ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
                       }`}
                       style={{
-                        background: 'var(--home-feature-card-bg)',
-                        boxShadow: 'var(--home-feature-card-shadow)',
+                        background: 'transparent',
                         transitionDelay: revealedSections.showcase ? `${100 + i * 80}ms` : '0ms',
                       }}
                     >
                       <div
-                        className="text-[13px] font-semibold tracking-[0.2em] mb-4"
+                        className="text-[13px] font-semibold tracking-[0.2em] mb-3"
                         style={{ color: 'var(--editor-accent)' }}
                       >
                         [{card.id}]
                       </div>
 
                       <h3
-                        className="text-lg sm:text-xl lg:text-[22px] font-bold tracking-tight leading-tight mb-6 line-clamp-2 min-h-[3.5rem]"
+                        className="text-lg sm:text-xl lg:text-[22px] font-bold tracking-tight leading-tight mb-4 line-clamp-2 min-h-[2.75rem]"
                         style={{ color: 'var(--editor-text-primary)' }}
                       >
                         {card.title}
                       </h3>
 
                       <div
-                        className="relative overflow-hidden rounded-xl aspect-[4/3] mb-6"
+                        className="relative overflow-hidden rounded-xl aspect-[16/9] mb-4"
                         style={{ border: '1px solid rgba(255,255,255,0.1)' }}
                       >
                         {card.imageSrc ? (

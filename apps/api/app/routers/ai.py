@@ -1181,26 +1181,28 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
                     if raw is None:
                         raw = "PlanV2 execution failed"
                     first_error_message = str(raw)
-            elif t == "ui/info" and provider_fallback_warning is None:
+            elif t == "ui/info":
                 try:
                     meta = art.get("metadata") or {}
                     kind = meta.get("kind")
                     if kind == "provider_fallback":
-                        raw_msg = meta.get("message")
-                        if isinstance(raw_msg, str) and raw_msg.strip():
-                            provider_fallback_warning = raw_msg.strip()
-                        else:
-                            from_p = meta.get("fallback_from_provider") or "replicate"
-                            to_p = meta.get("fallback_to_provider") or "atlascloud"
-                            to_m = meta.get("fallback_to_model")
-                            base = (
-                                "The primary provider was unavailable. This step was automatically "
-                                "run on our backup provider so your generation can continue."
-                            )
-                            if to_m:
-                                provider_fallback_warning = f"{base} (from {from_p} to {to_p} model {to_m})."
+                        if provider_fallback_warning is None:
+                            raw_msg = meta.get("message")
+                            if isinstance(raw_msg, str) and raw_msg.strip():
+                                provider_fallback_warning = raw_msg.strip()
                             else:
-                                provider_fallback_warning = f"{base} (from {from_p} to {to_p})."
+                                from_p = meta.get("fallback_from_provider") or "replicate"
+                                to_p = meta.get("fallback_to_provider") or "atlascloud"
+                                to_m = meta.get("fallback_to_model")
+                                base = (
+                                    "The primary provider was unavailable. This step was automatically "
+                                    "run on our backup provider so your generation can continue."
+                                )
+                                if to_m:
+                                    provider_fallback_warning = f"{base} (from {from_p} to {to_p} model {to_m})."
+                                else:
+                                    provider_fallback_warning = f"{base} (from {from_p} to {to_p})."
+                        continue
                 except Exception:
                     pass
                 has_non_error = True

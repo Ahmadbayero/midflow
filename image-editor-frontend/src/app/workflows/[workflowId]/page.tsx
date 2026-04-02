@@ -512,6 +512,7 @@ export default function WorkflowPage() {
   const [_isWorkflowValid, setIsWorkflowValid] = useState<boolean>(true); // Optimistic: assume valid until proven otherwise
   const [completedSteps, setCompletedSteps] = useState<Set<string>>(new Set()); 
   const [stepExecutionStatus, setStepExecutionStatus] = useState<Record<string, 'running' | 'success' | 'error' | null>>({});
+  const [stepExecutionErrors, setStepExecutionErrors] = useState<Record<string, string | null>>({});
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
@@ -862,6 +863,7 @@ export default function WorkflowPage() {
   useTaskPolling({
     onStepSuccess: (stepId) => {
       setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
+      setStepExecutionErrors(prev => ({ ...prev, [stepId]: null }));
       setNodeStatusForStep(stepId, 'success');
       setCompletedSteps(prev => {
         const next = new Set(prev);
@@ -871,6 +873,7 @@ export default function WorkflowPage() {
     },
     onStepError: (stepId, error) => {
       setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+      setStepExecutionErrors(prev => ({ ...prev, [stepId]: error || 'This step failed. Please try again.' }));
       setNodeStatusForStep(stepId, 'error');
       if (error) {
         setWorkflowError(error);
@@ -878,6 +881,7 @@ export default function WorkflowPage() {
     },
     onStepRunning: (stepId) => {
       setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'running' }));
+      setStepExecutionErrors(prev => ({ ...prev, [stepId]: null }));
       setNodeStatusForStep(stepId, 'running');
     },
   });
@@ -3192,6 +3196,7 @@ export default function WorkflowPage() {
     // the UI can show a loading state immediately while we prepare the
     // payload and dispatch execution to the backend.
     setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'running' }));
+    setStepExecutionErrors(prev => ({ ...prev, [stepId]: null }));
     setNodeStatusForStep(stepId, 'running');
 
     try {
@@ -3420,7 +3425,7 @@ export default function WorkflowPage() {
         // 2) Otherwise, fall back to input images (uploaded media for this step or nearest upload step above)
         const idxForStep = steps.findIndex(s => s.id === stepId);
         const beforeByMediaIdServerPath: Record<string, string> = {};
-        let datasetAssets: { media_id: string; image_uri: string; media_type?: 'image' | 'video' | 'audio' }[] = [];
+        let datasetAssets: { media_id: string; image_uri: string; media_type?: 'image' | 'video' | 'audio'; audio_duration_seconds?: number }[] = [];
         const isVideoStep = (step as any)?.media_type === 'video';
         const isAudioStep = (step as any)?.media_type === 'audio';
 
@@ -3456,6 +3461,56 @@ export default function WorkflowPage() {
             return null;
           }
           return null;
+        };
+
+        const getMediaDurationSeconds = async (media: any): Promise<number | null> => {
+          try {
+            const explicit = Number((media as any)?.metadata?.duration);
+            if (Number.isFinite(explicit) && explicit > 0) {
+              return explicit;
+            }
+
+            const mediaType = classifyMediaType(media);
+            if (mediaType !== 'audio') {
+              return null;
+            }
+
+            const src = String((media as any)?.url || '').trim();
+            if (!src) {
+              return null;
+            }
+
+            const duration = await new Promise<number | null>((resolve) => {
+              try {
+                const audio = document.createElement('audio');
+                let settled = false;
+                const finish = (value: number | null) => {
+                  if (settled) return;
+                  settled = true;
+                  try {
+                    audio.pause();
+                    audio.removeAttribute('src');
+                    audio.load();
+                  } catch {}
+                  resolve(value);
+                };
+
+                audio.preload = 'metadata';
+                audio.onloadedmetadata = () => {
+                  const dur = Number(audio.duration);
+                  finish(Number.isFinite(dur) && dur > 0 ? dur : null);
+                };
+                audio.onerror = () => finish(null);
+                audio.src = src;
+              } catch {
+                resolve(null);
+              }
+            });
+
+            return duration;
+          } catch {
+            return null;
+          }
         };
         
         // Detect composite/blend steps - these need ALL selected input media, not just
@@ -3628,15 +3683,21 @@ export default function WorkflowPage() {
             const excludedSet = excludedInputMediaByStep[stepId];
             const included = (inputMediaForThisStep || []).filter(m => !excludedSet || !excludedSet.has(m.id));
 
-            const assetsFromUi = included.map((m: any) => {
+            const assetsFromUi = (await Promise.all(included.map(async (m: any) => {
               const image_uri = toStaticUri(m.serverFilePath || m.url);
               if (!image_uri) return null;
               const mid = String(m.id || m.media_id);
               const serverPath = toServerWebPath(m.serverFilePath || m.url);
               const mediaType = classifyMediaType(m);
+              const audioDurationSeconds = mediaType === 'audio' ? await getMediaDurationSeconds(m) : null;
               if (serverPath) beforeByMediaIdServerPath[mid] = serverPath;
-              return { media_id: mid, image_uri, media_type: mediaType || undefined };
-            }).filter(Boolean) as { media_id: string; image_uri: string; media_type?: 'image' | 'video' | 'audio' }[];
+              return {
+                media_id: mid,
+                image_uri,
+                media_type: mediaType || undefined,
+                ...(audioDurationSeconds && audioDurationSeconds > 0 ? { audio_duration_seconds: audioDurationSeconds } : {}),
+              };
+            }))).filter(Boolean) as { media_id: string; image_uri: string; media_type?: 'image' | 'video' | 'audio'; audio_duration_seconds?: number }[];
 
             if (assetsFromUi.length > 0) {
               const prevCount = datasetAssets.length;
@@ -4067,6 +4128,8 @@ export default function WorkflowPage() {
             friendly = 'Lip-sync provider error. Please try again.';
           }
           try { alert(friendly); } catch {}
+          setStepExecutionErrors(prev => ({ ...prev, [stepId]: friendly }));
+          setWorkflowError(friendly);
           setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
           setNodeStatusForStep(stepId, 'error');
           return;
@@ -4332,6 +4395,7 @@ export default function WorkflowPage() {
         setWorkflowStoreSteps(nextSteps);
         
         setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
+        setStepExecutionErrors(prev => ({ ...prev, [stepId]: null }));
         setCompletedSteps(prev => new Set(prev).add(stepId));
         // Node status already updated by SSE events in usePlanV2Execution
 
@@ -4459,6 +4523,9 @@ export default function WorkflowPage() {
         return;
       } catch (error: any) {
         console.error(`[handleActionClick] PlanV2 execution error for step ${stepId}:`, error);
+        const errMsg = error instanceof Error ? error.message : String(error || 'Failed to execute step');
+        setStepExecutionErrors(prev => ({ ...prev, [stepId]: errMsg }));
+        setWorkflowError(errMsg);
         setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
         setNodeStatusForStep(stepId, 'error');
         // Do not fall back to legacy heuristics; surface error and exit
@@ -4467,6 +4534,9 @@ export default function WorkflowPage() {
     }
     } catch (preflightError: any) {
       console.error(`[handleActionClick] Pre-execution error for step ${stepId}:`, preflightError);
+      const errMsg = preflightError instanceof Error ? preflightError.message : String(preflightError || 'Failed to prepare step execution');
+      setStepExecutionErrors(prev => ({ ...prev, [stepId]: errMsg }));
+      setWorkflowError(errMsg);
       setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
       setNodeStatusForStep(stepId, 'error');
       return;
@@ -5690,7 +5760,7 @@ export default function WorkflowPage() {
                       validationError={validationErrors[step.id]}
                       isStepDisabledByUpload={disabledStepIds.has(step.id)}
                       isActionLoading={!!uploadingStates[step.id]}
-                      actionError={uploadErrors[step.id] || null}
+                      actionError={stepExecutionErrors[step.id] || uploadErrors[step.id] || null}
                       executionStatus={stepExecutionStatus[step.id] || null}
                       hoveredPromptIndex={selectedStepId === step.id ? hoveredPromptIndex : null}
                     />
@@ -5730,7 +5800,7 @@ export default function WorkflowPage() {
                     validationError={validationErrors[selectedStep.id]}
                     isStepDisabledByUpload={disabledStepIds.has(selectedStep.id)}
                     isActionLoading={!!uploadingStates[selectedStep.id]}
-                    actionError={uploadErrors[selectedStep.id] || null}
+                    actionError={stepExecutionErrors[selectedStep.id] || uploadErrors[selectedStep.id] || null}
                     executionStatus={stepExecutionStatus[selectedStep.id] || null}
                     hidePreview={true}
                     hoveredPromptIndex={hoveredPromptIndex}

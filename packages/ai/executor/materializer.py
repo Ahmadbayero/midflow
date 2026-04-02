@@ -7,6 +7,7 @@ import uuid
 import re
 import hashlib
 import math
+import subprocess
 from datetime import datetime, timezone
 
 from PIL import Image
@@ -1348,17 +1349,84 @@ def execute_plan_v2_dag(
         except Exception:
             return None
 
-    def _estimate_video_credits_for_args(args: Dict[str, Any]) -> int:
-        """Estimate credits for a video.gen.* tool call based on duration.
+    def _probe_media_duration_seconds(media_ref: Any) -> Optional[float]:
+        """Best-effort ffprobe duration lookup for local or remote-backed media."""
+        try:
+            raw_ref = str(media_ref or "").strip()
+            if not raw_ref:
+                return None
 
-        - Reads duration hints from advanced options (step_input_values) and
-          any explicit "options" provided on the tool/items.
-        - Prefers explicit duration from advanced settings when present.
-        - When absent, falls back to a model-specific default duration from
-          Replicate's schema metadata (per-model), before finally using a
-          conservative universal fallback.
-        - Charges 8 credits per second of requested video across all items.
-        """
+            local_path: Optional[str] = None
+            try:
+                resolved = resolve_uri_to_path(raw_ref)
+                if isinstance(resolved, str) and resolved and not resolved.startswith("http"):
+                    local_path = resolved
+            except Exception:
+                local_path = None
+
+            if not local_path:
+                try:
+                    suffix = os.path.splitext(raw_ref.split("?", 1)[0])[1] or ".bin"
+                    local_path = ensure_local_path(raw_ref, suffix=suffix)
+                except Exception:
+                    local_path = raw_ref
+
+            if not isinstance(local_path, str) or not local_path or local_path.startswith("http"):
+                return None
+
+            cmd = [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                local_path,
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                logger.warning(
+                    "[Materializer] ffprobe duration probe failed for %s: %s",
+                    local_path,
+                    (result.stderr or result.stdout or "")[:200],
+                )
+                return None
+
+            out = (result.stdout or "").strip()
+            if not out:
+                return None
+
+            seconds = float(out)
+            if not math.isfinite(seconds) or seconds <= 0:
+                return None
+            return seconds
+        except FileNotFoundError:
+            logger.warning("[Materializer] ffprobe not available; cannot probe media duration")
+            return None
+        except Exception:
+            logger.exception("[Materializer] Unexpected error while probing media duration")
+            return None
+
+    def _infer_media_duration_seconds(value: Any) -> Optional[float]:
+        try:
+            if not isinstance(value, dict):
+                return None
+            for key in ("audio_duration_seconds", "audio_duration"):
+                secs = _coerce_seconds_value(value.get(key))
+                if secs is not None:
+                    return secs
+            for key in ("audio_uri", "audio_path", "video_uri", "video_path"):
+                media_ref = value.get(key)
+                secs = _probe_media_duration_seconds(media_ref)
+                if secs is not None:
+                    return secs
+            return None
+        except Exception:
+            return None
+
+    def _estimate_video_credits_for_args(args: Dict[str, Any]) -> int:
+        """Estimate credits for a video.gen.* tool call based on duration."""
         try:
             if not isinstance(args, dict):
                 return 0
@@ -1368,9 +1436,6 @@ def execute_plan_v2_dag(
             if not isinstance(base_opts, dict):
                 base_opts = {}
 
-            # Merge step-level advanced options into base_opts so that
-            # duration controls coming from the workflow UI are visible even
-            # if they weren't explicitly bound into the tool params.
             try:
                 adv_opts = _build_step_advanced_options()
                 if adv_opts:
@@ -1392,10 +1457,12 @@ def execute_plan_v2_dag(
                 return None
 
             total_seconds = 0.0
-            # Model-aware default duration (seconds) when no explicit value
-            # is present in options. This lets Veo/Wan/Sora, etc. each use
-            # their own schema defaults instead of a single global value.
             default_model_secs = _get_default_video_duration_for_model(args)
+            try:
+                model_base = str(args.get("model_id") or "").split(":", 1)[0].strip().lower()
+            except Exception:
+                model_base = ""
+
             if isinstance(items, list) and items:
                 for it in items:
                     it_opts = {}
@@ -1411,10 +1478,20 @@ def execute_plan_v2_dag(
                         pass
                     secs = _extract_secs(merged)
                     if secs is None:
+                        if model_base in {"veed/fabric-1.0", "sync/lipsync-2-pro", "kwaivgi/kling-lip-sync"}:
+                            secs = _infer_media_duration_seconds(it if isinstance(it, dict) else {})
+                        elif isinstance(it, dict) and any(k in it for k in ("audio_uri", "audio_path", "video_uri", "video_path")):
+                            secs = _infer_media_duration_seconds(it)
+                    if secs is None:
                         secs = default_model_secs if default_model_secs is not None else 5.0
                     total_seconds += max(secs, 1.0)
             else:
                 secs = _extract_secs(base_opts)
+                if secs is None:
+                    if model_base in {"veed/fabric-1.0", "sync/lipsync-2-pro", "kwaivgi/kling-lip-sync"}:
+                        secs = _infer_media_duration_seconds(args)
+                    elif any(k in args for k in ("audio_uri", "audio_path", "video_uri", "video_path")):
+                        secs = _infer_media_duration_seconds(args)
                 if secs is None:
                     secs = default_model_secs if default_model_secs is not None else 5.0
                 total_seconds += max(secs, 1.0)
@@ -1425,6 +1502,62 @@ def execute_plan_v2_dag(
             return int(math.ceil(total_seconds * float(credits_per_second)))
         except Exception:
             return 0
+
+    def _rewrite_image_generation_error_message(
+        raw_error: Any,
+        *,
+        provider_id_eff: Optional[str],
+        model_id_eff: Optional[str],
+        call_name: Optional[str],
+    ) -> str:
+        raw_msg = str(raw_error or "").strip()
+        msg = raw_msg or "Image generation failed. Please try again with different inputs."
+        try:
+            lm = raw_msg.lower()
+            if isinstance(call_name, str) and call_name.startswith("image.gen."):
+                if (
+                    "replicateerror" in lm
+                    and (
+                        "status: 503" in lm
+                        or "503 service unavailable" in lm
+                        or "service unavailable" in lm
+                        or "too busy" in lm
+                        or "busy" in lm
+                        or "temporarily unavailable" in lm
+                        or "overloaded" in lm
+                    )
+                ):
+                    prov = (
+                        str(provider_id_eff or "replicate").strip().lower()
+                        if provider_id_eff
+                        else "replicate"
+                    )
+                    backup = None
+                    try:
+                        if isinstance(model_id_eff, str) and model_id_eff:
+                            backup = get_atlascloud_equivalent(prov, model_id_eff, call_name)
+                    except Exception:
+                        backup = None
+                    if backup is None:
+                        msg = (
+                            "The selected image generation model is temporarily unavailable from the provider, "
+                            "and the same model is not available on our backup provider. "
+                            "Please choose a different model and try again."
+                        )
+                    else:
+                        msg = (
+                            "The selected image generation model is temporarily unavailable from the current provider. "
+                            "You can switch to the AtlasCloud provider for an equivalent model, or choose a different "
+                            "model and try again later."
+                        )
+                elif "flagged as sensitive" in lm or "(e005" in lm:
+                    msg = (
+                        "The image provider flagged this request as sensitive and could not generate an image. "
+                        "Please try different images or adjust your prompt."
+                    )
+        except Exception:
+            return msg
+        return msg
 
     # -------------------------------------------------------------------------
     # TTS Credit Calculation
@@ -3309,6 +3442,9 @@ def execute_plan_v2_dag(
                 media_type = row.get("media_type")
                 if isinstance(media_type, str) and media_type.strip():
                     item_ctx["media_type"] = media_type.strip().lower()
+                audio_duration_seconds = _coerce_seconds_value(row.get("audio_duration_seconds"))
+                if audio_duration_seconds is not None:
+                    item_ctx["audio_duration_seconds"] = audio_duration_seconds
                 # Add mask_uris if available
                 mask_uris = verified_masks.get(mid) or []
                 if mask_uris:
@@ -3594,6 +3730,9 @@ def execute_plan_v2_dag(
                         media_type = row.get("media_type")
                         if isinstance(media_type, str) and media_type.strip():
                             item_ctx["media_type"] = media_type.strip().lower()
+                        audio_duration_seconds = _coerce_seconds_value(row.get("audio_duration_seconds"))
+                        if audio_duration_seconds is not None:
+                            item_ctx["audio_duration_seconds"] = audio_duration_seconds
                         synth.append(item_ctx)
                     if synth:
                         parent_iters = synth
@@ -3800,14 +3939,12 @@ def execute_plan_v2_dag(
                                 collected.extend(error_arts)
                             except Exception as e:
                                 raw_msg = str(e) if e is not None else ""
-                                msg = raw_msg.strip() or "Image generation failed. Please try again with different inputs."
-                                try:
-                                    if isinstance(call_name, str):
-                                        lm = raw_msg.lower()
-                                        if "flagged as sensitive" in lm or "(e005" in lm:
-                                            msg = "The image provider flagged this request as sensitive and could not generate an image. Please try different images or adjust your prompt."
-                                except Exception:
-                                    pass
+                                msg = _rewrite_image_generation_error_message(
+                                    raw_msg,
+                                    provider_id_eff=provider_id_eff,
+                                    model_id_eff=model_id_eff,
+                                    call_name=call_name,
+                                )
                                 err_art = {
                                     "type": "ui/error",
                                     "uri": "",
@@ -4015,7 +4152,12 @@ def execute_plan_v2_dag(
                                 collected.extend(error_arts)
                             except Exception as e:
                                 raw_msg = str(e) if e is not None else ""
-                                msg = raw_msg.strip() or "Image generation failed. Please try again with different inputs."
+                                msg = _rewrite_image_generation_error_message(
+                                    raw_msg,
+                                    provider_id_eff=provider_id_eff,
+                                    model_id_eff=model_id_eff,
+                                    call_name=call_name,
+                                )
                                 err_art = {
                                     "type": "ui/error",
                                     "uri": "",
@@ -4545,6 +4687,19 @@ def execute_plan_v2_dag(
                                 and not lipsync_pair_used
                             ):
                                 try:
+                                    audio_duration_seconds_ls: Optional[float] = None
+                                    try:
+                                        for pit in parent_iters:
+                                            if not isinstance(pit, dict):
+                                                continue
+                                            pit_uri = pit.get("asset_uri")
+                                            pit_type = str(pit.get("media_type") or "").strip().lower()
+                                            if pit_uri == lipsync_audio_uri or pit_type == "audio":
+                                                audio_duration_seconds_ls = _coerce_seconds_value(pit.get("audio_duration_seconds"))
+                                                if audio_duration_seconds_ls is not None:
+                                                    break
+                                    except Exception:
+                                        audio_duration_seconds_ls = None
                                     items_val = args_i.get("items")
                                     first_item_ls: Dict[str, Any]
                                     if isinstance(items_val, list) and items_val and isinstance(items_val[0], dict):
@@ -4566,6 +4721,8 @@ def execute_plan_v2_dag(
                                         first_item_ls.pop("image_uri", None)
                                         first_item_ls["video_uri"] = lipsync_media_uri
                                     first_item_ls["audio_uri"] = lipsync_audio_uri
+                                    if audio_duration_seconds_ls is not None:
+                                        first_item_ls["audio_duration_seconds"] = audio_duration_seconds_ls
                                     first_item_ls["output_uri"] = out_uri_ls
                                     args_i["items"] = [first_item_ls]
                                     if "output_uri" in args_i:
@@ -4927,53 +5084,12 @@ def execute_plan_v2_dag(
                             collected.extend(arts)
                         except Exception as e:
                             raw_msg = str(e) if e is not None else ""
-                            msg = raw_msg.strip() or "Image generation failed. Please try again with different inputs."
-                            try:
-                                if isinstance(call_name, str) and call_name.startswith("image.gen."):
-                                    lm = raw_msg.lower()
-                                    # Replicate 503 / Service Unavailable  model temporarily down.
-                                    if "replicateerror" in lm and (
-                                        "status: 503" in lm
-                                        or "503 service unavailable" in lm
-                                        or "service unavailable" in lm
-                                    ):
-                                        prov = (
-                                            str(provider_id_eff or "replicate").strip().lower()
-                                            if provider_id_eff
-                                            else "replicate"
-                                        )
-                                        backup = None
-                                        try:
-                                            if isinstance(model_id_eff, str) and model_id_eff:
-                                                backup = get_atlascloud_equivalent(prov, model_id_eff, call_name)
-                                        except Exception:
-                                            backup = None
-                                        if backup is None:
-                                            msg = (
-                                                "The selected image generation model is temporarily unavailable from the provider, "
-                                                "and the same model is not available on our backup provider. "
-                                                "Please choose a different model and try again."
-                                            )
-                                        else:
-                                            msg = (
-                                                "The selected image generation model is temporarily unavailable from the current provider. "
-                                                "You can switch to the AtlasCloud provider for an equivalent model, or choose a different "
-                                                "model and try again later."
-                                            )
-                                    elif "flagged as sensitive" in lm or "(e005" in lm:
-                                        msg = (
-                                            "The image provider flagged this request as sensitive and could not generate an image. "
-                                            "Please try different images or adjust your prompt."
-                                        )
-                                else:
-                                    lm = raw_msg.lower()
-                                    if "flagged as sensitive" in lm or "(e005" in lm:
-                                        msg = (
-                                            "The image provider flagged this request as sensitive and could not generate an image. "
-                                            "Please try different images or adjust your prompt."
-                                        )
-                            except Exception:
-                                pass
+                            msg = _rewrite_image_generation_error_message(
+                                raw_msg,
+                                provider_id_eff=provider_id_eff,
+                                model_id_eff=model_id_eff,
+                                call_name=call_name,
+                            )
                             err_art = {
                                 "type": "ui/error",
                                 "uri": "",

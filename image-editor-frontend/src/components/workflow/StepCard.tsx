@@ -1353,10 +1353,16 @@ export function StepCard({
   };
 
   const renderActionDock = (content: React.ReactNode, renderFixedDock?: boolean): React.ReactElement => {
+    const actionErrorMessage = typeof _actionError === 'string' ? _actionError.trim() : '';
     return (
       <>
         {/* Original button position - tracked by IntersectionObserver */}
-        <div ref={actionButtonRef} className="mt-4 flex-shrink-0">{content}</div>
+        <div ref={actionButtonRef} className="mt-4 flex-shrink-0">
+          {content}
+          {executionStatus === 'error' && actionErrorMessage && (
+            <p className="mt-2 text-xs text-red-400">{actionErrorMessage}</p>
+          )}
+        </div>
         
         {/* Fixed dock at bottom of viewport when button scrolls out of view */}
         {renderFixedDock && isButtonOutOfView && mounted && actionDockBounds && createPortal(
@@ -1376,6 +1382,9 @@ export function StepCard({
               }}
             >
               {content}
+              {executionStatus === 'error' && actionErrorMessage && (
+                <p className="mt-2 text-xs text-red-400">{actionErrorMessage}</p>
+              )}
             </div>
           </div>,
           document.body

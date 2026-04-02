@@ -188,6 +188,7 @@ class DatasetAsset(BaseModel):
     media_id: str
     image_uri: str
     media_type: Optional[str] = None
+    audio_duration_seconds: Optional[float] = None
     # Optional per-asset metadata used by downstream executors. For sequential
     # text-to-image regenerate flows, this carries the original prompt index
     # so the materializer can select the correct prompt line.

@@ -199,6 +199,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     pointerEvents: 'none',
   });
   const [isLoading, setIsLoading] = useState(false);
+  const [isSelectionProcessing, setIsSelectionProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cropPreset, setCropPreset] = useState<CropPreset>('freeform');
   const [showCropOptions, setShowCropOptions] = useState(activeToolProp === 'crop');
@@ -2471,6 +2472,10 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     }
   };
 
+  const handleSelectionProcessingChange = useCallback((processing: boolean) => {
+    setIsSelectionProcessing(processing);
+  }, []);
+
   const handleClearSelections = () => {
     if (currentMedia?.id) {
       clearSelectionsForMedia(currentMedia.id);
@@ -2553,7 +2558,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
               </div>
             )}
             <div ref={canvasContainerRef} className="relative flex-1 w-full min-h-0 overflow-hidden rounded-xl m-2" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
-              {isLoading && (
+              {(isLoading || isSelectionProcessing) && (
                 <div className="absolute inset-0 backdrop-blur-sm flex flex-col items-center justify-center z-50 rounded-xl" style={{ background: 'var(--editor-overlay)' }}>
                   <div className="text-2xl font-semibold" style={{ color: 'var(--editor-accent-text)' }}>Processing...</div>
                   <div className="mt-2" style={{ color: 'rgba(255,255,255,0.8)' }}>This may take a moment.</div>
@@ -2598,6 +2603,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                       stepId={currentStepId}
                       abortSignal={abortControllerRef.current?.signal || undefined}
                       showOverlays={showOverlays}
+                      onSelectionProcessingChange={handleSelectionProcessingChange}
                     />
                     {isCropToolActive && cropRect && cropImageSize.width > 0 && cropImageSize.height > 0 && (
                       <CropOverlay

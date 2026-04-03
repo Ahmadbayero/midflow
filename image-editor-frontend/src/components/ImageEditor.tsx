@@ -20,6 +20,7 @@ interface ImageEditorProps {
   stepId?: string;
   abortSignal?: AbortSignal;
   showOverlays?: boolean; // When false, hide masks/selection overlays (preview-only)
+  onSelectionProcessingChange?: (isProcessing: boolean) => void;
 }
 
 const ImageEditor: React.FC<ImageEditorProps> = (props) => {
@@ -42,6 +43,7 @@ const ImageEditor: React.FC<ImageEditorProps> = (props) => {
         workflowId={props.workflowId}
         stepId={props.stepId}
         abortSignal={props.abortSignal}
+        onSelectionProcessingChange={props.onSelectionProcessingChange}
         disabled={false}
       />
     </div>

@@ -50,6 +50,7 @@ interface ModernCanvasProps {
   stepId?: string;
   abortSignal?: AbortSignal;
   showOverlays?: boolean; // When false, hide masks/selection overlays and disable interactions
+  onSelectionProcessingChange?: (isProcessing: boolean) => void;
 
 }
 
@@ -76,6 +77,7 @@ function ModernCanvas({
   stepId,
   abortSignal,
   showOverlays = true,
+  onSelectionProcessingChange,
 }: ModernCanvasProps) {
   // Canvas and media references
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -685,7 +687,9 @@ function ModernCanvas({
         
         if (!selectionHasMask && onMaskDataFetched) {
           console.log(`[ObjectTool] Selection ${clickedSelection.id} has no mask, fetching mask`);
-          fetchAndApplyMaskForSelection(mediaFile, clickedSelection, onMaskDataFetched, workflowId, stepId, abortSignal);
+          onSelectionProcessingChange?.(true);
+          void fetchAndApplyMaskForSelection(mediaFile, clickedSelection, onMaskDataFetched, workflowId, stepId, abortSignal)
+            .finally(() => onSelectionProcessingChange?.(false));
         } else if (selectionHasMask) {
           console.log(`[ObjectTool] Selection ${clickedSelection.id} already has a mask, ignoring click`);
           // Selection already has a mask, do nothing
@@ -918,25 +922,27 @@ function ModernCanvas({
         // No video frame capture needed for images
         
         // Use segmentation utility to handle object detection
-        await segmentObject(
-          mediaFile,
-          box,
-          // For temporary selection: avoid persisting to store to prevent stale entries on abort
-          (_tempSelection) => {
-            // Intentionally no-op for temp selection
-          }, 
-          // For final selection: persist once
-          (finalSelection) => {
-            onSelectionCreated(finalSelection);
-          },
-          { x: imgX, y: imgY },
-          imgWidth,
-          imgHeight,
-          onSelectionClick,  // Pass the selection click handler to make selection active immediately
-          workflowId,
-          stepId,
-          abortSignal
-        );
+        onSelectionProcessingChange?.(true);
+        try {
+          await segmentObject(
+            mediaFile,
+            box,
+            (_tempSelection) => {
+            }, 
+            (finalSelection) => {
+              onSelectionCreated(finalSelection);
+            },
+            { x: imgX, y: imgY },
+            imgWidth,
+            imgHeight,
+            onSelectionClick,
+            workflowId,
+            stepId,
+            abortSignal
+          );
+        } finally {
+          onSelectionProcessingChange?.(false);
+        }
       } else if (activeTool === 'rectangle') {
         // Create a basic rectangle selection without a mask
         console.log(`[RectangleTool] Creating new rectangle selection`);

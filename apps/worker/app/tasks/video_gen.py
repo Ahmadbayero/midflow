@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import shutil
 import re
+from urllib.parse import urlparse
 
 import requests
 
@@ -17,6 +18,42 @@ from ai.utils.image_loader import ensure_local_path
 from ai.utils.image_loader import resolve_supabase_url
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_image_suffix(path_or_url: Optional[str], default: str = ".png") -> str:
+    try:
+        raw = str(path_or_url or "")
+        if not raw:
+            return default
+        if raw.startswith("http://") or raw.startswith("https://"):
+            raw = urlparse(raw).path or ""
+        ext = os.path.splitext(raw)[1].lower().strip()
+        if ext in {".png", ".PNG", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}:
+            return ext
+    except Exception:
+        pass
+    return default
+
+
+def _should_preserve_remote_image_urls(provider_id: Optional[str], model_id: Optional[str]) -> bool:
+    prov = str(provider_id or "").strip().lower()
+    base_model = str(model_id or "").strip().split(":", 1)[0]
+    return prov == "replicate" and base_model == "wan-video/wan-2.6-i2v"
+
+
+def _resolve_video_image_input(
+    raw_path: Optional[str],
+    *,
+    provider_id: Optional[str],
+    model_id: Optional[str],
+) -> str:
+    resolved = _to_abs(raw_path)
+    if _should_preserve_remote_image_urls(provider_id, model_id) and isinstance(resolved, str):
+        if resolved.startswith("/storage/v1/") or resolved.startswith("storage/v1/"):
+            return resolve_supabase_url(resolved) or resolved
+        if resolved.startswith("http://") or resolved.startswith("https://"):
+            return resolved
+    return ensure_local_path(resolved, suffix=_safe_image_suffix(raw_path))
 
 
 def _probe_video_size(path: str) -> Tuple[Optional[int], Optional[int]]:
@@ -347,9 +384,10 @@ def video_gen_video_lipsync_batch_task(
             image_path = None
             if raw_image:
                 try:
-                    image_path = ensure_local_path(
-                        _to_abs(raw_image),
-                        suffix=os.path.splitext(str(raw_image))[1] or ".png",
+                    image_path = _resolve_video_image_input(
+                        raw_image,
+                        provider_id=provider_id,
+                        model_id=model_id,
                     )
                 except Exception:
                     image_path = _to_abs(raw_image)
@@ -480,9 +518,10 @@ def video_gen_video_to_video_batch_task(
 
             # Resolve image path; allow remote/Supabase URLs via ensure_local_path.
             try:
-                image_path = ensure_local_path(
-                    _to_abs(raw_image),
-                    suffix=os.path.splitext(str(raw_image))[1] or ".png",
+                image_path = _resolve_video_image_input(
+                    raw_image,
+                    provider_id=provider_id,
+                    model_id=model_id,
                 )
             except Exception:
                 image_path = _to_abs(raw_image)
@@ -606,8 +645,11 @@ def video_gen_image_to_video_batch_task(
                 # when necessary via ensure_local_path. Local static paths still go
                 # through _to_abs first.
                 try:
-                    init_path = _to_abs(init_raw)
-                    init_path = ensure_local_path(init_path, suffix=os.path.splitext(str(init_raw))[1] or ".png")
+                    init_path = _resolve_video_image_input(
+                        init_raw,
+                        provider_id=provider_id,
+                        model_id=model_id,
+                    )
                 except Exception:
                     # Best-effort: fall back to raw path resolution; generate_image_to_video
                     # will surface a clearer error if it cannot be opened.
@@ -623,8 +665,11 @@ def video_gen_image_to_video_batch_task(
                         end_path = resolve_supabase_url(end_path) or end_path
                 else:
                     try:
-                        end_path = _to_abs(end_raw)
-                        end_path = ensure_local_path(end_path, suffix=os.path.splitext(str(end_raw))[1] or ".png")
+                        end_path = _resolve_video_image_input(
+                            end_raw,
+                            provider_id=provider_id,
+                            model_id=model_id,
+                        )
                     except Exception:
                         end_path = _to_abs(end_raw)
             else:
@@ -640,25 +685,52 @@ def video_gen_image_to_video_batch_task(
                         if not isinstance(r, str) or not r:
                             continue
                         try:
-                            p = _to_abs(r)
-                            p = ensure_local_path(p, suffix=os.path.splitext(str(r))[1] or ".png")
+                            p = _resolve_video_image_input(
+                                r,
+                                provider_id=provider_id,
+                                model_id=model_id,
+                            )
                         except Exception:
                             p = _to_abs(r)
                         extra_paths.append(p)
             except Exception:
                 extra_paths = []
 
+            reference_video_raw = it.get("reference_video_path") or it.get("reference_video_uri")
+            if reference_video_raw:
+                if prov == "atlascloud":
+                    reference_video_path = _to_abs(reference_video_raw)
+                    if isinstance(reference_video_path, str) and (
+                        reference_video_path.startswith("/storage/v1/") or reference_video_path.startswith("storage/v1/")
+                    ):
+                        reference_video_path = resolve_supabase_url(reference_video_path) or reference_video_path
+                else:
+                    try:
+                        reference_video_path = _to_abs(reference_video_raw)
+                        reference_video_path = ensure_local_path(
+                            reference_video_path,
+                            suffix=os.path.splitext(str(reference_video_raw))[1] or ".mp4",
+                        )
+                    except Exception:
+                        reference_video_path = _to_abs(reference_video_raw)
+            else:
+                reference_video_path = None
+
             it_prompt = (it.get("prompt") or prompt or "").strip()
             it_options = it.get("options") or options or {}
 
-            res = generate_image_to_video_result(
-                model_id=model_id,
-                init_image_path=init_path,
-                end_image_path=end_path,
-                prompt=it_prompt or None,
-                options=it_options,
-                extra_image_paths=extra_paths or None,
-            )
+            gen_kwargs: Dict[str, Any] = {
+                "model_id": model_id,
+                "init_image_path": init_path,
+                "end_image_path": end_path,
+                "prompt": it_prompt or None,
+                "options": it_options,
+                "extra_image_paths": extra_paths or None,
+            }
+            if reference_video_path and prov == "replicate":
+                gen_kwargs["reference_video_path"] = reference_video_path
+
+            res = generate_image_to_video_result(**gen_kwargs)
             data = res.get("bytes") if isinstance(res, dict) else None
             url = res.get("url") if isinstance(res, dict) else None
 
@@ -801,9 +873,10 @@ def video_gen_image_to_video_sequential_task(
             init_img_raw = it.get("init_image_path") or it.get("init_image_uri") or it.get("image_path")
             if init_img_raw:
                 try:
-                    init_img_path = ensure_local_path(
-                        _to_abs(init_img_raw),
-                        suffix=os.path.splitext(str(init_img_raw))[1] or ".png",
+                    init_img_path = _resolve_video_image_input(
+                        init_img_raw,
+                        provider_id=provider_id,
+                        model_id=model_id,
                     )
                 except Exception:
                     init_img_path = _to_abs(init_img_raw)

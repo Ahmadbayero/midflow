@@ -33,6 +33,7 @@ class WorkflowStep(BaseModel):
     media_source_step_id: Optional[str] = Field(None, description="ID of the step from which media should be sourced for this editor step (e.g., an earlier upload step).")
     allowed_file_types: Optional[List[str]] = Field(None, description="Specifies the allowed file types for an upload step (e.g., ['image', 'video']).")
     max_files: Optional[int] = Field(None, description="Specifies the maximum number of files allowed for an upload step.")
+    advanced_defaults: Optional[Dict[str, Any]] = Field(None, description="Optional seeded defaults for advanced model controls and per-step toggles.")
     supports_manual_mask_creation: Optional[bool] = Field(None, description="If true, this step supports both auto-generation and manual mask creation, showing two buttons to let the user choose.")
 
 

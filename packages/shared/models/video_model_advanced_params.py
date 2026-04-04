@@ -120,10 +120,10 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
         },
     ],
 
-    # wan-video/wan-2.5-t2v (Replicate)
+    # wan-video/wan-2.6-t2v (Replicate)
     # Prompt is basic. Advanced controls: seed, size, audio, duration,
-    # negative_prompt, enable_prompt_expansion.
-    "wan-video/wan-2.5-t2v": [
+    # negative_prompt, enable_prompt_expansion, shot_type, generate_audio.
+    "wan-video/wan-2.6-t2v": [
         {
             "key": "seed",
             "type": "integer",
@@ -134,12 +134,16 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "type": "string",
             "description": "Video resolution and aspect ratio.",
             "enum": [
-                "832*480",
-                "480*832",
                 "1280*720",
                 "720*1280",
+                "960*960",
+                "1088*832",
+                "832*1088",
                 "1920*1080",
                 "1080*1920",
+                "1440*1440",
+                "1632*1248",
+                "1248*1632",
             ],
             "default": "1280*720",
         },
@@ -155,7 +159,7 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "key": "duration",
             "type": "integer",
             "description": "Duration of the generated video in seconds.",
-            "enum": [5, 10],
+            "enum": [5, 10, 15],
             "default": 5,
         },
         {
@@ -170,12 +174,25 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "description": "Enable the prompt optimizer.",
             "default": True,
         },
+        {
+            "key": "shot_type",
+            "type": "string",
+            "description": "Generate single-shot or multi-shot video planning.",
+            "enum": ["multi", "single"],
+            "default": "multi",
+        },
+        {
+            "key": "generate_audio",
+            "type": "boolean",
+            "description": "Whether to automatically add audio to the generated video.",
+            "default": True,
+        },
     ],
 
-    # wan-video/wan-2.5-i2v (Replicate)
+    # wan-video/wan-2.6-i2v (Replicate)
     # image and prompt are basic. Advanced controls are similar to the
     # text-to-video variant with explicit resolution.
-    "wan-video/wan-2.5-i2v": [
+    "wan-video/wan-2.6-i2v": [
         {
             "key": "seed",
             "type": "integer",
@@ -193,7 +210,7 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "key": "duration",
             "type": "integer",
             "description": "Duration of the generated video in seconds.",
-            "enum": [5, 10],
+            "enum": [5, 10, 15],
             "default": 5,
         },
         {
@@ -215,95 +232,17 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "description": "Enable the prompt optimizer.",
             "default": True,
         },
-    ],
-
-    # wan-video/wan-2.5-t2v-fast (Replicate)
-    "wan-video/wan-2.5-t2v-fast": [
         {
-            "key": "seed",
-            "type": "integer",
-            "description": "Random seed for reproducible generation.",
-        },
-        {
-            "key": "size",
+            "key": "shot_type",
             "type": "string",
-            "description": "Video resolution and aspect ratio.",
-            "enum": [
-                "1280*720",
-                "720*1280",
-                "1920*1080",
-                "1080*1920",
-            ],
-            "default": "1280*720",
+            "description": "Generate single-shot or multi-shot video planning.",
+            "enum": ["multi", "single"],
+            "default": "multi",
         },
         {
-            "key": "audio",
-            "type": "string",
-            "description": (
-                "Optional audio file (wav/mp3, 3-30s, ≤15MB) for voice or "
-                "music synchronization."
-            ),
-        },
-        {
-            "key": "duration",
-            "type": "integer",
-            "description": "Duration of the generated video in seconds.",
-            "enum": [5, 10],
-            "default": 5,
-        },
-        {
-            "key": "negative_prompt",
-            "type": "string",
-            "description": "Negative prompt to avoid certain elements.",
-            "default": "",
-        },
-        {
-            "key": "enable_prompt_expansion",
+            "key": "generate_audio",
             "type": "boolean",
-            "description": "Enable the prompt optimizer.",
-            "default": True,
-        },
-    ],
-
-    # wan-video/wan-2.5-i2v-fast (Replicate)
-    "wan-video/wan-2.5-i2v-fast": [
-        {
-            "key": "seed",
-            "type": "integer",
-            "description": "Random seed for reproducible generation.",
-        },
-        {
-            "key": "audio",
-            "type": "string",
-            "description": (
-                "Optional audio file (wav/mp3, 3-30s, ≤15MB) for voice or "
-                "music synchronization."
-            ),
-        },
-        {
-            "key": "duration",
-            "type": "integer",
-            "description": "Duration of the generated video in seconds.",
-            "enum": [5, 10],
-            "default": 5,
-        },
-        {
-            "key": "resolution",
-            "type": "string",
-            "description": "Video resolution.",
-            "enum": ["720p", "1080p"],
-            "default": "720p",
-        },
-        {
-            "key": "negative_prompt",
-            "type": "string",
-            "description": "Negative prompt to avoid certain elements.",
-            "default": "",
-        },
-        {
-            "key": "enable_prompt_expansion",
-            "type": "boolean",
-            "description": "Enable the prompt optimizer.",
+            "description": "Whether to automatically add audio to the generated video.",
             "default": True,
         },
     ],
@@ -1040,6 +979,85 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
                 "JSON array of shot definitions for multi-shot mode. Each shot: {\"prompt\": \"...\", \"duration\": N}. "
                 "Max 6 shots, min 1s per shot, total must equal duration."
             ),
+        },
+    ],
+
+    "kwaivgi/kling-v3-omni-video": [
+        {
+            "key": "mode",
+            "type": "string",
+            "description": "'standard' generates 720p, 'pro' generates 1080p.",
+            "enum": ["standard", "pro"],
+            "default": "pro",
+        },
+        {
+            "key": "duration",
+            "type": "integer",
+            "description": "Video duration in seconds (3-15). Ignored for video editing (base).",
+            "minimum": 3,
+            "maximum": 15,
+            "default": 5,
+        },
+        {
+            "key": "end_image",
+            "type": "string",
+            "description": (
+                "Last frame image. Requires start_image. Supports .jpg/.jpeg/.png, "
+                "max 10MB, min 300px."
+            ),
+        },
+        {
+            "key": "aspect_ratio",
+            "type": "string",
+            "description": "Aspect ratio. Required when not using start frame or video editing.",
+            "enum": ["16:9", "9:16", "1:1"],
+            "default": "16:9",
+        },
+        {
+            "key": "multi_prompt",
+            "type": "string",
+            "description": (
+                "JSON array of shot definitions for multi-shot mode. Each shot: {\"prompt\": \"...\", \"duration\": N}. "
+                "Max 6 shots, min duration 1s per shot, total must equal duration."
+            ),
+        },
+        {
+            "key": "generate_audio",
+            "type": "boolean",
+            "description": "Generate native audio. Mutually exclusive with reference video.",
+            "default": False,
+        },
+        {
+            "key": "reference_video",
+            "type": "string",
+            "description": (
+                "Reference video (.mp4/.mov). Duration 3-10s, resolution 720-2160px per side, "
+                "max 200MB."
+            ),
+        },
+        {
+            "key": "reference_images",
+            "type": "array",
+            "description": (
+                "Reference images for elements, scenes, or styles. Supports .jpg/.jpeg/.png. "
+                "Max 7 without video, 4 with video."
+            ),
+        },
+        {
+            "key": "keep_original_sound",
+            "type": "boolean",
+            "description": "Keep original sound from reference video.",
+            "default": True,
+        },
+        {
+            "key": "video_reference_type",
+            "type": "string",
+            "description": (
+                "How to use reference video: 'feature' for style/camera reference, "
+                "'base' for video editing."
+            ),
+            "enum": ["feature", "base"],
+            "default": "feature",
         },
     ],
 

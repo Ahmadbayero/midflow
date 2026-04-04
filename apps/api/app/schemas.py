@@ -280,6 +280,9 @@ class VideoGenItem(BaseModel):
     # Optional paths for image-conditioned video (image-to-video)
     init_image_path: Optional[str] = None
     end_image_path: Optional[str] = None
+    ref_image_uris: Optional[List[str]] = None
+    reference_video_path: Optional[str] = None
+    reference_video_uri: Optional[str] = None
     # Output video path (static:// or /static/ preferred)
     output_path: str
     # Optional per-item prompt and options (overrides global when provided)

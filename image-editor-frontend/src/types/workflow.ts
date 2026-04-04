@@ -35,6 +35,7 @@ export interface Step {
   media_source_step_id?: string; // ID of the step that provides the primary media input for this step
   allowed_file_types?: string[]; // Specifies the allowed file types for an upload step (e.g., ['image', 'video'])
   max_files?: number; // Specifies the maximum number of files allowed for an upload step
+  advanced_defaults?: Record<string, any>; // Additional seeded defaults used to initialize advanced model controls and toggles
   media?: any[]; // Optional list of media objects returned after execution
   show_masks?: boolean; // If false, UI will hide masks/overlays for this step
   supports_manual_mask_creation?: boolean; // If true, this step supports both auto-generation and manual mask creation

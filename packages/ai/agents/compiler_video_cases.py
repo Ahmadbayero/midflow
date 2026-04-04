@@ -638,7 +638,7 @@ def build_case_11a_generate_video_style_explainer(
     )
     video_params: Dict[str, Any] = dict(video_cfg.params or {})
     video_params.setdefault("provider_id", "replicate")
-    video_params.setdefault("model_id", "wan-video/wan-2.5-i2v-fast")
+    video_params.setdefault("model_id", "wan-video/wan-2.6-i2v")
     video_params.setdefault("prompt", "${run.intent}")
 
     video_items: List[Dict[str, Any]] = []
@@ -906,7 +906,7 @@ def build_case_11b_style_video_style(
     )
     video_params: Dict[str, Any] = dict(video_tool_cfg.params or {})
     video_params.setdefault("provider_id", "replicate")
-    video_params.setdefault("model_id", "wan-video/wan-2.5-i2v-fast")
+    video_params.setdefault("model_id", "wan-video/wan-2.6-i2v")
     video_params.setdefault("prompt", "${run.intent}")
 
     video_items: List[Dict[str, Any]] = []

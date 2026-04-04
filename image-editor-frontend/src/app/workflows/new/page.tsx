@@ -505,7 +505,7 @@ export default function NewWorkflowBuilderPage() {
           component_type: 'button_action',
           required_parameters: [
             { key: 'provider_id', label: 'Provider ID', default_value: providerId || 'replicate' },
-            { key: 'model_id', label: 'Model ID', default_value: 'wan-video/wan-2.5-i2v-fast' },
+            { key: 'model_id', label: 'Model ID', default_value: 'wan-video/wan-2.6-i2v' },
             { key: 'prompt', label: 'Prompt', default_value: prompt || '' },
           ],
           media_type: 'video',
@@ -555,7 +555,7 @@ export default function NewWorkflowBuilderPage() {
           component_type: 'button_action',
           required_parameters: [
             { key: 'provider_id', label: 'Provider ID', default_value: providerId || 'replicate' },
-            { key: 'model_id', label: 'Model ID', default_value: 'wan-video/wan-2.5-i2v-fast' },
+            { key: 'model_id', label: 'Model ID', default_value: 'wan-video/wan-2.6-i2v' },
             { key: 'prompt', label: 'Prompt', default_value: prompt || '' },
           ],
           media_type: 'video',

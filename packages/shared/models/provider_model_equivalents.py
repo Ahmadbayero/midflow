@@ -34,11 +34,9 @@ _REPLICATE_TO_ATLASCLOUD: Dict[ReplicateKey, ProviderKey] = {
         "atlascloud",
         "recraft-ai/recraft-crisp-upscale",
     ),
-    # Video: map Wan 2.5 Replicate models to Wan 2.6 on AtlasCloud
-    ("replicate", "wan-video/wan-2.5-t2v"): ("atlascloud", "alibaba/wan-2.6/text-to-video"),
-    ("replicate", "wan-video/wan-2.5-t2v-fast"): ("atlascloud", "alibaba/wan-2.6/text-to-video"),
-    ("replicate", "wan-video/wan-2.5-i2v"): ("atlascloud", "alibaba/wan-2.6/image-to-video"),
-    ("replicate", "wan-video/wan-2.5-i2v-fast"): ("atlascloud", "alibaba/wan-2.6/image-to-video-flash"),
+    # Video: map Wan 2.6 Replicate models to Wan 2.6 on AtlasCloud
+    ("replicate", "wan-video/wan-2.6-t2v"): ("atlascloud", "alibaba/wan-2.6/text-to-video"),
+    ("replicate", "wan-video/wan-2.6-i2v"): ("atlascloud", "alibaba/wan-2.6/image-to-video"),
 
     # Other Video mappings
     ("replicate", "google/veo-3.1-fast"): ("atlascloud", "google/veo3.1-fast/text-to-video"),

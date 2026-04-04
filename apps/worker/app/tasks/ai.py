@@ -17,6 +17,7 @@ from ai.agents.workflow_arranger import (
     build_steps_from_configs,
     build_workflow_spec_from_configs,
 )
+from ai.agents.prompts_parameters_agent import enrich_prompt_parameters_for_workflow
 
 # Deterministic compiler (no LLM)
 from ai.agents.workflow_spec_compiler import build_plan_v2_from_spec
@@ -68,6 +69,15 @@ def create_workflow_task(task: str, chat_history: Optional[List[Dict[str, Any]]]
         
         if not step_configs:
             return {"success": False, "error": "Could not determine workflow components for the given task"}
+        
+        try:
+            enriched_step_configs = enrich_prompt_parameters_for_workflow(task, step_configs, model=llm_model)
+            if enriched_step_configs:
+                step_configs = enriched_step_configs
+            enriched_kinds = [s.get("kind") for s in step_configs]
+            print(f"[worker] create_workflow_task.prompt_params_enriched step_kinds={enriched_kinds}", flush=True)
+        except Exception as enrich_err:
+            print(f"[worker] create_workflow_task.prompt_params_failed: {enrich_err}", flush=True)
         
         # Step 2: Build Step objects from the configs (includes LLM-provided prompts/titles)
         steps_data = build_steps_from_configs(

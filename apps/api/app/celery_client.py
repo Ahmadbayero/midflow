@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 celery_app = Celery("selectiontool-api", broker=REDIS_URL, backend=REDIS_URL)
 
+_TASK_RECORDS_FALLBACK: Dict[str, Dict[str, Any]] = {}
+
 
 def record_task(
     task_id: str,
@@ -23,8 +25,6 @@ def record_task(
     workflow_id: Optional[str] = None,
     step_id: Optional[str] = None,
 ) -> None:
-    if not db_enabled():
-        return
     rec = {
         "id": task_id,
         "type": task_type,
@@ -41,60 +41,58 @@ def record_task(
             rec["workflow_id"] = workflow_id
         except (ValueError, AttributeError, TypeError):
             logger.warning(f"Skipping non-UUID workflow_id in task record: {workflow_id}")
+    _TASK_RECORDS_FALLBACK[task_id] = dict(rec)
     # Do not include step_id in tasks insert to avoid schema mismatches.
     # We keep step_id inside payload and use fallbacks when reading.
     try:
-        # Try insert; if schema lacks optional columns, retry without them
-        try:
-            db_insert("tasks", rec)
-        except Exception as e:
-            msg = str(e)
-            retried = False
-            # If step_id column doesn't exist, drop and retry once
-            if "step_id" in rec and ("PGRST204" in msg or "step_id" in msg):
-                try:
-                    rec_no_step = dict(rec)
-                    rec_no_step.pop("step_id", None)
-                    db_insert("tasks", rec_no_step)
-                    retried = True
-                    logger.warning(
-                        "Inserted task without step_id column due to schema: task_id=%s", task_id
-                    )
-                except Exception as e2:
-                    msg2 = str(e2)
-                    # If workflow_id column also missing, drop and retry once more
-                    if "workflow_id" in rec_no_step and ("PGRST204" in msg2 or "workflow_id" in msg2):
-                        try:
-                            rec_min = dict(rec_no_step)
-                            rec_min.pop("workflow_id", None)
-                            db_insert("tasks", rec_min)
-                            retried = True
-                            logger.warning(
-                                "Inserted task without step_id/workflow_id due to schema: task_id=%s",
-                                task_id,
-                            )
-                        except Exception:
-                            logger.warning(
-                                "Failed to record task %s in DB after retries: %s", task_id, e2
-                            )
-                    else:
+        if db_enabled():
+            try:
+                db_insert("tasks", rec)
+            except Exception as e:
+                msg = str(e)
+                retried = False
+                if "step_id" in rec and ("PGRST204" in msg or "step_id" in msg):
+                    try:
+                        rec_no_step = dict(rec)
+                        rec_no_step.pop("step_id", None)
+                        db_insert("tasks", rec_no_step)
+                        retried = True
+                        logger.warning(
+                            "Inserted task without step_id column due to schema: task_id=%s", task_id
+                        )
+                    except Exception as e2:
+                        msg2 = str(e2)
+                        if "workflow_id" in rec_no_step and ("PGRST204" in msg2 or "workflow_id" in msg2):
+                            try:
+                                rec_min = dict(rec_no_step)
+                                rec_min.pop("workflow_id", None)
+                                db_insert("tasks", rec_min)
+                                retried = True
+                                logger.warning(
+                                    "Inserted task without step_id/workflow_id due to schema: task_id=%s",
+                                    task_id,
+                                )
+                            except Exception:
+                                logger.warning(
+                                    "Failed to record task %s in DB after retries: %s", task_id, e2
+                                )
+                        else:
+                            logger.warning("Failed to record task %s in DB: %s", task_id, e2)
+                elif "workflow_id" in rec and ("PGRST204" in msg or "workflow_id" in msg):
+                    try:
+                        rec_no_wf = dict(rec)
+                        rec_no_wf.pop("workflow_id", None)
+                        db_insert("tasks", rec_no_wf)
+                        retried = True
+                        logger.warning(
+                            "Inserted task without workflow_id column due to schema: task_id=%s", task_id
+                        )
+                    except Exception as e2:
                         logger.warning("Failed to record task %s in DB: %s", task_id, e2)
-            elif "workflow_id" in rec and ("PGRST204" in msg or "workflow_id" in msg):
-                try:
-                    rec_no_wf = dict(rec)
-                    rec_no_wf.pop("workflow_id", None)
-                    db_insert("tasks", rec_no_wf)
-                    retried = True
-                    logger.warning(
-                        "Inserted task without workflow_id column due to schema: task_id=%s", task_id
-                    )
-                except Exception as e2:
-                    logger.warning("Failed to record task %s in DB: %s", task_id, e2)
-            else:
-                logger.warning("Failed to record task %s in DB: %s", task_id, e)
-            if not retried:
-                # give up after logging
-                pass
+                else:
+                    logger.warning("Failed to record task %s in DB: %s", task_id, e)
+                if not retried:
+                    pass
         # Optimistically set step status to running for step-scoped tasks (even if insert failed)
         if workflow_id and step_id:
             try:
@@ -107,6 +105,11 @@ def record_task(
 
 
 def update_task(task_id: str, patch: Dict[str, Any]) -> None:
+    existing = _TASK_RECORDS_FALLBACK.get(task_id)
+    if existing is not None:
+        merged = dict(existing)
+        merged.update(patch or {})
+        _TASK_RECORDS_FALLBACK[task_id] = merged
     if not db_enabled():
         return
     try:
@@ -117,13 +120,17 @@ def update_task(task_id: str, patch: Dict[str, Any]) -> None:
 
 def _get_task_record(task_id: str) -> Optional[Dict[str, Any]]:
     """Fetch a single task record by ID from the DB, if available."""
-    if not db_enabled():
-        return None
-    try:
-        rows = db_select_where("tasks", {"id": task_id})
-        return rows[0] if rows else None
-    except Exception:
-        return None
+    if db_enabled():
+        try:
+            rows = db_select_where("tasks", {"id": task_id})
+            if rows:
+                record = rows[0]
+                _TASK_RECORDS_FALLBACK[task_id] = dict(record)
+                return record
+        except Exception:
+            pass
+    fallback = _TASK_RECORDS_FALLBACK.get(task_id)
+    return dict(fallback) if isinstance(fallback, dict) else None
 
 
 def _update_workflow_step_status(

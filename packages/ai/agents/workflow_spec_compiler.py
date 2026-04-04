@@ -2404,7 +2404,7 @@ def build_plan_v2_from_spec(spec: WorkflowSpec, *, dataset_key: str = "dataset.a
         )
         tool_params: Dict[str, Any] = dict(tool_cfg.params or {})
         tool_params.setdefault("provider_id", "replicate")
-        tool_params.setdefault("model_id", "wan-video/wan-2.5-i2v-fast")
+        tool_params.setdefault("model_id", "wan-video/wan-2.6-i2v")
         tool_params.setdefault("prompt", "${run.intent}")
 
         # Resolve the concrete video style tool name. By default we use the

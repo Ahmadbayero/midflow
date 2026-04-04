@@ -40,7 +40,7 @@ interface ModernCanvasProps {
   onSelectionClick: (selection: SelectionArea | null) => void;
   onSelectionDelete?: (selection: SelectionArea) => void;
   onSelectionResized?: (selection: SelectionArea) => void;
-  onMaskDataFetched?: (selectionId: string, maskData: MaskData, selectionData: any | undefined, binaryMaskPath?: string) => void;
+  onMaskDataFetched?: (selectionId: string, maskData: MaskData, selectionData: any | undefined, binaryMaskPath?: string, mediaId?: string) => void;
   onRegenerateMaskRequest?: (selection: SelectionArea) => void;
   onResizeStart?: (selection: SelectionArea) => void;
   disabled?: boolean;
@@ -50,7 +50,7 @@ interface ModernCanvasProps {
   stepId?: string;
   abortSignal?: AbortSignal;
   showOverlays?: boolean; // When false, hide masks/selection overlays and disable interactions
-  onSelectionProcessingChange?: (isProcessing: boolean) => void;
+  onSelectionProcessingChange?: (isProcessing: boolean, mediaId?: string) => void;
 
 }
 
@@ -97,6 +97,24 @@ function ModernCanvas({
   // Media state
   const [imageSize, setImageSize] = useState<Size>({ width: 0, height: 0 });
   const [canvasSize, setCanvasSize] = useState<Size>({ width: 0, height: 0 });
+  const mediaVersionKey = useMemo(() => {
+    try {
+      let raw = String(mediaFile?.serverFilePath || mediaFile?.url || mediaFile?.file_path || '').trim();
+      if (!raw) return '';
+      try {
+        if (raw.startsWith('static://')) raw = `/static/${raw.slice('static://'.length)}`;
+        else if (raw.startsWith('static/')) raw = `/static/${raw.slice('static/'.length)}`;
+        else if (raw.startsWith('http://') || raw.startsWith('https://')) {
+          const u = new URL(raw);
+          if (u.pathname.startsWith('/static/')) raw = u.pathname;
+        }
+      } catch {
+      }
+      return raw.split('?', 1)[0].split('#', 1)[0];
+    } catch {
+      return '';
+    }
+  }, [mediaFile?.serverFilePath, mediaFile?.url, mediaFile?.file_path]);
   
   // Selection interaction state
   const [buttonPositions, setButtonPositions] = useState<Record<string, ButtonPosition>>({});
@@ -687,9 +705,18 @@ function ModernCanvas({
         
         if (!selectionHasMask && onMaskDataFetched) {
           console.log(`[ObjectTool] Selection ${clickedSelection.id} has no mask, fetching mask`);
-          onSelectionProcessingChange?.(true);
-          void fetchAndApplyMaskForSelection(mediaFile, clickedSelection, onMaskDataFetched, workflowId, stepId, abortSignal)
-            .finally(() => onSelectionProcessingChange?.(false));
+          onSelectionProcessingChange?.(true, mediaFile.id);
+          void fetchAndApplyMaskForSelection(
+            mediaFile,
+            clickedSelection,
+            (selectionId, maskData, selectionData, binaryMaskPath) => {
+              onMaskDataFetched(selectionId, maskData, selectionData, binaryMaskPath, mediaFile.id);
+            },
+            workflowId,
+            stepId,
+            abortSignal,
+          )
+            .finally(() => onSelectionProcessingChange?.(false, mediaFile.id));
         } else if (selectionHasMask) {
           console.log(`[ObjectTool] Selection ${clickedSelection.id} already has a mask, ignoring click`);
           // Selection already has a mask, do nothing
@@ -922,7 +949,7 @@ function ModernCanvas({
         // No video frame capture needed for images
         
         // Use segmentation utility to handle object detection
-        onSelectionProcessingChange?.(true);
+        onSelectionProcessingChange?.(true, mediaFile.id);
         try {
           await segmentObject(
             mediaFile,
@@ -930,7 +957,10 @@ function ModernCanvas({
             (_tempSelection) => {
             }, 
             (finalSelection) => {
-              onSelectionCreated(finalSelection);
+              onSelectionCreated({
+                ...finalSelection,
+                mediaVersionKey: mediaVersionKey || undefined,
+              });
             },
             { x: imgX, y: imgY },
             imgWidth,
@@ -941,7 +971,7 @@ function ModernCanvas({
             abortSignal
           );
         } finally {
-          onSelectionProcessingChange?.(false);
+          onSelectionProcessingChange?.(false, mediaFile.id);
         }
       } else if (activeTool === 'rectangle') {
         // Create a basic rectangle selection without a mask
@@ -960,6 +990,7 @@ function ModernCanvas({
           width: imgWidth,
           height: imgHeight,
           type: 'rectangle',
+          mediaVersionKey: mediaVersionKey || undefined,
         };
         
         onSelectionCreated(selection);

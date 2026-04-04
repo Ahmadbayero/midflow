@@ -1887,7 +1887,7 @@ export default function WorkflowPage() {
         media_type: 'video',
         required_parameters: [
           { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
-          { key: 'model_id', label: 'Model', default_value: 'wan-video/wan-2.5-i2v-fast' },
+          { key: 'model_id', label: 'Model', default_value: 'wan-video/wan-2.6-i2v' },
           { key: 'prompt', label: 'Prompt', default_value: '' },
         ],
         origin: 'manual',

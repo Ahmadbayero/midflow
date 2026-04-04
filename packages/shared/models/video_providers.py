@@ -39,32 +39,16 @@ def list_providers() -> List[Dict[str, Any]]:
                 "capabilities": ["text_to_video", "image_to_video", "video_to_video"],
                 "models": [
                     {
-                        "id": "wan-video/wan-2.5-t2v",
-                        "name": "Wan 2.5 T2V (Alibaba)",
+                        "id": "wan-video/wan-2.6-t2v",
+                        "name": "Wan 2.6 T2V (Alibaba)",
                         "modes": ["text_to_video"],
                         "default_for": [],
                         "image_input": "none",
                         "video_style_type": "C",
                     },
                     {
-                        "id": "wan-video/wan-2.5-i2v",
-                        "name": "Wan 2.5 I2V (Alibaba)",
-                        "modes": ["image_to_video"],
-                        "default_for": [],
-                        "image_input": "required",
-                        "video_style_type": "B",
-                    },
-                    {
-                        "id": "wan-video/wan-2.5-t2v-fast",
-                        "name": "Wan 2.5 T2V Fast (Alibaba)",
-                        "modes": ["text_to_video"],
-                        "default_for": [],
-                        "image_input": "none",
-                        "video_style_type": "C",
-                    },
-                    {
-                        "id": "wan-video/wan-2.5-i2v-fast",
-                        "name": "Wan 2.5 I2V Fast (Alibaba)",
+                        "id": "wan-video/wan-2.6-i2v",
+                        "name": "Wan 2.6 I2V (Alibaba)",
                         "modes": ["image_to_video"],
                         "default_for": ["image_to_video"],
                         "image_input": "required",
@@ -218,6 +202,14 @@ def list_providers() -> List[Dict[str, Any]]:
                     {
                         "id": "kwaivgi/kling-v3-video",
                         "name": "Kling V3 Video",
+                        "modes": ["text_to_video", "image_to_video"],
+                        "default_for": [],
+                        "image_input": "optional",
+                        "video_style_type": "A",
+                    },
+                    {
+                        "id": "kwaivgi/kling-v3-omni-video",
+                        "name": "Kling V3 Omni Video",
                         "modes": ["text_to_video", "image_to_video"],
                         "default_for": [],
                         "image_input": "optional",
@@ -442,9 +434,9 @@ def default_model_for_mode(mode: str) -> Dict[str, str] | None:
     """
     m = mode.lower()
     if m in {"text_to_video", "txt2video", "txt2vid"} and _replicate_available():
-        return {"provider_id": "replicate", "model_id": "wan-video/wan-2.5-t2v"}
+        return {"provider_id": "replicate", "model_id": "wan-video/wan-2.6-t2v"}
     if m in {"image_to_video", "i2v"} and _replicate_available():
-        return {"provider_id": "replicate", "model_id": "wan-video/wan-2.5-i2v"}
+        return {"provider_id": "replicate", "model_id": "wan-video/wan-2.6-i2v"}
     if m in {"talking_head", "video_lipsync", "lipsync", "audio_to_video"} and _replicate_available():
         return {"provider_id": "replicate", "model_id": "veed/fabric-1.0"}
     

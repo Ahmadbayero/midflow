@@ -102,16 +102,24 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
   setSteps: (steps) => set((state) => {
     const nextValues: Record<string, Record<string, any>> = { ...(state.stepInputValues || {}) };
     (steps || []).forEach(step => {
+      const cur = { ...(nextValues[step.id] || {}) };
       if (Array.isArray(step.required_parameters) && step.required_parameters.length > 0) {
-        const cur = { ...(nextValues[step.id] || {}) };
         step.required_parameters.forEach(param => {
           const k = param.key;
           if (cur[k] === undefined) {
             cur[k] = param.default_value !== undefined ? param.default_value : '';
           }
         });
-        nextValues[step.id] = cur;
       }
+      const advancedDefaults = (step as any)?.advanced_defaults;
+      if (advancedDefaults && typeof advancedDefaults === 'object') {
+        Object.entries(advancedDefaults).forEach(([key, value]) => {
+          if (cur[key] === undefined) {
+            cur[key] = value;
+          }
+        });
+      }
+      nextValues[step.id] = cur;
     });
     return { steps, stepInputValues: nextValues, hasUnsavedChanges: true } as any;
   }),
@@ -131,10 +139,18 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
     // loadInitialWorkflow resets stepUploadedMediaFiles to ensure clean state
     const initialInputValues: Record<string, Record<string, any>> = {};
     data.steps.forEach(step => {
+      initialInputValues[step.id] = initialInputValues[step.id] || {};
       if (Array.isArray(step.required_parameters) && step.required_parameters.length > 0) {
-        initialInputValues[step.id] = initialInputValues[step.id] || {};
         step.required_parameters.forEach(param => {
           initialInputValues[step.id][param.key] = param.default_value !== undefined ? param.default_value : '';
+        });
+      }
+      const advancedDefaults = (step as any)?.advanced_defaults;
+      if (advancedDefaults && typeof advancedDefaults === 'object') {
+        Object.entries(advancedDefaults).forEach(([key, value]) => {
+          if (initialInputValues[step.id][key] === undefined) {
+            initialInputValues[step.id][key] = value;
+          }
         });
       }
     });
@@ -217,10 +233,18 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
       // Initialize stepInputValues for the new workflow
       const initialStepInputValues: Record<string, Record<string, any>> = {};
       response.steps.forEach(step => {
+        initialStepInputValues[step.id] = initialStepInputValues[step.id] || {};
         if (Array.isArray(step.required_parameters) && step.required_parameters.length > 0) {
-          initialStepInputValues[step.id] = initialStepInputValues[step.id] || {};
           step.required_parameters.forEach(param => {
             initialStepInputValues[step.id][param.key] = param.default_value !== undefined ? param.default_value : '';
+          });
+        }
+        const advancedDefaults = (step as any)?.advanced_defaults;
+        if (advancedDefaults && typeof advancedDefaults === 'object') {
+          Object.entries(advancedDefaults).forEach(([key, value]) => {
+            if (initialStepInputValues[step.id][key] === undefined) {
+              initialStepInputValues[step.id][key] = value;
+            }
           });
         }
       });

@@ -199,7 +199,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     pointerEvents: 'none',
   });
   const [isLoading, setIsLoading] = useState(false);
-  const [isSelectionProcessing, setIsSelectionProcessing] = useState(false);
+  const [selectionProcessingCountsByMediaId, setSelectionProcessingCountsByMediaId] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const [cropPreset, setCropPreset] = useState<CropPreset>('freeform');
   const [showCropOptions, setShowCropOptions] = useState(activeToolProp === 'crop');
@@ -471,26 +471,12 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     }
   }, [mediaFile?.id]); // Only depend on ID to avoid unnecessary updates
 
-  // AbortController for in-flight segmentation/mask fetches
-  const abortControllerRef = useRef<AbortController | null>(null);
   const prevMediaIdRef = useRef<string | null>(null);
 
   // Centralized media change handling
   useEffect(() => {
     const newMediaId = currentMedia?.id || null;
     const prevMediaId = prevMediaIdRef.current;
-
-    // Abort any in-flight requests from previous media
-    if (abortControllerRef.current) {
-      try {
-        abortControllerRef.current.abort();
-        // eslint-disable-next-line no-console
-        console.log('[ModernEditor] Aborted in-flight mask requests due to media change');
-      } catch {}
-    }
-
-    // Create a new controller for the new media context
-    abortControllerRef.current = new AbortController();
 
     // If previous media had unsaved edits in the selection store, persist them to the step
     try {
@@ -525,14 +511,13 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
 
     // Track current as previous for the next change
     prevMediaIdRef.current = newMediaId;
-
-    return () => {
-      // On unmount, abort any outstanding work
-      try {
-        abortControllerRef.current?.abort();
-      } catch {}
-    };
   }, [currentMedia?.id, clearSelectionsForMedia, setActiveSelection]);
+
+  const isSelectionProcessing = useMemo(() => {
+    const targetMediaId = String(currentMedia?.id || '').trim();
+    if (!targetMediaId) return false;
+    return (selectionProcessingCountsByMediaId[targetMediaId] || 0) > 0;
+  }, [currentMedia?.id, selectionProcessingCountsByMediaId]);
 
   useEffect(() => {
     setCanvasStyle(prev => ({
@@ -2394,7 +2379,9 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
 
   const handleSelectionCreated = useCallback(
     (selection: SelectionArea) => {
-      if (!currentMedia?.id) {
+      const targetMediaId = String(selection?.mediaId || currentMedia?.id || '').trim();
+      const targetMediaVersionKey = String((selection as any)?.mediaVersionKey || currentMediaVersionKey || '').trim();
+      if (!targetMediaId) {
         console.error('Cannot create selection without currentMedia or media id.');
         return;
       }
@@ -2402,7 +2389,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
       // Strip any existing id/mediaId from the canvas payload; the store will
       // assign its own id and enforce the correct mediaId.
       const { id: _ignoredId, mediaId: _ignoredMediaId, ...rest } = selection;
-      addSelection({ ...(rest as any), mediaVersionKey: currentMediaVersionKey } as Omit<SelectionArea, 'id' | 'mediaId'>, currentMedia.id);
+      addSelection({ ...(rest as any), mediaVersionKey: targetMediaVersionKey || undefined } as Omit<SelectionArea, 'id' | 'mediaId'>, targetMediaId);
     },
     [addSelection, currentMedia?.id, currentMediaVersionKey],
   );
@@ -2430,13 +2417,15 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
   };
 
   const handleRegenerateMaskRequest = async (selection: SelectionArea) => {
-    if (!currentMedia?.id || !currentMedia.file_path || !selection?.id || selection.type !== 'object') {
+    const sourceMedia = currentMedia;
+    const sourceMediaId = String(sourceMedia?.id || selection?.mediaId || '').trim();
+    if (!sourceMediaId || !sourceMedia?.file_path || !selection?.id || selection.type !== 'object') {
       console.error('Cannot regenerate mask: invalid media or selection state.');
       return;
     }
     const selectionId = selection.id;
     console.log(`[ModernEditor] Regenerating mask for selection ${selectionId}`);
-    setSelectionMaskStale(selectionId, true, currentMedia.id);
+    setSelectionMaskStale(selectionId, true, sourceMediaId);
 
     const onMaskDataFetchedCallback = (
       fetchedSelectionId: string,
@@ -2444,19 +2433,22 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
       selectionData: Partial<SelectionArea> | undefined,
       _binaryMaskPath?: string,
     ) => {
-      if (fetchedSelectionId === selectionId && currentMedia?.id) {
+      if (fetchedSelectionId === selectionId) {
         // Update mask RLE + selection metadata only; do NOT change binary_mask_path here.
         // We want to preserve the original path so the executor can overwrite it in place.
-        updateSelectionMask(selectionId, maskData, currentMedia.id, selectionData);
+        updateSelectionMask(selectionId, maskData, sourceMediaId, selectionData);
       }
     };
 
     try {
-      await fetchAndApplyMaskForSelection(currentMedia, selection, onMaskDataFetchedCallback, workflowId ?? undefined, currentStepId, abortControllerRef.current?.signal);
+      handleSelectionProcessingChange(true, sourceMediaId);
+      await fetchAndApplyMaskForSelection(sourceMedia, selection, onMaskDataFetchedCallback, workflowId ?? undefined, currentStepId);
     } catch (error) {
       console.error(`Error during mask regeneration for ${selectionId}:`, error);
       // Intentionally keep maskStale=true on errors/aborts. It will be set to false
       // only upon successful mask application via updateSelectionMask().
+    } finally {
+      handleSelectionProcessingChange(false, sourceMediaId);
     }
   };
 
@@ -2465,16 +2457,32 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     maskData: MaskData | undefined,
     selectionData?: Partial<SelectionArea>,
     _binaryMaskPath?: string,
+    mediaId?: string,
   ) => {
-    if (currentMedia?.id) {
+    const targetMediaId = String(mediaId || currentMedia?.id || '').trim();
+    if (targetMediaId) {
       // Do not overwrite binary_mask_path during editing; persist only mask_data/selection_data.
-      updateSelectionMask(selectionId, maskData, currentMedia.id, selectionData);
+      updateSelectionMask(selectionId, maskData, targetMediaId, selectionData);
     }
   };
 
-  const handleSelectionProcessingChange = useCallback((processing: boolean) => {
-    setIsSelectionProcessing(processing);
-  }, []);
+  const handleSelectionProcessingChange = useCallback((processing: boolean, mediaId?: string) => {
+    const targetMediaId = String(mediaId || currentMedia?.id || '').trim();
+    if (!targetMediaId) return;
+
+    setSelectionProcessingCountsByMediaId((prev) => {
+      const currentCount = prev[targetMediaId] || 0;
+      const nextCount = processing ? currentCount + 1 : Math.max(0, currentCount - 1);
+
+      if (nextCount <= 0) {
+        if (!(targetMediaId in prev)) return prev;
+        const { [targetMediaId]: _removed, ...rest } = prev;
+        return rest;
+      }
+
+      return { ...prev, [targetMediaId]: nextCount };
+    });
+  }, [currentMedia?.id]);
 
   const handleClearSelections = () => {
     if (currentMedia?.id) {
@@ -2559,7 +2567,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
             )}
             <div ref={canvasContainerRef} className="relative flex-1 w-full min-h-0 overflow-hidden rounded-xl m-2" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
               {(isLoading || isSelectionProcessing) && (
-                <div className="absolute inset-0 backdrop-blur-sm flex flex-col items-center justify-center z-50 rounded-xl" style={{ background: 'var(--editor-overlay)' }}>
+                <div className="absolute inset-0 pointer-events-none backdrop-blur-sm flex flex-col items-center justify-center z-50 rounded-xl" style={{ background: 'var(--editor-overlay)' }}>
                   <div className="text-2xl font-semibold" style={{ color: 'var(--editor-accent-text)' }}>Processing...</div>
                   <div className="mt-2" style={{ color: 'rgba(255,255,255,0.8)' }}>This may take a moment.</div>
                 </div>
@@ -2601,7 +2609,6 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                       onRegenerateMaskRequest={handleRegenerateMaskRequest}
                       workflowId={workflowId || undefined}
                       stepId={currentStepId}
-                      abortSignal={abortControllerRef.current?.signal || undefined}
                       showOverlays={showOverlays}
                       onSelectionProcessingChange={handleSelectionProcessingChange}
                     />

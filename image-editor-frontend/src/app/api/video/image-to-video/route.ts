@@ -36,9 +36,15 @@ export async function POST(request: NextRequest) {
       options?: Record<string, any>
       init_image_path?: string
       end_image_path?: string
+      ref_image_uris?: string[]
+      reference_video_path?: string
     }> = rawItems.map((it: any, i: number) => {
       const initPath = toWebPath(it?.init_image_uri || it?.image_uri)
       const endPath = toWebPath(it?.end_image_uri)
+      const refImageUris = Array.isArray(it?.ref_image_uris)
+        ? it.ref_image_uris.map((uri: any) => toWebPath(typeof uri === 'string' ? uri : '')).filter(Boolean)
+        : undefined
+      const referenceVideoPath = toWebPath(it?.reference_video_uri || it?.reference_video_path)
       return {
         output_path:
           toWebPath(it?.output_uri) || `/static/processed/${body?.workflow_id || 'run'}/${i}/generated.mp4`,
@@ -46,6 +52,8 @@ export async function POST(request: NextRequest) {
         options: it?.options || undefined,
         init_image_path: initPath || undefined,
         end_image_path: endPath || undefined,
+        ref_image_uris: refImageUris && refImageUris.length > 0 ? refImageUris : undefined,
+        reference_video_path: referenceVideoPath || undefined,
       }
     })
 

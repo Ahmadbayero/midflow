@@ -160,6 +160,7 @@ def _find_input_props(schema: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         "images",
                         "mask",
                         "first_frame_image",
+                        "start_image",
                         # Also recognize pure video-input models (e.g., TikTok short
                         # captions) whose input schema may only expose a video
                         # field plus styling parameters. Treat those as the
@@ -390,6 +391,7 @@ def _select_image_field(props: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "image_input",
         "first_frame_image",
         "input_reference",
+        "start_image",
     ]
     for k in candidates:
         if k in props:
@@ -648,7 +650,7 @@ def _download_first_image(output: Any) -> Optional[bytes]:
                                 return got
                         if isinstance(sv, dict):
                             for sk in ("image", "url", "uri"):
-                                svv = sv.get(sk) if isinstance(sv, dict) else None
+                                svv = sv.get(sk)
                                 if isinstance(svv, str):
                                     got = _try_fetch(svv)
                                     if got:
@@ -656,36 +658,8 @@ def _download_first_image(output: Any) -> Optional[bytes]:
                                     got = _try_b64(svv)
                                     if got:
                                         return got
-            stack = [output]
-            while stack:
-                cur = stack.pop()
-                if isinstance(cur, dict):
-                    for v in cur.values():
-                        if isinstance(v, str):
-                            got = _try_fetch(v)
-                            if got:
-                                return got
-                            got = _try_b64(v)
-                            if got:
-                                return got
-                        elif isinstance(v, (dict, list, tuple)):
-                            stack.append(v)
-                elif isinstance(cur, (list, tuple)):
-                    for v in cur:
-                        if isinstance(v, str):
-                            got = _try_fetch(v)
-                            if got:
-                                return got
-                            got = _try_b64(v)
-                            if got:
-                                return got
-                        elif isinstance(v, (dict, list, tuple)):
-                            stack.append(v)
-    except Exception as e:
-        logger.error(f"[_download_first_image] Exception during processing: {e}", exc_info=True)
-        return None
-    
-    logger.warning(f"[_download_first_image] Failed to extract image from output. Type was: {type(output)}")
+    except Exception:
+        pass
     return None
 
 
@@ -1184,11 +1158,11 @@ def generate_text_to_image(
         # Check for 404 errors and retry with explicit version
         needs_version = (":" not in model_ref) and ("404" in msg or "not be found" in msg or ("resource" in msg and "found" in msg))
         if needs_version:
-            ver = _MODEL_VERSION_OVERRIDES.get(model_ref) or _fetch_latest_version_id(model_ref)
+            ver = _MODEL_VERSION_OVERRIDES.get(model_id) or _fetch_latest_version_id(model_id)
             if ver:
                 logger.info(f"[generate_text_to_image] Retrying with explicit version {ver}")
                 inputs = _build_inputs(with_image=bool(init_image_path))
-                out = _replicate_run_with_retries(f"{model_ref}:{ver}", inputs)
+                out = _replicate_run_with_retries(f"{model_id}:{ver}", inputs)
             else:
                 raise
         # Retry without image conditioning if error likely due to unsupported image arg
@@ -1277,10 +1251,10 @@ def generate_text_to_video_result(
             "404" in msg or "not be found" in msg or ("resource" in msg and "found" in msg)
         )
         if needs_version:
-            ver = _MODEL_VERSION_OVERRIDES.get(model_ref) or _fetch_latest_version_id(model_ref)
+            ver = _MODEL_VERSION_OVERRIDES.get(model_id) or _fetch_latest_version_id(model_id)
             if ver:
                 logger.info(f"[generate_text_to_video] Retrying with explicit version {ver}")
-                out = _replicate_run_with_retries(f"{model_ref}:{ver}", inputs)
+                out = _replicate_run_with_retries(f"{model_id}:{ver}", inputs)
             else:
                 raise
         else:
@@ -1650,6 +1624,7 @@ def generate_image_to_video_result(
     prompt: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
     extra_image_paths: Optional[List[str]] = None,
+    reference_video_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Call an image-conditioned video model and return {'bytes', 'url'}.
 
@@ -1673,8 +1648,10 @@ def generate_image_to_video_result(
     is_veo_31 = base_model == "google/veo-3.1"
     is_veo_31_fast = base_model == "google/veo-3.1-fast"
     is_kling_v26 = base_model == "kwaivgi/kling-v2.6"
+    is_kling_v3_family = base_model in {"kwaivgi/kling-v3-video", "kwaivgi/kling-v3-omni-video"}
     is_hailuo02_family = base_model in {"minimax/hailuo-02", "minimax/hailuo-02-fast"}
     is_seedance15_pro = base_model == "bytedance/seedance-1.5-pro"
+    is_wan_26_i2v = base_model == "wan-video/wan-2.6-i2v"
     inputs: Dict[str, Any] = {}
 
     # Prompt mapping
@@ -1723,13 +1700,21 @@ def generate_image_to_video_result(
                     inputs[k] = v
 
     img_files: List[Any] = []
+    ref_vid_f = None
     try:
+        def _coerce_image_input(path: str) -> Any:
+            if is_wan_26_i2v and isinstance(path, str) and (
+                path.startswith("http://") or path.startswith("https://")
+            ):
+                return path
+            return open(path, "rb")
+
         # Open start/end frames
-        start_f = open(init_image_path, "rb")
+        start_f = _coerce_image_input(init_image_path)
         img_files.append(start_f)
         if end_image_path:
             try:
-                end_f = open(end_image_path, "rb")
+                end_f = _coerce_image_input(end_image_path)
                 img_files.append(end_f)
             except Exception:
                 # If we fail to open the end frame, we still proceed with the
@@ -1743,7 +1728,7 @@ def generate_image_to_video_result(
                 try:
                     if not isinstance(p, str) or not p:
                         continue
-                    ref_f = open(p, "rb")
+                    ref_f = _coerce_image_input(p)
                     img_files.append(ref_f)
                 except Exception:
                     # Best-effort only; ignore failures for individual reference images.
@@ -1875,6 +1860,16 @@ def generate_image_to_video_result(
                     except Exception:
                         pass
 
+            elif is_kling_v3_family:
+                inputs["start_image"] = primary
+                if second is not None:
+                    inputs["end_image"] = second
+                if extra_files and "reference_images" in props:
+                    try:
+                        inputs["reference_images"] = extra_files
+                    except Exception:
+                        pass
+
             else:
                 img_spec = _select_image_field(props)
                 if img_spec and isinstance(img_spec, dict):
@@ -1925,6 +1920,16 @@ def generate_image_to_video_result(
                     except Exception:
                         pass
 
+            elif is_kling_v3_family:
+                inputs["start_image"] = primary
+                if second is not None:
+                    inputs["end_image"] = second
+                if extra_files:
+                    try:
+                        inputs["reference_images"] = extra_files
+                    except Exception:
+                        pass
+
             else:
                 inputs["image"] = primary
                 inputs["input_image"] = primary
@@ -1941,6 +1946,18 @@ def generate_image_to_video_result(
             primary = img_files[0]
             inputs["start_image"] = primary
 
+        if reference_video_path:
+            if isinstance(reference_video_path, str) and (
+                reference_video_path.startswith("http://") or reference_video_path.startswith("https://")
+            ):
+                inputs["reference_video"] = reference_video_path
+            else:
+                try:
+                    ref_vid_f = open(reference_video_path, "rb")
+                    inputs["reference_video"] = ref_vid_f
+                except Exception:
+                    inputs["reference_video"] = reference_video_path
+
         out = _replicate_run_with_retries(model_ref, inputs)
     finally:
         try:
@@ -1949,6 +1966,11 @@ def generate_image_to_video_result(
                     fh.close()
                 except Exception:
                     pass
+        except Exception:
+            pass
+        try:
+            if ref_vid_f is not None:
+                ref_vid_f.close()
         except Exception:
             pass
 
@@ -1969,6 +1991,7 @@ def generate_image_to_video(
     prompt: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
     extra_image_paths: Optional[List[str]] = None,
+    reference_video_path: Optional[str] = None,
 ) -> bytes:
     """Compatibility wrapper that preserves the old bytes-only API.
 
@@ -1982,6 +2005,7 @@ def generate_image_to_video(
         prompt=prompt,
         options=options,
         extra_image_paths=extra_image_paths,
+        reference_video_path=reference_video_path,
     )
     data = res.get("bytes") if isinstance(res, dict) else None
     if data is not None:

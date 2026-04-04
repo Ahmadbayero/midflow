@@ -14,13 +14,13 @@ interface ImageEditorProps {
   onSelectionDelete: (selection: SelectionArea) => void;
   onSelectionResized: (selection: SelectionArea) => void;
   onResizeStart: (selection: SelectionArea) => void;
-  onMaskDataFetched: (selectionId: string, maskData: any, selectionData?: Partial<SelectionArea>) => void;
+  onMaskDataFetched: (selectionId: string, maskData: any, selectionData?: Partial<SelectionArea>, binaryMaskPath?: string, mediaId?: string) => void;
   onRegenerateMaskRequest: (selection: SelectionArea) => void;
   workflowId?: string;
   stepId?: string;
   abortSignal?: AbortSignal;
   showOverlays?: boolean; // When false, hide masks/selection overlays (preview-only)
-  onSelectionProcessingChange?: (isProcessing: boolean) => void;
+  onSelectionProcessingChange?: (isProcessing: boolean, mediaId?: string) => void;
 }
 
 const ImageEditor: React.FC<ImageEditorProps> = (props) => {

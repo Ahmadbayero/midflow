@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthProvider';
 import { createWorkflowFromTask } from '@/services/workflowActions';
@@ -21,6 +21,7 @@ export const TaskInputForm = () => {
   const [userTask, setUserTask] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [quotaModal, setQuotaModal] = useState<{ visible: boolean; title: string; message: string; showSignIn: boolean; showBuy: boolean }>({ visible: false, title: '', message: '', showSignIn: false, showBuy: false });
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,11 +77,26 @@ export const TaskInputForm = () => {
     router.push(`/auth?next=${next}`);
   };
 
+  const applyExamplePrompt = (text: string) => {
+    setUserTask(text);
+
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+        textarea.style.height = 'auto';
+        textarea.style.height = Math.min(textarea.scrollHeight, 120) + 'px';
+        textarea.focus();
+      });
+    }
+  };
+
   const examplePrompts = [
-    { icon: Eraser, text: "Remove backgrounds and upscale my product photos" },
-    { icon: Video, text: "Turn my images into a vertical story reel" },
-    { icon: Wand2, text: "Generate images and create a video slideshow" },
-    { icon: Image, text: "Enhance my photos and add motion effects" },
+    { icon: Video, text: 'Turn my product photos into a TikTok-style video' },
+    { icon: Wand2, text: 'Create a talking-head video from my portrait and voiceover audio' },
+    { icon: Eraser, text: 'Remove backgrounds, upscale my images, and export clean product shots' },
+    { icon: Image, text: 'Generate consistent social media visuals for my brand' },
+    { icon: Wand2, text: 'I want to clone an Image or video scene' },
   ];
 
   return (
@@ -100,6 +116,7 @@ export const TaskInputForm = () => {
           />
           <div className="flex items-center p-4">
             <textarea
+              ref={textareaRef}
               value={userTask}
               onChange={(e) => {
                 setUserTask(e.target.value);
@@ -152,6 +169,25 @@ export const TaskInputForm = () => {
           </div>
         </div>
       </form>
+
+      <div className="mt-5 flex flex-wrap justify-center gap-2.5 px-2">
+        {examplePrompts.map((prompt) => (
+          <button
+            key={prompt.text}
+            type="button"
+            onClick={() => applyExamplePrompt(prompt.text)}
+            className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm transition-colors hover:brightness-110 whitespace-nowrap"
+            style={{
+              background: 'var(--editor-bg-secondary)',
+              border: '1px solid var(--editor-border)',
+              color: 'var(--editor-text-secondary)',
+            }}
+          >
+            <prompt.icon className="h-4 w-4 shrink-0" style={{ color: 'var(--editor-accent)' }} />
+            <span>{prompt.text}</span>
+          </button>
+        ))}
+      </div>
       
       {/* Example prompts
       <div className="mt-6 flex flex-wrap justify-center gap-2">

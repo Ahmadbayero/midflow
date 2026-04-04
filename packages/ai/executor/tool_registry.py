@@ -717,7 +717,7 @@ def _register_default_tools() -> None:
                 "type": "object",
                 "properties": {
                     "provider_id": string_param("Provider id (e.g., replicate)", required=True),
-                    "model_id": string_param("Model id on provider (e.g., wan-video/wan-2.5-i2v-fast)", required=True),
+                    "model_id": string_param("Model id on provider (e.g., wan-video/wan-2.6-i2v)", required=True),
                     "prompt": string_param("Optional text prompt/instruction"),
                     "options": object_param("Model-specific options", properties={}),
                     "items": array_param(
@@ -729,6 +729,7 @@ def _register_default_tools() -> None:
                                 "end_image_uri": {"type": "string"},
                                 "output_uri": {"type": "string"},
                                 "ref_image_uris": {"type": "array", "items": {"type": "string"}},
+                                "reference_video_uri": {"type": "string"},
                                 "prompt": {"type": "string"},
                             },
                             required_keys=["init_image_uri", "output_uri"],
@@ -748,6 +749,7 @@ def _register_default_tools() -> None:
                     "items[].end_image_uri",
                     "items[].output_uri",
                     "items[].ref_image_uris[]",
+                    "items[].reference_video_uri",
                 ],
                 passthrough_params=["owner_id", "workflow_id", "step_id"],
             ),
@@ -772,7 +774,7 @@ def _register_default_tools() -> None:
                 "type": "object",
                 "properties": {
                     "provider_id": string_param("Provider id (e.g., replicate)", required=True),
-                    "model_id": string_param("Model id on provider (e.g., wan-video/wan-2.5-i2v-fast)", required=True),
+                    "model_id": string_param("Model id on provider (e.g., wan-video/wan-2.6-i2v)", required=True),
                     "prompt": string_param("Global text prompt for all items (or use per-item prompt)"),
                     "options": object_param("Model-specific options", properties={}),
                     "items": array_param(

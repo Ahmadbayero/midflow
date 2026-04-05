@@ -5,27 +5,27 @@ export const dynamic = 'force-dynamic'
 
 const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
 
-const toPublicOutputUrl = (value: unknown, request: NextRequest): string => {
+const toPublicOutputUrl = (value: unknown): string => {
   const raw = String(value || '').trim()
   if (!raw) return ''
   try {
     if (raw.startsWith('http://') || raw.startsWith('https://')) {
       const parsed = new URL(raw)
       if (parsed.pathname.startsWith('/static/')) {
-        return new URL(parsed.pathname + parsed.search + parsed.hash, request.nextUrl.origin).toString()
+        return `${parsed.pathname}${parsed.search}${parsed.hash}`
       }
       return parsed.toString()
     }
     if (raw.startsWith('static://')) {
-      return new URL(`/static/${raw.slice('static://'.length).replace(/^\/*/, '')}`, request.nextUrl.origin).toString()
+      return `/static/${raw.slice('static://'.length).replace(/^\/*/, '')}`
     }
     if (raw.startsWith('/static/')) {
-      return new URL(raw, request.nextUrl.origin).toString()
+      return raw
     }
     if (raw.startsWith('static/')) {
-      return new URL(`/static/${raw.slice('static/'.length).replace(/^\/*/, '')}`, request.nextUrl.origin).toString()
+      return `/static/${raw.slice('static/'.length).replace(/^\/*/, '')}`
     }
-    return new URL(raw, request.nextUrl.origin).toString()
+    return raw
   } catch {
     return raw
   }
@@ -117,7 +117,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (resultPayload?.success) {
-      const outputUrl = toPublicOutputUrl(resultPayload.output_url, request)
+      const outputUrl = toPublicOutputUrl(resultPayload.output_url)
       return NextResponse.json({
         success: true,
         ...resultPayload,

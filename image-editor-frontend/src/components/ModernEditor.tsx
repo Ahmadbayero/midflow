@@ -2263,17 +2263,6 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
       URL.revokeObjectURL(url);
       setShowExportModal(false);
     } else if (format === 'video') {
-      let exportWindow: Window | null = null;
-      try {
-        if (typeof window !== 'undefined') {
-          exportWindow = window.open('', '_blank');
-          if (exportWindow) {
-            try {
-              exportWindow.opener = null;
-            } catch {}
-          }
-        }
-      } catch {}
       setIsExporting(true);
       try {
         const tl: any = timeline;
@@ -2369,44 +2358,28 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
           })();
           console.log('[Video Export] output URL:', resolvedOutputUrl);
           try {
-            if (exportWindow && !exportWindow.closed) {
-              exportWindow.location.replace(resolvedOutputUrl);
-            } else {
-              const a = document.createElement('a');
-              a.href = resolvedOutputUrl;
-              a.target = '_blank';
-              a.rel = 'noopener noreferrer';
-              a.download = '';
-              document.body.appendChild(a);
-              a.click();
-              document.body.removeChild(a);
+            if (typeof window !== 'undefined') {
+              const opened = window.open(resolvedOutputUrl, '_blank', 'noopener,noreferrer');
+              if (!opened) {
+                window.location.assign(resolvedOutputUrl);
+              }
             }
           } catch (e) {
             console.warn('[Video Export] Failed to open export URL in new tab:', e);
-            if (exportWindow && !exportWindow.closed) {
+            if (typeof window !== 'undefined') {
               try {
-                exportWindow.location.replace(resolvedOutputUrl);
+                window.location.assign(resolvedOutputUrl);
               } catch {}
             }
           }
         } else {
           console.warn('[Video Export] No output_url in response', result);
-          if (exportWindow && !exportWindow.closed) {
-            try {
-              exportWindow.close();
-            } catch {}
-          }
           alert('Export finished, but no download URL was returned. Please check the console/logs for details.');
         }
 
         setShowExportModal(false);
       } catch (err: any) {
         console.error('Export error:', err);
-        if (exportWindow && !exportWindow.closed) {
-          try {
-            exportWindow.close();
-          } catch {}
-        }
         alert(`Export failed: ${err.message || 'Unknown error'}`);
       } finally {
         setIsExporting(false);

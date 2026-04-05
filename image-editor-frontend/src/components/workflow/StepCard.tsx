@@ -17,12 +17,7 @@ function normalizeTypeAMultiImageMode(
 ): TypeAMultiImageMode {
   const mode = (rawMode || '').trim();
   if (mode === 'reference_images_only') return 'reference_images_only';
-  if (mode === 'first_last_and_reference_images') {
-    const baseModelId = (modelId || '').split(':', 1)[0];
-    if (baseModelId === 'atlascloud/sedeo-2.0' || baseModelId === 'atlascloud/sedeo-2.0-fast') {
-      return 'first_last_and_reference_images';
-    }
-  }
+  if (mode === 'first_last_and_reference_images') return 'first_last_and_reference_images';
   return 'first_last_only';
 }
 

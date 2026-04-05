@@ -1329,6 +1329,7 @@ def _build_sedeo_payload(
 ) -> Dict[str, Any]:
     model_name = normalize_model_id(model_id).split(":", 1)[0].strip()
     content: List[Dict[str, Any]] = []
+    reference_image_paths: List[str] = []
 
     prompt_text = (prompt or "").strip()
     if prompt_text:
@@ -1343,7 +1344,7 @@ def _build_sedeo_payload(
             }
         )
 
-    if end_image_path:
+    if end_image_path and not extra_image_paths:
         content.append(
             {
                 "type": "image_url",
@@ -1351,8 +1352,13 @@ def _build_sedeo_payload(
                 "role": "last_frame",
             }
         )
+    elif end_image_path:
+        reference_image_paths.append(end_image_path)
 
-    for ref_path in (extra_image_paths or [])[:9]:
+    for ref_path in extra_image_paths or []:
+        reference_image_paths.append(ref_path)
+
+    for ref_path in reference_image_paths[:9]:
         if not isinstance(ref_path, str) or not ref_path:
             continue
         content.append(
@@ -1641,8 +1647,6 @@ def generate_image_to_video_result(
     model = _resolve_video_model_alias(model_id, mode="image")
     if not model:
         raise RuntimeError("AtlasCloud model_id is required for image-to-video")
-    if not init_image_path:
-        raise RuntimeError("init_image_path is required for AtlasCloud image-to-video")
 
     if _is_sedeo_model(model):
         pred = _run_sedeo_task(
@@ -1664,6 +1668,9 @@ def generate_image_to_video_result(
         except Exception:
             data = None
         return {"bytes": data, "url": url}
+
+    if not init_image_path:
+        raise RuntimeError("init_image_path is required for AtlasCloud image-to-video")
 
     base_model = (model or "").split(":", 1)[0].strip().lower()
 

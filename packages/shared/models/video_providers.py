@@ -316,7 +316,7 @@ def list_providers() -> List[Dict[str, Any]]:
                         "default_for": [],
                         "image_input": "optional",
                         "video_style_type": "A",
-                        "type_a_multi_image_mode": "first_last_and_reference_images",
+                        "type_a_multi_image_mode": "reference_images_only",
                     },
                     {
                         "id": "atlascloud/sedeo-2.0-fast",
@@ -325,7 +325,7 @@ def list_providers() -> List[Dict[str, Any]]:
                         "default_for": [],
                         "image_input": "optional",
                         "video_style_type": "A",
-                        "type_a_multi_image_mode": "first_last_and_reference_images",
+                        "type_a_multi_image_mode": "reference_images_only",
                     },
                     {
                         "id": "kwaivgi/kling-v2.6-pro/text-to-video",

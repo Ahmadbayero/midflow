@@ -295,7 +295,7 @@ def list_providers() -> List[Dict[str, Any]]:
                     },
                     {
                         "id": "atlascloud/sedeo-2.0",
-                        "name": "Sedeo 2.0 (AtlasCloud)",
+                        "name": "Seedance 2.0 (AtlasCloud)",
                         "modes": ["text_to_video", "image_to_video"],
                         "default_for": [],
                         "image_input": "optional",
@@ -304,7 +304,7 @@ def list_providers() -> List[Dict[str, Any]]:
                     },
                     {
                         "id": "atlascloud/sedeo-2.0-fast",
-                        "name": "Sedeo 2.0 Fast (AtlasCloud)",
+                        "name": "Seedance 2.0 Fast (AtlasCloud)",
                         "modes": ["text_to_video", "image_to_video"],
                         "default_for": [],
                         "image_input": "optional",

@@ -4559,6 +4559,7 @@ def execute_plan_v2_dag(
                                         ):
                                             asset_uri = iter_ctx.get("asset_uri")
                                             if isinstance(asset_uri, str) and asset_uri:
+                                                model_eff = str(args_i.get("model_id") or "").split(":", 1)[0].strip().lower()
                                                 items_val = args_i.get("items")
                                                 if isinstance(items_val, list):
                                                     fixed_items: List[Dict[str, Any]] = []
@@ -4570,7 +4571,13 @@ def execute_plan_v2_dag(
                                                         init_raw = it2.get("init_image_uri") or it2.get(
                                                             "init_image_path"
                                                         )
-                                                        if not init_raw:
+                                                        has_reference_media = bool(it2.get("ref_image_uris")) or bool(
+                                                            it2.get("reference_video_uri")
+                                                        )
+                                                        if not init_raw and not (
+                                                            model_eff in {"atlascloud/sedeo-2.0", "atlascloud/sedeo-2.0-fast"}
+                                                            and has_reference_media
+                                                        ):
                                                             it2["init_image_uri"] = asset_uri
                                                         fixed_items.append(it2)
                                                     args_i["items"] = fixed_items

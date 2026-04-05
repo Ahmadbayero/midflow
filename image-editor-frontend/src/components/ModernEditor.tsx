@@ -2263,7 +2263,17 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
       URL.revokeObjectURL(url);
       setShowExportModal(false);
     } else if (format === 'video') {
-      // Video export via backend ffmpeg
+      let exportWindow: Window | null = null;
+      try {
+        if (typeof window !== 'undefined') {
+          exportWindow = window.open('', '_blank');
+          if (exportWindow) {
+            try {
+              exportWindow.opener = null;
+            } catch {}
+          }
+        }
+      } catch {}
       setIsExporting(true);
       try {
         const tl: any = timeline;
@@ -2350,26 +2360,53 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
         }
 
         if (result.output_url && typeof result.output_url === 'string') {
-          console.log('[Video Export] output URL:', result.output_url);
-          // Open the exported video in a new tab instead of attaching it to the
-          // editor step's media/results.
+          const resolvedOutputUrl = (() => {
+            try {
+              return new URL(String(result.output_url), window.location.origin).toString();
+            } catch {
+              return String(result.output_url);
+            }
+          })();
+          console.log('[Video Export] output URL:', resolvedOutputUrl);
           try {
-            if (typeof window !== 'undefined') {
-              window.open(result.output_url, '_blank', 'noopener,noreferrer');
+            if (exportWindow && !exportWindow.closed) {
+              exportWindow.location.replace(resolvedOutputUrl);
             } else {
-              console.warn('[Video Export] window is undefined; cannot open new tab.');
+              const a = document.createElement('a');
+              a.href = resolvedOutputUrl;
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+              a.download = '';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
             }
           } catch (e) {
             console.warn('[Video Export] Failed to open export URL in new tab:', e);
+            if (exportWindow && !exportWindow.closed) {
+              try {
+                exportWindow.location.replace(resolvedOutputUrl);
+              } catch {}
+            }
           }
         } else {
           console.warn('[Video Export] No output_url in response', result);
+          if (exportWindow && !exportWindow.closed) {
+            try {
+              exportWindow.close();
+            } catch {}
+          }
           alert('Export finished, but no download URL was returned. Please check the console/logs for details.');
         }
 
         setShowExportModal(false);
       } catch (err: any) {
         console.error('Export error:', err);
+        if (exportWindow && !exportWindow.closed) {
+          try {
+            exportWindow.close();
+          } catch {}
+        }
         alert(`Export failed: ${err.message || 'Unknown error'}`);
       } finally {
         setIsExporting(false);

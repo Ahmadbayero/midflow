@@ -80,6 +80,28 @@ export function usePlanV2Execution() {
           return result;
         }
 
+        const artifacts = Array.isArray((result as any)?.artifacts) ? ((result as any).artifacts as any[]) : [];
+        const stepErrorArtifact = artifacts.find((artifact: any) => {
+          if (!artifact || artifact.type !== 'ui/error') return false;
+          const meta = artifact.metadata;
+          if (!meta || typeof meta !== 'object') return false;
+          const artifactStepId = meta.step_id ?? meta.target_step_id;
+          return typeof artifactStepId === 'string' && artifactStepId === params.stepId;
+        });
+        if (stepErrorArtifact) {
+          const meta = (stepErrorArtifact as any).metadata || {};
+          const message = typeof meta.message === 'string' && meta.message.trim()
+            ? meta.message.trim()
+            : 'Execution failed';
+          setError(message);
+          nodeIds.forEach(nid => setNodeStatus(nid, 'error'));
+          return {
+            ...result,
+            success: false,
+            error: message,
+          };
+        }
+
         // Mark nodes as success on successful execution
         nodeIds.forEach(nid => setNodeStatus(nid, 'success'));
 

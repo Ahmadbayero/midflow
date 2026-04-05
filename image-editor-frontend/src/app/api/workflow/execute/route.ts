@@ -288,6 +288,30 @@ export async function POST(request: NextRequest) {
 
       // Collect output media paths from execution step results
       const stepResults: any[] = [];
+      const stepResultSeen = new Set<string>();
+      for (const a of arts) {
+        try {
+          if (!a || a.type !== 'ui/error' || !a.metadata || typeof a.metadata !== 'object') continue;
+          const stepId = typeof a.metadata.step_id === 'string'
+            ? a.metadata.step_id
+            : (typeof a.metadata.target_step_id === 'string' ? a.metadata.target_step_id : '');
+          if (!stepId) continue;
+          const message = typeof a.metadata.message === 'string' && a.metadata.message.trim()
+            ? a.metadata.message.trim()
+            : 'Step execution failed';
+          const dedupeKey = `${stepId}::${message}`;
+          if (stepResultSeen.has(dedupeKey)) continue;
+          stepResultSeen.add(dedupeKey);
+          stepResults.push({
+            step_id: stepId,
+            success: false,
+            message,
+            error: typeof a.metadata.provider_error === 'string' && a.metadata.provider_error.trim()
+              ? a.metadata.provider_error.trim()
+              : message,
+          });
+        } catch {}
+      }
       // Heuristic extractor to collect URIs from various artifact shapes
       const collectUris = (a: any): string[] => {
         const uris: string[] = [];

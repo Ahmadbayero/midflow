@@ -5211,6 +5211,24 @@ export default function WorkflowPage() {
           console.warn('[WorkflowPage] Failed to seed processed media into store:', e);
         }
 
+        const executionResults = Array.isArray((result as any).execution_results)
+          ? ((result as any).execution_results as any[])
+          : [];
+        const failedStepEntries = executionResults.filter((entry: any) => {
+          if (!entry || typeof entry !== 'object') return false;
+          const stepId = entry.step_id;
+          return typeof stepId === 'string' && stepId && entry.success === false;
+        });
+        const failedStepErrors: Record<string, string> = {};
+        failedStepEntries.forEach((entry: any) => {
+          const sid = String(entry.step_id || '');
+          if (!sid || failedStepErrors[sid]) return;
+          const msg = typeof entry.message === 'string' && entry.message.trim()
+            ? entry.message.trim()
+            : (typeof entry.error === 'string' && entry.error.trim() ? entry.error.trim() : 'Step execution failed');
+          failedStepErrors[sid] = msg;
+        });
+
         console.log("[WorkflowPage] Backend execution successful. Patched download and review steps (if present).");
         // Stash graph_spec to support subsequent refine passes
         try { 
@@ -5226,18 +5244,33 @@ export default function WorkflowPage() {
           const statusMap: Record<string, 'success'> = {} as any;
           for (const s of updatedSteps) {
             const ids = (stepNodeMap && stepNodeMap[s.id] && stepNodeMap[s.id].length > 0) ? stepNodeMap[s.id] : [s.id];
+            if (failedStepErrors[s.id]) continue;
             ids.forEach(nid => { statusMap[nid] = 'success'; });
           }
           setNodeStatuses(statusMap as any);
         } catch {}
+        if (Object.keys(failedStepErrors).length > 0) {
+          setStepExecutionStatus(prev => {
+            const next = { ...prev };
+            Object.keys(failedStepErrors).forEach((sid) => {
+              next[sid] = 'error';
+            });
+            return next;
+          });
+          setStepExecutionErrors(prev => ({ ...prev, ...failedStepErrors }));
+        }
         // Also update legacy completedSteps for sidebar
-        const completedStepIds = new Set(updatedSteps.map(step => step.id));
+        const completedStepIds = new Set(updatedSteps
+          .map(step => step.id)
+          .filter((sid) => !failedStepErrors[sid]));
         setCompletedSteps(completedStepIds);
         console.log('[Workflow] Marked steps as completed:', Array.from(completedStepIds));
         console.log('[Workflow] Updated stepUploadedMediaFiles:', Object.keys(useWorkflowStore.getState().stepUploadedMediaFiles));
         setExecutionResult({
-          success: true,
-          message: result.message || 'Workflow executed successfully.',
+          success: Object.keys(failedStepErrors).length === 0,
+          message: Object.keys(failedStepErrors).length === 0
+            ? (result.message || 'Workflow executed successfully.')
+            : (Object.values(failedStepErrors)[0] || result.message || 'Some workflow steps failed.'),
           steps: updatedSteps,
         });
         // Clear validation result after successful execution - warnings are no longer relevant

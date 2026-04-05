@@ -869,63 +869,6 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
         },
     ],
 
-    # xai/grok-imagine-video (Replicate)
-    # Basic fields: model, prompt, image, video. Advanced: duration,
-    # resolution, aspect_ratio.
-    "xai/grok-imagine-video": [
-        {
-            "key": "duration",
-            "type": "integer",
-            "description": "Duration of the video in seconds (1-15). Ignored when editing a video.",
-            "minimum": 1,
-            "maximum": 15,
-            "default": 5,
-        },
-        {
-            "key": "resolution",
-            "type": "string",
-            "description": "Resolution of the video. Ignored when editing a video.",
-            "enum": ["720p", "480p"],
-            "default": "720p",
-        },
-        {
-            "key": "aspect_ratio",
-            "type": "string",
-            "description": (
-                "Aspect ratio of the video. For text-to-video, defaults to 16:9. "
-                "For image-to-video, defaults to the input image's native aspect ratio. "
-                "Ignored when editing a video."
-            ),
-            "enum": ["auto", "16:9", "4:3", "1:1", "9:16", "3:4", "3:2", "2:3"],
-            "default": "auto",
-        },
-    ],
-
-    # runwayml/gen-4.5 (Replicate)
-    # Basic fields: model, prompt, image. Advanced: seed, duration,
-    # aspect_ratio.
-    "runwayml/gen-4.5": [
-        {
-            "key": "seed",
-            "type": "integer",
-            "description": "Random seed. Set for reproducible generation.",
-        },
-        {
-            "key": "duration",
-            "type": "integer",
-            "description": "Duration of the output video in seconds.",
-            "enum": [5, 10],
-            "default": 5,
-        },
-        {
-            "key": "aspect_ratio",
-            "type": "string",
-            "description": "Video aspect ratio.",
-            "enum": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"],
-            "default": "16:9",
-        },
-    ],
-
     # kwaivgi/kling-v3-video (Replicate)
     # Basic fields: model, prompt, start_image. Advanced: negative_prompt,
     # end_image, mode, aspect_ratio, duration, generate_audio, multi_prompt.

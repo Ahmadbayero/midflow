@@ -95,9 +95,7 @@ For "video_style" steps in product-ad workflows built from uploaded product phot
 | kwaivgi/kling-v2.6 | General purpose video | — |
 | kwaivgi/kling-v3-video | Multi-shot video, long duration | duration (3-15 sec), aspect_ratio (16:9,9:16,1:1), mode (standard,pro) |
 | kwaivgi/kling-v3-omni-video | Type A Kling video with start/end frames, reference images, and optional reference video | duration (3-15 sec), aspect_ratio (16:9,9:16,1:1), mode (standard,pro), reference_images, reference_video |
-| runwayml/gen-4.5 | Cinematic video | duration (5,10 sec), aspect_ratio (16:9,9:16,4:3,3:4,1:1,21:9) |
 | minimax/hailuo-2.3 | General purpose video | — |
-| xai/grok-imagine-video | Creative video | duration (1-15 sec), resolution (720p,480p), aspect_ratio (auto,16:9,4:3,1:1,9:16,3:4,3:2,2:3) |
 | veed/fabric-1.0 | Talking head / portrait animation | resolution (480p,720p) |
 
 ### Upscale models (provider: replicate)

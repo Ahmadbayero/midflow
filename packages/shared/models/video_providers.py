@@ -186,22 +186,6 @@ def list_providers() -> List[Dict[str, Any]]:
                         "image_input": "none",
                     },
                     {
-                        "id": "runwayml/gen-4.5",
-                        "name": "Gen 4.5 (Runway)",
-                        "modes": ["text_to_video", "image_to_video"],
-                        "default_for": [],
-                        "image_input": "optional",
-                        "video_style_type": "B",
-                    },
-                    {
-                        "id": "xai/grok-imagine-video",
-                        "name": "Grok Imagine Video (xAI)",
-                        "modes": ["text_to_video", "image_to_video", "video_to_video"],
-                        "default_for": [],
-                        "image_input": "optional",
-                        "video_style_type": "B",
-                    },
-                    {
                         "id": "kwaivgi/kling-v3-video",
                         "name": "Kling V3 Video",
                         "modes": ["text_to_video", "image_to_video"],

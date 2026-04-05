@@ -66,7 +66,7 @@ For "video_lipsync" steps:
 - "model_id": "veed/fabric-1.0"
 - "advanced_defaults": {"resolution": "720p"}
 
-For "video_style" steps in product-photo social ad workflows that use uploaded product photos plus reference video/style guidance:
+For "video_style" steps in product-ad workflows built from uploaded product photos/images for social platforms like Instagram Reels or TikTok:
 - Prefer "model_id": "kwaivgi/kling-v3-omni-video" because it can use start/end frames, reference images, and optional reference video.
 
 ## Model Catalogue
@@ -81,7 +81,7 @@ For "video_style" steps in product-photo social ad workflows that use uploaded p
 | black-forest-labs/flux-2-pro | High quality editing (requires image input) | — |
 | recraft-ai/recraft-v3 | Graphic design, icons, illustrations | — |
 
-### Video models (provider: replicate)
+### Video models
 | model_id | Best for | Key advanced params |
 |---|---|---|
 | google/veo-3.1-fast | Default video gen (fast), text-to-video + image-to-video | duration (4,6,8 sec), resolution (720p,1080p), aspect_ratio (16:9,9:16) |
@@ -90,6 +90,8 @@ For "video_style" steps in product-photo social ad workflows that use uploaded p
 | wan-video/wan-2.6-t2v | Text-to-video | size (1280*720,720*1280,960*960,1088*832,832*1088,1920*1080,1080*1920,1440*1440,1632*1248,1248*1632), duration (5,10,15 sec), shot_type (multi,single), generate_audio |
 | pixverse/pixverse-v5 | Creative video with effects | duration (5,8 sec), quality (360p,540p,720p,1080p), aspect_ratio (16:9,9:16,1:1) |
 | bytedance/seedance-1.5-pro | High quality image-to-video | — |
+| atlascloud/sedeo-2.0 | Type A AtlasCloud video with first/last frame, reference images, reference video, native audio, and text-only web search | duration (-1,4-15 sec), ratio (16:9,4:3,1:1,3:4,9:16,21:9,adaptive), resolution (480p,720p), generate_audio, watermark, web_search |
+| atlascloud/sedeo-2.0-fast | Faster Type A AtlasCloud video with first/last frame, reference images, reference video, native audio, and draft mode | duration (-1,4-12 sec), ratio (16:9,4:3,1:1,3:4,9:16,21:9,adaptive), resolution (480p,720p), generate_audio, watermark, draft_mode |
 | kwaivgi/kling-v2.6 | General purpose video | — |
 | kwaivgi/kling-v3-video | Multi-shot video, long duration | duration (3-15 sec), aspect_ratio (16:9,9:16,1:1), mode (standard,pro) |
 | kwaivgi/kling-v3-omni-video | Type A Kling video with start/end frames, reference images, and optional reference video | duration (3-15 sec), aspect_ratio (16:9,9:16,1:1), mode (standard,pro), reference_images, reference_video |
@@ -386,12 +388,25 @@ def _is_product_photo_tiktok_ads_request(user_request: str) -> bool:
         "product photos",
         "product images",
         "product pictures",
+        "my products",
+        "my product",
+        "our products",
+        "our product",
+        "my brand",
+        "our brand",
+        "my catalog",
+        "our catalog",
+        "my store",
+        "our store",
     ]
     video_keywords = [
         "video",
         "videos",
         "video clip",
         "short video",
+        "instagram",
+        "instagram reel",
+        "instagram reels",
         "tiktok-style video",
         "tiktok style video",
         "reel",
@@ -413,6 +428,8 @@ def _is_product_photo_tiktok_ads_request(user_request: str) -> bool:
         "commercial",
         "promo",
         "promotion",
+        "campaign",
+        "instagram",
         "tiktok",
         "reels",
     ]

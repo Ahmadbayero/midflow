@@ -225,13 +225,13 @@ def list_providers() -> List[Dict[str, Any]]:
                         "default_for": [],
                         "image_input": "required",
                     },
-                    {
-                        "id": "recraft-ai/recraft-v3",
-                        "name": "Recraft V3 (AtlasCloud)",
-                        "modes": ["text_to_image"],
-                        "default_for": [],
-                        "image_input": "none",
-                    },
+                    # {
+                    #     "id": "recraft-ai/recraft-v3",
+                    #     "name": "Recraft V3 (AtlasCloud)",
+                    #     "modes": ["text_to_image"],
+                    #     "default_for": [],
+                    #     "image_input": "none",
+                    # },
                     {
                         "id": "atlascloud/real-esrgan",
                         "name": "Real-ESRGAN (AtlasCloud)",

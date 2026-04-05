@@ -9,6 +9,22 @@ import { GlowingEffect } from '@/components/ui/glowing-effect';
 import { normalizeStepDescription, normalizeStepTitle } from '@/lib/workflowStepPresentation';
 
 const SOFT_PROMPT_NEWLINE = '\u23CE';
+type TypeAMultiImageMode = 'reference_images_only' | 'first_last_only' | 'first_last_and_reference_images';
+
+function normalizeTypeAMultiImageMode(
+  modelId: string | null | undefined,
+  rawMode: string | null | undefined,
+): TypeAMultiImageMode {
+  const mode = (rawMode || '').trim();
+  if (mode === 'reference_images_only') return 'reference_images_only';
+  if (mode === 'first_last_and_reference_images') {
+    const baseModelId = (modelId || '').split(':', 1)[0];
+    if (baseModelId === 'atlascloud/sedeo-2.0' || baseModelId === 'atlascloud/sedeo-2.0-fast') {
+      return 'first_last_and_reference_images';
+    }
+  }
+  return 'first_last_only';
+}
 
 type VideoStylePlanResult = {
   ok: boolean;
@@ -21,11 +37,12 @@ function planVideoStyleExecutionClient(
   numImages: number,
   numPrompts: number,
   chainPrompts: boolean,
-  isVeo31Model: boolean,
+  typeAMultiImageMode: TypeAMultiImageMode | null | undefined,
 ): VideoStylePlanResult {
   const t = (styleTypeRaw || '').toUpperCase();
   const k = numImages > 0 ? numImages : 0;
   const m = numPrompts > 0 ? numPrompts : 0;
+  const typeAMode = typeAMultiImageMode || 'first_last_only';
   const result: VideoStylePlanResult = {
     ok: false,
     error: null,
@@ -74,11 +91,12 @@ function planVideoStyleExecutionClient(
       } else if (k === 2) {
         summary = `Will generate ${m} videos using image 1 as first frame and image 2 as last frame.`;
       } else {
-        // Only Veo 3.1 (not Veo 3.1 Fast) explicitly supports reference images.
-        if (isVeo31Model) {
-          summary = `Will generate ${m} videos using up to 3 selected images as reference images (no fixed first/last frame).`;
+        if (typeAMode === 'reference_images_only') {
+          summary = `Will generate ${m} videos using the selected images as reference images (no fixed first/last frame).`;
+        } else if (typeAMode === 'first_last_and_reference_images') {
+          summary = `Will generate ${m} videos using image 1 as first frame, image 2 as last frame, and the rest as reference images.`;
         } else {
-          summary = `Will generate ${m} videos using image 1 as first frame and image 2 as last frame.`;
+          summary = `Will generate ${m} videos using image 1 as first frame and image 2 as last frame; additional selected images will not be used.`;
         }
       }
     }
@@ -767,10 +785,16 @@ export function StepCard({
       const models = provider && Array.isArray((provider as any).models) ? (provider as any).models : [];
       const modelMeta = models.find((m: any) => m && m.id === modelId);
       let styleType: string | null = null;
+      let typeAMultiImageMode: TypeAMultiImageMode | null = null;
       if (modelMeta && typeof (modelMeta as any).video_style_type === 'string') {
         styleType = String((modelMeta as any).video_style_type);
       }
-      const isVeo31Model = providerId === 'replicate' && modelId === 'google/veo-3.1';
+      if (modelMeta && typeof (modelMeta as any).type_a_multi_image_mode === 'string') {
+        typeAMultiImageMode = normalizeTypeAMultiImageMode(
+          modelId,
+          String((modelMeta as any).type_a_multi_image_mode),
+        );
+      }
       if (!styleType) return null;
 
       const imageCount = effectiveVideoStyleInputCount;
@@ -799,7 +823,7 @@ export function StepCard({
       promptCount = effectivePromptLines.length;
 
       const chainEnabled = inputValues['chain_prompts'] === 'true';
-      const plan = planVideoStyleExecutionClient(styleType, imageCount, promptCount, chainEnabled, isVeo31Model);
+      const plan = planVideoStyleExecutionClient(styleType, imageCount, promptCount, chainEnabled, typeAMultiImageMode);
       const extended = {
         ...plan,
         imageCount,
@@ -2254,9 +2278,15 @@ export function StepCard({
                             if (modelMeta && typeof (modelMeta as any).video_style_type === 'string') {
                               styleType = String((modelMeta as any).video_style_type);
                             }
-                            const isVeo31Model = providerId === 'replicate' && modelId === 'google/veo-3.1';
+                            let typeAMultiImageMode: TypeAMultiImageMode | null = null;
+                            if (modelMeta && typeof (modelMeta as any).type_a_multi_image_mode === 'string') {
+                              typeAMultiImageMode = normalizeTypeAMultiImageMode(
+                                modelId,
+                                String((modelMeta as any).type_a_multi_image_mode),
+                              );
+                            }
 
-                            const mediaForStep = Array.isArray(inputMediaForStep) ? inputMediaForStep : [];
+                            const mediaForStep = Array.isArray(inputMediaForStep) ? (inputMediaForStep as any[]) : [];
                             const imageExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
                             let imageCount = 0;
                             for (const m of mediaForStep) {
@@ -2284,7 +2314,7 @@ export function StepCard({
 
                             const promptCount = effectivePromptLines.length;
                             if (styleType) {
-                              const plan = planVideoStyleExecutionClient(styleType, imageCount, promptCount, chainEnabled, isVeo31Model);
+                              const plan = planVideoStyleExecutionClient(styleType, imageCount, promptCount, chainEnabled, typeAMultiImageMode);
                               if (plan.ok) {
                                 _videoStyleSummary = plan.summary;
                               } else if (plan.error) {

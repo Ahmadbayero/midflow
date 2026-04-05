@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import os
 
 from shared.models.video_providers import (
+    get_type_a_multi_image_mode_for_model,
     get_video_style_type_for_model,
     plan_video_style_execution,
 )
@@ -43,6 +44,7 @@ def plan_video_style_if_applicable(
     Optional[str],
     List[str],
     List[str],
+    List[str],
     int,
     int,
     bool,
@@ -65,6 +67,7 @@ def plan_video_style_if_applicable(
     style_type_vs: Optional[str] = None
     prompt_lines_vs: List[str] = []
     image_uris_vs: List[str] = []
+    video_uris_vs: List[str] = []
     num_images_vs = 0
     num_prompts_vs = 0
     chain_flag_vs = False
@@ -100,6 +103,7 @@ def plan_video_style_if_applicable(
                     image_uris_vs.append(u)
                 elif ext in video_exts:
                     has_video_assets_vs = True
+                    video_uris_vs.append(u)
 
             siv_vs = run_ctx.get("step_input_values") or {}
             step_vals_vs = siv_vs.get(step_id_ctx) or {}
@@ -135,11 +139,14 @@ def plan_video_style_if_applicable(
                 )
             else:
                 style_type_vs = None
+                type_a_multi_image_mode_vs: Optional[str] = None
                 try:
                     if provider_vs and model_vs:
                         style_type_vs = get_video_style_type_for_model(provider_vs, model_vs)
+                        type_a_multi_image_mode_vs = get_type_a_multi_image_mode_for_model(provider_vs, model_vs)
                 except Exception:
                     style_type_vs = None
+                    type_a_multi_image_mode_vs = None
                 if style_type_vs:
                     try:
                         plan_vs = plan_video_style_execution(
@@ -147,6 +154,7 @@ def plan_video_style_if_applicable(
                             num_images_vs,
                             num_prompts_vs,
                             chain_flag_vs,
+                            type_a_multi_image_mode_vs,
                         )
                         if not plan_vs.get("ok", False):
                             err_vs = plan_vs.get("error")
@@ -169,6 +177,7 @@ def plan_video_style_if_applicable(
         style_type_vs,
         prompt_lines_vs,
         image_uris_vs,
+        video_uris_vs,
         num_images_vs,
         num_prompts_vs,
         chain_flag_vs,
@@ -182,6 +191,7 @@ def build_video_style_items_agg(
     video_style_plan: Optional[Dict[str, Any]],
     prompt_lines_vs: List[str],
     image_uris_vs: List[str],
+    video_uris_vs: List[str],
     num_images_vs: int,
     chain_flag_vs: bool,
     run_ctx: Dict[str, Any],
@@ -236,7 +246,10 @@ def build_video_style_items_agg(
                 if full_tool_name != "video.gen.text_to_video_batch":
                     full_tool_name = "video.gen.text_to_video_batch"
         elif st_vs == "A":
-            if chain_flag_vs and num_images_vs > 1:
+            if not image_uris_vs and not chain_flag_vs:
+                if full_tool_name != "video.gen.text_to_video_batch":
+                    full_tool_name = "video.gen.text_to_video_batch"
+            elif chain_flag_vs and num_images_vs > 1:
                 if full_tool_name != "video.gen.image_to_video_batch":
                     full_tool_name = "video.gen.image_to_video_batch"
             elif chain_flag_vs:
@@ -257,9 +270,21 @@ def build_video_style_items_agg(
 
     items_tmp: List[Dict[str, Any]] = []
 
+    if full_tool_name == "video.gen.text_to_video_batch":
+        for idx_vs, clip in enumerate(clips_vs):
+            if not isinstance(clip, dict):
+                continue
+            pi = clip.get("prompt_index")
+            p_txt = _vs_prompt_for_index(pi)
+            out_uri_vs = f"{base_dir_vs}/clip_{idx_vs:03d}.mp4"
+            it_vs: Dict[str, Any] = {"output_uri": out_uri_vs}
+            if isinstance(p_txt, str) and p_txt:
+                it_vs["prompt"] = p_txt
+            items_tmp.append(it_vs)
+
     # Image-to-video batch for Type A/B using first/last/reference frames or
     # explicit per-clip image indices (for style type B).
-    if full_tool_name == "video.gen.image_to_video_batch":
+    elif full_tool_name == "video.gen.image_to_video_batch":
         if st_vs == "A":
             if num_images_vs > 0 and image_uris_vs:
                 for idx_vs, clip in enumerate(clips_vs):
@@ -288,6 +313,8 @@ def build_video_style_items_agg(
                         # extra reference frames into local paths and pass
                         # them as extra_image_paths to the provider.
                         it_vs["ref_image_uris"] = ref_uris
+                    if video_uris_vs:
+                        it_vs["reference_video_uri"] = video_uris_vs[0]
                     items_tmp.append(it_vs)
         else:
             for idx_vs, clip in enumerate(clips_vs):

@@ -420,6 +420,45 @@ def _build_product_photo_video_style_ads_flow(
     ]
 
 
+def _build_video_first_product_ads_flow(
+    step_configs: List[Dict[str, Any]],
+    user_request: str,
+) -> List[Dict[str, Any]]:
+    upload_pool = [dict(s) for s in (step_configs or []) if str(s.get("kind") or "") == "upload"]
+    preserved_configs = [dict(s) for s in (step_configs or []) if isinstance(s, dict)]
+
+    upload_config = _build_upload_config(upload_pool, ["image"], 16)
+    style_config = _preserve_first_kind_config(
+        preserved_configs,
+        "style",
+        {"kind": "style", "prompt": user_request},
+    )
+    video_style_config = _take_first_matching_config(
+        preserved_configs,
+        lambda s: str(s.get("kind") or "") == "video_style",
+    )
+    if video_style_config is None:
+        video_style_config = _take_first_matching_config(
+            preserved_configs,
+            lambda s: str(s.get("kind") or "") == "video_generate",
+        )
+    if video_style_config is None:
+        video_style_config = {"kind": "video_style", "prompt": user_request}
+    else:
+        video_style_config = dict(video_style_config)
+    video_style_config["kind"] = "video_style"
+    editor_config = _preserve_first_kind_config(preserved_configs, "editor", {"kind": "editor"})
+    download_config = _preserve_first_kind_config(preserved_configs, "download", {"kind": "download"})
+
+    return [
+        upload_config,
+        style_config,
+        video_style_config,
+        editor_config,
+        download_config,
+    ]
+
+
 def _normalize_analysis_blocks(step_configs: List[Dict[str, Any]], user_request: str) -> List[Dict[str, Any]]:
     result = [dict(s) for s in (step_configs or []) if isinstance(s, dict) and s.get("kind")]
     if not result:
@@ -587,6 +626,62 @@ def _is_ugc_ads_intent(user_request: str) -> bool:
     )
 
 
+def _is_video_first_product_ads_intent(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+
+    if _is_product_photo_video_style_ads_intent(user_request) or _is_reference_video_ads_intent(user_request):
+        return False
+
+    product_keywords = [
+        "product",
+        "products",
+        "catalog",
+        "catalogue",
+        "brand",
+        "store",
+    ]
+    owned_asset_keywords = [
+        "my products",
+        "my product",
+        "our products",
+        "our product",
+        "my brand",
+        "our brand",
+        "my catalog",
+        "our catalog",
+        "my store",
+        "our store",
+    ]
+    ad_keywords = [
+        "ad",
+        "ads",
+        "advert",
+        "commercial",
+        "promo",
+        "promotion",
+        "campaign",
+        "instagram",
+        "instagram reel",
+        "instagram reels",
+        "reels",
+        "tiktok",
+        "social ad",
+        "video ad",
+        "product ad",
+        "product ads",
+    ]
+
+    has_ad_intent = any(k in req for k in ad_keywords)
+    has_product_context = (
+        _has_product_photo_asset_intent(user_request)
+        or any(k in req for k in owned_asset_keywords)
+        or (any(k in req for k in product_keywords) and has_ad_intent)
+    )
+    return has_product_context and has_ad_intent
+
+
 def _fallback_arrangement(user_request: str) -> List[str]:
     req = (user_request or "").lower()
 
@@ -602,6 +697,9 @@ def _fallback_arrangement(user_request: str) -> List[str]:
 
     if _is_product_photo_video_style_ads_intent(user_request):
         return ["upload", "style", "analyze_video", "video_style", "editor", "download"]
+
+    if _is_video_first_product_ads_intent(user_request):
+        return ["upload", "style", "video_style", "editor", "download"]
 
     if any(k in req for k in ["caption", "captions", "subtitle", "subtitles", "auto caption", "auto-caption"]):
         return ["upload", "auto_caption", "download"]
@@ -643,6 +741,8 @@ def _validate_and_fix_configs(step_configs: List[Dict[str, Any]], user_request: 
 
     if _is_product_photo_video_style_ads_intent(user_request):
         result = _build_product_photo_video_style_ads_flow(result, user_request)
+    elif _is_video_first_product_ads_intent(user_request):
+        result = _build_video_first_product_ads_flow(result, user_request)
 
     kinds = [str(s.get("kind") or "") for s in result]
     has_generate = "generate" in kinds
@@ -757,7 +857,7 @@ Do NOT use "style" for explainer videos - use "generate" instead (pure text-to-i
 8. "upscale" needs images from either "upload" or "style" or "generate" (it enhances/enlarges images)
 9. "download" is ALWAYS the last step
 10. Pure audio / TTS-only workflows (just "tts" then "download") generally do NOT need an editor step.
-11. When the user talks about improving or creating professional photos of their OWN products/brand (e.g., "my brand", "my product photos", "our product images") and does NOT mention "explainer", "storyboard", "tutorial", "educational", or "video about [topic]", prefer a workflow that starts with an "upload" step followed by a "style" or "upscale" step. However, if the request is for an explainer/storyboard/educational video, ALWAYS use the 5-step explainer pattern above instead. If the user only describes a desired scene, character, or event in general terms WITHOUT mentioning their own photos/videos or existing files (for example, "I want to create a video of a comedian on stage cracking jokes on a Nigerian wedding occasion."), treat this as a pure AI generation request (use "generate" and/or "video_generate") and DO NOT add an "upload" step unless another rule (like auto_caption or video_lipsync) explicitly requires it.
+11. When the user talks about improving or creating professional photos of their OWN products/brand (e.g., "my brand", "my product photos", "our product images") and does NOT mention "explainer", "storyboard", "tutorial", "educational", or "video about [topic]", prefer a workflow that starts with an "upload" step followed by a "style" or "upscale" step. If the user is asking for a PRODUCT AD / COMMERCIAL / REELS / TIKTOK style output for their own products or brand, prefer a VIDEO-FIRST workflow: upload -> style -> video_style -> editor -> download. However, if the request is for an explainer/storyboard/educational video, ALWAYS use the 5-step explainer pattern above instead. If the user only describes a desired scene, character, or event in general terms WITHOUT mentioning their own photos/videos or existing files (for example, "I want to create a video of a comedian on stage cracking jokes on a Nigerian wedding occasion."), treat this as a pure AI generation request (use "generate" and/or "video_generate") and DO NOT add an "upload" step unless another rule (like auto_caption or video_lipsync) explicitly requires it.
 12. For auto_caption workflows (adding subtitles/auto captions to videos), when the user talks about "my video(s)" or existing uploads, you MUST include an "upload" step for videos before the "auto_caption" step (use allowed_file_types: ["video"] for that upload).
 13. For lip sync workflows (syncing a video to a separate audio/voiceover track), you MUST include an "upload" step before "video_lipsync". When the user already has both video and audio, set allowed_file_types: ["video", "audio"]. When they have a script but no audio yet, add a "tts" step to generate the voiceover before "video_lipsync" (pattern: upload -> tts -> video_lipsync -> download).
 
@@ -909,6 +1009,9 @@ Output: {"steps": [{"kind": "tts", "title": "Generate Voiceover", "prompt": "<co
 
 User: "i want to create professional product pictures for my brand"
 Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Create Professional Product Photos", "prompt": "create professional, studio-quality product photos of my brand items with clean backgrounds and consistent lighting"}, {"kind": "editor"}, {"kind": "download"}]}
+
+User: "i want to create a product ad for my products for instagram reels"
+Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Style Product Ad Frames", "prompt": "transform the uploaded product photos into polished, premium social ad visuals with strong product focus, clean backgrounds, bold framing, and high-end commercial lighting"}, {"kind": "video_style", "title": "Animate Product Ad Video", "prompt": "turn the styled product visuals into an Instagram Reels-ready product ad video with energetic pacing, product hero moments, premium motion, and a clear social-first commercial feel"}, {"kind": "editor"}, {"kind": "download"}]}
 
 User: "add subtitles or auto captions to my videos"
 Output: {"steps": [

@@ -424,6 +424,29 @@ def _extract_first_output_url(pred: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _extract_first_video_output_url(pred: Dict[str, Any]) -> Optional[str]:
+    try:
+        out = pred.get("output")
+        if not out:
+            out = pred.get("outputs")
+        if isinstance(out, list) and out:
+            for item in out:
+                if not isinstance(item, str) or not item.strip():
+                    continue
+                item_clean = item.strip()
+                lowered = item_clean.lower().split("?", 1)[0]
+                if lowered.endswith((".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")):
+                    return item_clean
+            first = out[0]
+            if isinstance(first, str) and first.strip():
+                return first.strip()
+        if isinstance(out, str) and out.strip():
+            return out.strip()
+    except Exception:
+        return None
+    return None
+
+
 def _download_image(url: str) -> bytes:
     last_err: Optional[Exception] = None
     for attempt in range(5):
@@ -1007,6 +1030,9 @@ def _resolve_video_model_alias(model_id: str, *, mode: str) -> str:
             return "alibaba/wan-2.6/text-to-video"
         return "alibaba/wan-2.6/image-to-video-flash"
 
+    if base in {"atlascloud/sedeo-2.0", "atlascloud/sedeo-2.0-fast"}:
+        return base
+
     # Legacy/base ids used in older plans or cross-provider equivalents.
     # Normalize these to explicit AtlasCloud mode-specific ids.
     mode_aliases: Dict[str, Dict[str, str]] = {
@@ -1025,6 +1051,14 @@ def _resolve_video_model_alias(model_id: str, *, mode: str) -> str:
         "google/veo3.1": {
             "text": "google/veo3.1/text-to-video",
             "image": "google/veo3.1/image-to-video",
+        },
+        "bytedance/seedance-2.0": {
+            "text": "atlascloud/sedeo-2.0",
+            "image": "atlascloud/sedeo-2.0",
+        },
+        "bytedance/seedance-2.0-fast": {
+            "text": "atlascloud/sedeo-2.0-fast",
+            "image": "atlascloud/sedeo-2.0-fast",
         },
         "kwaivgi/kling-v2.6": {
             "text": "kwaivgi/kling-v2.6/text-to-video",
@@ -1059,6 +1093,292 @@ def _resolve_video_model_alias(model_id: str, *, mode: str) -> str:
 
     # Default: pass through base model as-is
     return base
+
+
+def _is_sedeo_model(model_id: str) -> bool:
+    base = normalize_model_id(model_id).split(":", 1)[0].strip().lower()
+    return base in {"atlascloud/sedeo-2.0", "atlascloud/sedeo-2.0-fast"}
+
+
+def _infer_media_mime(path_or_url: str, default_mime: str) -> str:
+    try:
+        p = str(path_or_url or "")
+        if p.startswith("http://") or p.startswith("https://"):
+            p = urlparse(p).path or ""
+        guessed = mimetypes.guess_type(p)[0]
+        if isinstance(guessed, str) and guessed:
+            return guessed
+    except Exception:
+        pass
+    return default_mime
+
+
+def _encode_media_reference_for_sedeo(path_or_url: str, *, default_mime: str) -> str:
+    if not isinstance(path_or_url, str) or not path_or_url:
+        raise RuntimeError("Missing Sedeo media input")
+    if path_or_url.startswith("http://") or path_or_url.startswith("https://") or path_or_url.startswith("asset://"):
+        return path_or_url
+    with open(path_or_url, "rb") as f:
+        raw = f.read()
+    mime = _infer_media_mime(path_or_url, default_mime)
+    b64 = base64.b64encode(raw).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def _coerce_sedeo_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes", "y", "on"}:
+            return True
+        if lowered in {"false", "0", "no", "n", "off"}:
+            return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+def _coerce_sedeo_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        try:
+            return int(value)
+        except Exception:
+            return None
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        try:
+            return int(s)
+        except Exception:
+            return None
+    return None
+
+
+def _apply_sedeo_options_to_payload(
+    payload: Dict[str, Any],
+    *,
+    model_name: str,
+    options: Optional[Dict[str, Any]],
+    is_text_only: bool,
+) -> None:
+    opts = options if isinstance(options, dict) else {}
+
+    raw_resolution = opts.get("resolution") or opts.get("quality")
+    resolution = "720p"
+    if isinstance(raw_resolution, str):
+        lowered = raw_resolution.strip().lower()
+        if lowered in {"480", "480p"}:
+            resolution = "480p"
+        elif lowered in {"720", "720p"}:
+            resolution = "720p"
+    payload["resolution"] = resolution
+
+    raw_ratio = opts.get("ratio") or opts.get("aspect_ratio")
+    ratio = "adaptive"
+    if isinstance(raw_ratio, str):
+        ratio_candidate = raw_ratio.strip()
+        if ratio_candidate.lower() == "adaptive":
+            ratio = "adaptive"
+        elif ratio_candidate in {"16:9", "4:3", "1:1", "3:4", "9:16", "21:9"}:
+            ratio = ratio_candidate
+    payload["ratio"] = ratio
+
+    duration_default = 5
+    duration_allowed = set(range(4, 16)) if model_name == "atlascloud/sedeo-2.0" else set(range(4, 13))
+    duration_value = _coerce_sedeo_int(opts.get("duration"))
+    if duration_value == -1 or duration_value in duration_allowed:
+        payload["duration"] = duration_value
+    else:
+        payload["duration"] = duration_default
+
+    payload["generate_audio"] = _coerce_sedeo_bool(opts.get("generate_audio"), True)
+    payload["watermark"] = _coerce_sedeo_bool(opts.get("watermark"), False)
+
+    if model_name == "atlascloud/sedeo-2.0-fast":
+        payload["draft_mode"] = _coerce_sedeo_bool(opts.get("draft_mode"), False)
+
+    if model_name == "atlascloud/sedeo-2.0" and is_text_only:
+        tools_val = opts.get("tools")
+        if isinstance(tools_val, list) and tools_val:
+            payload["tools"] = tools_val
+        elif _coerce_sedeo_bool(opts.get("web_search"), False):
+            payload["tools"] = [{"type": "web_search"}]
+
+
+def _unwrap_atlas_task_data(raw: Any) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    data = raw.get("data")
+    if isinstance(data, dict):
+        return data
+    result = raw.get("result")
+    if isinstance(result, dict):
+        return result
+    prediction = raw.get("prediction")
+    if isinstance(prediction, dict):
+        return prediction
+    return raw
+
+
+def _raise_sedeo_task_error(data: Dict[str, Any], fallback_message: str) -> None:
+    error_text = str(data.get("error") or data.get("message") or fallback_message or "generation failed").strip()
+    raise RuntimeError(f"AtlasCloud Sedeo task failed: {error_text}")
+
+
+def _run_sedeo_task(payload: Dict[str, Any]) -> Dict[str, Any]:
+    url = f"{_ATLASCLOUD_BASE_URL}/api/v1/model/sedeo/tasks"
+    headers = _build_headers()
+    try:
+        resp = requests.post(url, json=payload, headers=headers, timeout=60)
+    except Exception as e:
+        raise RuntimeError(f"AtlasCloud Sedeo request failed: {e}")
+
+    try:
+        raw = resp.json() or {}
+    except Exception as e:
+        raise RuntimeError(f"AtlasCloud Sedeo returned non-JSON response: {e}")
+
+    data = _unwrap_atlas_task_data(raw)
+    if resp.status_code >= 400 and not data:
+        text = _extract_error_text(resp)
+        raise RuntimeError(f"AtlasCloud Sedeo error {resp.status_code}: {text}")
+
+    status = str(data.get("status") or "").lower()
+    if status == "completed":
+        return data
+    if status in {"failed", "timeout"}:
+        _raise_sedeo_task_error(data, str(raw.get("message") or ""))
+
+    task_id = str(data.get("id") or "").strip()
+    urls = data.get("urls") or {}
+    get_url = None
+    if isinstance(urls, dict):
+        get_candidate = urls.get("get")
+        if isinstance(get_candidate, str) and get_candidate.strip():
+            get_url = get_candidate.strip()
+    if not get_url and task_id:
+        get_url = f"{_ATLASCLOUD_BASE_URL}/api/v1/model/sedeo/tasks/{task_id}"
+    if not get_url:
+        raise RuntimeError("AtlasCloud Sedeo task did not return a poll URL or task id")
+
+    model_name = str(payload.get("model") or "").split(":", 1)[0].strip().lower()
+    try:
+        base_poll_timeout_sec = int(os.getenv("ATLASCLOUD_VIDEO_POLL_TIMEOUT_SEC", "600"))
+    except Exception:
+        base_poll_timeout_sec = 600
+    if base_poll_timeout_sec <= 0:
+        base_poll_timeout_sec = 600
+    poll_timeout_sec = base_poll_timeout_sec * VIDEO_POLL_TIMEOUT_MULTIPLIER
+    try:
+        delay_s = float(os.getenv("ATLASCLOUD_VIDEO_POLL_INTERVAL_SEC", "2.0"))
+    except Exception:
+        delay_s = 2.0
+    if delay_s <= 0:
+        delay_s = 2.0
+
+    start_ts = time.time()
+    deadline_ts = start_ts + float(poll_timeout_sec)
+    attempt = 0
+    while time.time() < deadline_ts:
+        attempt += 1
+        try:
+            poll_resp = requests.get(get_url, headers=headers, timeout=60)
+        except Exception:
+            time.sleep(delay_s)
+            continue
+
+        try:
+            poll_raw = poll_resp.json() or {}
+        except Exception as e:
+            raise RuntimeError(f"AtlasCloud Sedeo poll returned non-JSON response: {e}")
+
+        poll_data = _unwrap_atlas_task_data(poll_raw)
+        poll_status = str(poll_data.get("status") or "").lower()
+        if poll_status == "completed":
+            return poll_data
+        if poll_status in {"failed", "timeout"}:
+            _raise_sedeo_task_error(poll_data, str(poll_raw.get("message") or ""))
+
+        if poll_resp.status_code >= 400 and poll_status not in {"processing", "running", "queued"}:
+            text = _extract_error_text(poll_resp)
+            raise RuntimeError(f"AtlasCloud Sedeo poll error {poll_resp.status_code}: {text}")
+
+        time.sleep(delay_s)
+
+    elapsed = max(0.0, time.time() - start_ts)
+    raise RuntimeError(
+        f"AtlasCloud Sedeo task did not complete in time (model={model_name or 'unknown'} elapsed={elapsed:.1f}s timeout={poll_timeout_sec}s attempts={attempt})"
+    )
+
+
+def _build_sedeo_payload(
+    *,
+    model_id: str,
+    prompt: Optional[str] = None,
+    init_image_path: Optional[str] = None,
+    end_image_path: Optional[str] = None,
+    extra_image_paths: Optional[List[str]] = None,
+    reference_video_path: Optional[str] = None,
+    options: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    model_name = normalize_model_id(model_id).split(":", 1)[0].strip()
+    content: List[Dict[str, Any]] = []
+
+    prompt_text = (prompt or "").strip()
+    if prompt_text:
+        content.append({"type": "text", "text": prompt_text})
+
+    if init_image_path:
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": _encode_media_reference_for_sedeo(init_image_path, default_mime="image/png")},
+                "role": "first_frame",
+            }
+        )
+
+    if end_image_path:
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": _encode_media_reference_for_sedeo(end_image_path, default_mime="image/png")},
+                "role": "last_frame",
+            }
+        )
+
+    for ref_path in (extra_image_paths or [])[:9]:
+        if not isinstance(ref_path, str) or not ref_path:
+            continue
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": _encode_media_reference_for_sedeo(ref_path, default_mime="image/png")},
+                "role": "reference_image",
+            }
+        )
+
+    if reference_video_path:
+        content.append(
+            {
+                "type": "video_url",
+                "video_url": {"url": _encode_media_reference_for_sedeo(reference_video_path, default_mime="video/mp4")},
+                "role": "reference_video",
+            }
+        )
+
+    if not content:
+        raise RuntimeError("AtlasCloud Sedeo requires at least one prompt, image, or reference video input")
+
+    payload: Dict[str, Any] = {"model": model_name, "content": content}
+    is_text_only = bool(prompt_text) and not init_image_path and not end_image_path and not extra_image_paths and not reference_video_path
+    _apply_sedeo_options_to_payload(payload, model_name=model_name.lower(), options=options, is_text_only=is_text_only)
+    return payload
 
 
 def _apply_video_options_to_payload(payload: Dict[str, Any], options: Optional[Dict[str, Any]]) -> None:
@@ -1141,6 +1461,8 @@ def _apply_video_options_to_payload(payload: Dict[str, Any], options: Optional[D
     except Exception:
         model_name = ""
 
+    model_l = model_name.lower()
+
     # Normalize audio toggles across Kling variants. Different AtlasCloud
     # model families expose either `sound` or `generate_audio`.
     try:
@@ -1156,7 +1478,6 @@ def _apply_video_options_to_payload(payload: Dict[str, Any], options: Optional[D
                     audio_val = b
                     break
 
-        model_l = model_name.lower()
         is_kling_26_family = model_l in {
             "kwaivgi/kling-v2.6",
             "kwaivgi/kling-v2.6/text-to-video",
@@ -1256,12 +1577,29 @@ def generate_text_to_video_result(
     if not model:
         raise RuntimeError("AtlasCloud model_id is required for text-to-video")
 
+    if _is_sedeo_model(model):
+        pred = _run_sedeo_task(
+            _build_sedeo_payload(
+                model_id=model,
+                prompt=prompt,
+                options=options,
+            )
+        )
+        url = _extract_first_video_output_url(pred)
+        if not isinstance(url, str) or not url:
+            raise RuntimeError("AtlasCloud Sedeo output did not contain a video URL")
+        try:
+            data = _download_image(url)
+        except Exception:
+            data = None
+        return {"bytes": data, "url": url}
+
     payload: Dict[str, Any] = {"model": model, "prompt": prompt or ""}
 
     _apply_video_options_to_payload(payload, options)
 
     pred = _run_video_prediction(payload)
-    url = _extract_first_output_url(pred)
+    url = _extract_first_video_output_url(pred)
     if not isinstance(url, str) or not url:
         raise RuntimeError("AtlasCloud output did not contain a video URL")
 
@@ -1295,6 +1633,7 @@ def generate_image_to_video_result(
     prompt: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
     extra_image_paths: Optional[List[str]] = None,
+    reference_video_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Call an AtlasCloud image-conditioned video model and return {'bytes', 'url'}.
@@ -1304,6 +1643,27 @@ def generate_image_to_video_result(
         raise RuntimeError("AtlasCloud model_id is required for image-to-video")
     if not init_image_path:
         raise RuntimeError("init_image_path is required for AtlasCloud image-to-video")
+
+    if _is_sedeo_model(model):
+        pred = _run_sedeo_task(
+            _build_sedeo_payload(
+                model_id=model,
+                prompt=prompt,
+                init_image_path=init_image_path,
+                end_image_path=end_image_path,
+                extra_image_paths=extra_image_paths,
+                reference_video_path=reference_video_path,
+                options=options,
+            )
+        )
+        url = _extract_first_video_output_url(pred)
+        if not isinstance(url, str) or not url:
+            raise RuntimeError("AtlasCloud Sedeo output did not contain a video URL")
+        try:
+            data = _download_image(url)
+        except Exception:
+            data = None
+        return {"bytes": data, "url": url}
 
     base_model = (model or "").split(":", 1)[0].strip().lower()
 
@@ -1389,7 +1749,8 @@ def generate_image_to_video_result(
         pred = _run_video_prediction(payload)
     except RuntimeError as e:
         msg = str(e)
-        if base_model in base64_retry_models and "valid base64" in msg.lower():
+        msg_lower = msg.lower()
+        if base_model in base64_retry_models and "valid base64" in msg_lower:
             logger.warning(
                 "AtlasCloud i2v rejected frame inputs as base64; retrying once with URL frames downloaded and encoded as raw base64"
             )
@@ -1406,7 +1767,7 @@ def generate_image_to_video_result(
             pred = _run_video_prediction(retry_payload)
         else:
             raise
-    url = _extract_first_output_url(pred)
+    url = _extract_first_video_output_url(pred)
     if not isinstance(url, str) or not url:
         raise RuntimeError("AtlasCloud output did not contain a video URL")
 
@@ -1426,6 +1787,7 @@ def generate_image_to_video(
     prompt: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
     extra_image_paths: Optional[List[str]] = None,
+    reference_video_path: Optional[str] = None,
 ) -> bytes:
     """Compatibility wrapper returning raw video bytes or raising."""
     res = generate_image_to_video_result(
@@ -1435,6 +1797,7 @@ def generate_image_to_video(
         prompt=prompt,
         options=options,
         extra_image_paths=extra_image_paths,
+        reference_video_path=reference_video_path,
     )
     data = res.get("bytes") if isinstance(res, dict) else None
     if data is not None:

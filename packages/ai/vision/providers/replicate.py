@@ -1619,7 +1619,7 @@ def generate_video_to_video_control(
 def generate_image_to_video_result(
     *,
     model_id: str,
-    init_image_path: str,
+    init_image_path: Optional[str],
     end_image_path: Optional[str] = None,
     prompt: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
@@ -1648,7 +1648,8 @@ def generate_image_to_video_result(
     is_veo_31 = base_model == "google/veo-3.1"
     is_veo_31_fast = base_model == "google/veo-3.1-fast"
     is_kling_v26 = base_model == "kwaivgi/kling-v2.6"
-    is_kling_v3_family = base_model in {"kwaivgi/kling-v3-video", "kwaivgi/kling-v3-omni-video"}
+    is_kling_v3_video = base_model == "kwaivgi/kling-v3-video"
+    is_kling_v3_omni = base_model == "kwaivgi/kling-v3-omni-video"
     is_hailuo02_family = base_model in {"minimax/hailuo-02", "minimax/hailuo-02-fast"}
     is_seedance15_pro = base_model == "bytedance/seedance-1.5-pro"
     is_wan_26_i2v = base_model == "wan-video/wan-2.6-i2v"
@@ -1710,8 +1711,9 @@ def generate_image_to_video_result(
             return open(path, "rb")
 
         # Open start/end frames
-        start_f = _coerce_image_input(init_image_path)
-        img_files.append(start_f)
+        if init_image_path:
+            start_f = _coerce_image_input(init_image_path)
+            img_files.append(start_f)
         if end_image_path:
             try:
                 end_f = _coerce_image_input(end_image_path)
@@ -1860,15 +1862,24 @@ def generate_image_to_video_result(
                     except Exception:
                         pass
 
-            elif is_kling_v3_family:
+            elif is_kling_v3_omni:
+                if init_image_path:
+                    inputs["start_image"] = primary
+                if end_image_path and second is not None:
+                    inputs["end_image"] = second
+                if "reference_images" in props:
+                    try:
+                        ref_inputs = extra_files
+                        if not init_image_path:
+                            ref_inputs = img_files
+                        inputs["reference_images"] = ref_inputs
+                    except Exception:
+                        pass
+
+            elif is_kling_v3_video:
                 inputs["start_image"] = primary
                 if second is not None:
                     inputs["end_image"] = second
-                if extra_files and "reference_images" in props:
-                    try:
-                        inputs["reference_images"] = extra_files
-                    except Exception:
-                        pass
 
             else:
                 img_spec = _select_image_field(props)
@@ -1920,15 +1931,24 @@ def generate_image_to_video_result(
                     except Exception:
                         pass
 
-            elif is_kling_v3_family:
+            elif is_kling_v3_omni:
+                if init_image_path:
+                    inputs["start_image"] = primary
+                if end_image_path and second is not None:
+                    inputs["end_image"] = second
+                if extra_files or not init_image_path:
+                    try:
+                        ref_inputs = extra_files
+                        if not init_image_path:
+                            ref_inputs = img_files
+                        inputs["reference_images"] = ref_inputs
+                    except Exception:
+                        pass
+
+            elif is_kling_v3_video:
                 inputs["start_image"] = primary
                 if second is not None:
                     inputs["end_image"] = second
-                if extra_files:
-                    try:
-                        inputs["reference_images"] = extra_files
-                    except Exception:
-                        pass
 
             else:
                 inputs["image"] = primary
@@ -1986,7 +2006,7 @@ def generate_image_to_video_result(
 def generate_image_to_video(
     *,
     model_id: str,
-    init_image_path: str,
+    init_image_path: Optional[str],
     end_image_path: Optional[str] = None,
     prompt: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,

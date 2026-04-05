@@ -61,6 +61,7 @@ def list_providers() -> List[Dict[str, Any]]:
                         "default_for": ["text_to_video"],
                         "image_input": "optional",
                         "video_style_type": "A",
+                        "type_a_multi_image_mode": "first_last_only",
                     },
                     {
                         "id": "google/veo-3.1",
@@ -69,6 +70,7 @@ def list_providers() -> List[Dict[str, Any]]:
                         "default_for": [],
                         "image_input": "optional",
                         "video_style_type": "A",
+                        "type_a_multi_image_mode": "reference_images_only",
                     },
                     {
                         "id": "pixverse/pixverse-v5",
@@ -197,7 +199,7 @@ def list_providers() -> List[Dict[str, Any]]:
                         "modes": ["text_to_video", "image_to_video", "video_to_video"],
                         "default_for": [],
                         "image_input": "optional",
-                        "video_style_type": "A",
+                        "video_style_type": "B",
                     },
                     {
                         "id": "kwaivgi/kling-v3-video",
@@ -206,6 +208,7 @@ def list_providers() -> List[Dict[str, Any]]:
                         "default_for": [],
                         "image_input": "optional",
                         "video_style_type": "A",
+                        "type_a_multi_image_mode": "first_last_only",
                     },
                     {
                         "id": "kwaivgi/kling-v3-omni-video",
@@ -214,6 +217,7 @@ def list_providers() -> List[Dict[str, Any]]:
                         "default_for": [],
                         "image_input": "optional",
                         "video_style_type": "A",
+                        "type_a_multi_image_mode": "reference_images_only",
                     },
                     {
                         "id": "veed/fabric-1.0",
@@ -304,6 +308,24 @@ def list_providers() -> List[Dict[str, Any]]:
                         "default_for": [],
                         "image_input": "required",
                         "video_style_type": "A",
+                    },
+                    {
+                        "id": "atlascloud/sedeo-2.0",
+                        "name": "Sedeo 2.0 (AtlasCloud)",
+                        "modes": ["text_to_video", "image_to_video"],
+                        "default_for": [],
+                        "image_input": "optional",
+                        "video_style_type": "A",
+                        "type_a_multi_image_mode": "first_last_and_reference_images",
+                    },
+                    {
+                        "id": "atlascloud/sedeo-2.0-fast",
+                        "name": "Sedeo 2.0 Fast (AtlasCloud)",
+                        "modes": ["text_to_video", "image_to_video"],
+                        "default_for": [],
+                        "image_input": "optional",
+                        "video_style_type": "A",
+                        "type_a_multi_image_mode": "first_last_and_reference_images",
                     },
                     {
                         "id": "kwaivgi/kling-v2.6-pro/text-to-video",
@@ -450,7 +472,7 @@ def default_model_for_mode(mode: str) -> Dict[str, str] | None:
     return None
 
 
-def get_video_style_type_for_model(provider_id: str, model_id: str) -> str | None:
+def _get_video_model_metadata(provider_id: str, model_id: str) -> Dict[str, Any] | None:
     if not provider_id or not model_id:
         return None
     providers = list_providers()
@@ -465,20 +487,50 @@ def get_video_style_type_for_model(provider_id: str, model_id: str) -> str | Non
         for m in models:
             if not isinstance(m, dict):
                 continue
-            mid = m.get("id")
-            if mid != model_id:
-                continue
-            t = m.get("video_style_type")
-            if isinstance(t, str) and t in {"A", "B", "C"}:
-                return t
-            return None
+            if m.get("id") == model_id:
+                return m
     return None
 
 
-def plan_video_style_execution(style_type: str, num_images: int, num_prompts: int, chain_prompts: bool) -> Dict[str, Any]:
+def get_video_style_type_for_model(provider_id: str, model_id: str) -> str | None:
+    meta = _get_video_model_metadata(provider_id, model_id)
+    if isinstance(meta, dict):
+        t = meta.get("video_style_type")
+        if isinstance(t, str) and t in {"A", "B", "C"}:
+            return t
+    return None
+
+
+def get_type_a_multi_image_mode_for_model(provider_id: str, model_id: str) -> str | None:
+    meta = _get_video_model_metadata(provider_id, model_id)
+    if isinstance(meta, dict):
+        mode = meta.get("type_a_multi_image_mode")
+        if isinstance(mode, str) and mode in {
+            "first_last_only",
+            "reference_images_only",
+            "first_last_and_reference_images",
+        }:
+            base_model_id = str(model_id or "").split(":", 1)[0]
+            if mode == "first_last_and_reference_images" and base_model_id not in {
+                "atlascloud/sedeo-2.0",
+                "atlascloud/sedeo-2.0-fast",
+            }:
+                return "first_last_only"
+            return mode
+    return None
+
+
+def plan_video_style_execution(
+    style_type: str,
+    num_images: int,
+    num_prompts: int,
+    chain_prompts: bool,
+    type_a_multi_image_mode: str | None = None,
+) -> Dict[str, Any]:
     t = (style_type or "").upper()
     k = int(num_images) if num_images and num_images > 0 else 0
     m = int(num_prompts) if num_prompts and num_prompts > 0 else 0
+    type_a_mode = (type_a_multi_image_mode or "first_last_only").strip().lower()
     result: Dict[str, Any] = {
         "ok": False,
         "error": None,
@@ -591,17 +643,41 @@ def plan_video_style_execution(style_type: str, num_images: int, num_prompts: in
                     )
                 summary = f"Will generate {m} videos using image 1 as first frame and image 2 as last frame."
             else:
-                ref_indices = list(range(2, k))
-                for pi in range(m):
-                    clips.append(
-                        {
-                            "prompt_index": pi,
-                            "first_image_index": 0,
-                            "last_image_index": 1,
-                            "reference_image_indices": ref_indices,
-                        }
-                    )
-                summary = f"Will generate {m} videos using image 1 as first frame, image 2 as last frame, and the rest as reference images."
+                if type_a_mode == "reference_images_only":
+                    ref_indices = list(range(k))
+                    for pi in range(m):
+                        clips.append(
+                            {
+                                "prompt_index": pi,
+                                "first_image_index": None,
+                                "last_image_index": None,
+                                "reference_image_indices": ref_indices,
+                            }
+                        )
+                    summary = f"Will generate {m} videos using the selected images as reference images (no fixed first/last frame)."
+                elif type_a_mode == "first_last_and_reference_images":
+                    ref_indices = list(range(2, k))
+                    for pi in range(m):
+                        clips.append(
+                            {
+                                "prompt_index": pi,
+                                "first_image_index": 0,
+                                "last_image_index": 1,
+                                "reference_image_indices": ref_indices,
+                            }
+                        )
+                    summary = f"Will generate {m} videos using image 1 as first frame, image 2 as last frame, and the rest as reference images."
+                else:
+                    for pi in range(m):
+                        clips.append(
+                            {
+                                "prompt_index": pi,
+                                "first_image_index": 0,
+                                "last_image_index": 1,
+                                "reference_image_indices": [],
+                            }
+                        )
+                    summary = f"Will generate {m} videos using image 1 as first frame and image 2 as last frame; additional selected images will not be used."
     elif t == "B":
         if chain_prompts:
             if k > 1:

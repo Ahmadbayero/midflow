@@ -732,7 +732,7 @@ def _register_default_tools() -> None:
                                 "reference_video_uri": {"type": "string"},
                                 "prompt": {"type": "string"},
                             },
-                            required_keys=["init_image_uri", "output_uri"],
+                            required_keys=["output_uri"],
                         ),
                         required=True,
                     ),

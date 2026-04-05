@@ -4211,6 +4211,7 @@ def execute_plan_v2_dag(
                     style_type_vs: Optional[str] = None
                     prompt_lines_vs: List[str] = []
                     image_uris_vs: List[str] = []
+                    video_uris_vs: List[str] = []
                     num_images_vs = 0
                     num_prompts_vs = 0
                     chain_flag_vs = False
@@ -4222,6 +4223,7 @@ def execute_plan_v2_dag(
                         style_type_vs,
                         prompt_lines_vs,
                         image_uris_vs,
+                        video_uris_vs,
                         num_images_vs,
                         num_prompts_vs,
                         chain_flag_vs,
@@ -4288,6 +4290,7 @@ def execute_plan_v2_dag(
                             video_style_plan=video_style_plan,
                             prompt_lines_vs=prompt_lines_vs,
                             image_uris_vs=image_uris_vs,
+                            video_uris_vs=video_uris_vs,
                             num_images_vs=num_images_vs,
                             chain_flag_vs=chain_flag_vs,
                             run_ctx=run_ctx,

@@ -629,31 +629,36 @@ def video_gen_image_to_video_batch_task(
             if out_dir and not os.path.exists(out_dir):
                 os.makedirs(out_dir, exist_ok=True)
 
+            ref_uris = it.get("ref_image_uris") or []
             init_raw = it.get("init_image_path") or it.get("init_image_uri") or it.get("image_path")
-            if not init_raw:
-                raise RuntimeError("Missing init image for image-to-video item")
-            init_path = init_raw
-            if prov == "atlascloud":
-                # AtlasCloud Kling v3.0 Pro expects image inputs as URLs.
-                init_path = _to_abs(init_raw)
-                if isinstance(init_path, str) and (
-                    init_path.startswith("/storage/v1/") or init_path.startswith("storage/v1/")
-                ):
-                    init_path = resolve_supabase_url(init_path) or init_path
-            else:
-                # Allow remote/Supabase paths by resolving them to a local temp file
-                # when necessary via ensure_local_path. Local static paths still go
-                # through _to_abs first.
-                try:
-                    init_path = _resolve_video_image_input(
-                        init_raw,
-                        provider_id=provider_id,
-                        model_id=model_id,
-                    )
-                except Exception:
-                    # Best-effort: fall back to raw path resolution; generate_image_to_video
-                    # will surface a clearer error if it cannot be opened.
+            init_path = None
+            if init_raw:
+                init_path = init_raw
+                if prov == "atlascloud":
+                    # AtlasCloud Kling v3.0 Pro expects image inputs as URLs.
                     init_path = _to_abs(init_raw)
+                    if isinstance(init_path, str) and (
+                        init_path.startswith("/storage/v1/") or init_path.startswith("storage/v1/")
+                    ):
+                        init_path = resolve_supabase_url(init_path) or init_path
+                else:
+                    # Allow remote/Supabase paths by resolving them to a local temp file
+                    # when necessary via ensure_local_path. Local static paths still go
+                    # through _to_abs first.
+                    try:
+                        init_path = _resolve_video_image_input(
+                            init_raw,
+                            provider_id=provider_id,
+                            model_id=model_id,
+                        )
+                    except Exception:
+                        # Best-effort: fall back to raw path resolution; generate_image_to_video
+                        # will surface a clearer error if it cannot be opened.
+                        init_path = _to_abs(init_raw)
+            else:
+                has_ref_images = isinstance(ref_uris, list) and any(isinstance(r, str) and r for r in ref_uris)
+                if not has_ref_images:
+                    raise RuntimeError("Missing init image for image-to-video item")
 
             end_raw = it.get("end_image_path") or it.get("end_image_uri")
             if end_raw:
@@ -679,7 +684,6 @@ def video_gen_image_to_video_batch_task(
             # conditioning frames (e.g., Type A video style with >2 images).
             extra_paths: List[str] = []
             try:
-                ref_uris = it.get("ref_image_uris") or []
                 if isinstance(ref_uris, list):
                     for r in ref_uris:
                         if not isinstance(r, str) or not r:
@@ -727,7 +731,7 @@ def video_gen_image_to_video_batch_task(
                 "options": it_options,
                 "extra_image_paths": extra_paths or None,
             }
-            if reference_video_path and prov == "replicate":
+            if reference_video_path and prov in {"replicate", "atlascloud"}:
                 gen_kwargs["reference_video_path"] = reference_video_path
 
             res = generate_image_to_video_result(**gen_kwargs)

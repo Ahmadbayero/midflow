@@ -5,9 +5,15 @@ import os
 
 ProviderModelKey = Tuple[str, str]
 
-_ATLASCLOUD_IMAGE_MODEL_ALIASES: Dict[str, str] = {
+_ATLASCLOUD_MODEL_ALIASES: Dict[str, str] = {
     "atlascloud/qwen-image/edit-plus": "alibaba/qwen-image/edit-plus",
     "alibaba/qwen-image/edit-plus-20251215": "alibaba/qwen-image/edit-plus",
+    "bytedance/seedance-2.0": "atlascloud/sedeo-2.0",
+    "bytedance/seedance-2.0/text-to-video": "atlascloud/sedeo-2.0",
+    "bytedance/seedance-2.0/image-to-video": "atlascloud/sedeo-2.0",
+    "bytedance/seedance-2.0-fast": "atlascloud/sedeo-2.0-fast",
+    "bytedance/seedance-2.0-fast/text-to-video": "atlascloud/sedeo-2.0-fast",
+    "bytedance/seedance-2.0-fast/image-to-video": "atlascloud/sedeo-2.0-fast",
 }
 
 # Estimated provider-side USD cost per unit for specific provider/model pairs.
@@ -74,6 +80,8 @@ _MODEL_COST_USD: Dict[ProviderModelKey, float] = {
     # AtlasCloud video models (per second)
     ("atlascloud", "bytedance/seedance-v1.5-pro/text-to-video"): 0.593,
     ("atlascloud", "bytedance/seedance-v1.5-pro/image-to-video"): 0.593,
+    ("atlascloud", "atlascloud/sedeo-2.0"): 0.16,
+    ("atlascloud", "atlascloud/sedeo-2.0-fast"): 0.128,
     ("atlascloud", "alibaba/wan-2.6/text-to-video"): 0.03,
     ("atlascloud", "alibaba/wan-2.6/image-to-video"): 0.03,
     ("atlascloud", "alibaba/wan-2.6/image-to-video-flash"): 0.03,
@@ -159,6 +167,8 @@ _MODEL_CREDITS_PER_UNIT: Dict[ProviderModelKey, int] = {
     ("replicate", "shreejalmaharjan-27/tiktok-short-captions"): 4,
     ("atlascloud", "bytedance/seedance-v1.5-pro/text-to-video"): 8,
     ("atlascloud", "bytedance/seedance-v1.5-pro/image-to-video"): 8,
+    ("atlascloud", "atlascloud/sedeo-2.0"): 8,
+    ("atlascloud", "atlascloud/sedeo-2.0-fast"): 4,
     ("atlascloud", "alibaba/wan-2.6/text-to-video"): 4,
     ("atlascloud", "alibaba/wan-2.6/image-to-video"): 4,
     ("atlascloud", "alibaba/wan-2.6/image-to-video-flash"): 4,
@@ -207,7 +217,7 @@ def _normalize_key(provider_id: str | None, model_id: str | None) -> ProviderMod
     prov = (provider_id or "").strip().lower()
     base_model = (model_id or "").split(":", 1)[0].strip()
     if prov == "atlascloud":
-        base_model = _ATLASCLOUD_IMAGE_MODEL_ALIASES.get(base_model, base_model)
+        base_model = _ATLASCLOUD_MODEL_ALIASES.get(base_model, base_model)
     return prov, base_model
 
 

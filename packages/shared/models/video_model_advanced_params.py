@@ -961,9 +961,8 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
         {
             "key": "duration",
             "type": "integer",
-            "description": "Video duration in seconds.",
-            "minimum": 3,
-            "maximum": 15,
+            "description": "The duration of the generated media in seconds.",
+            "enum": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             "default": 5,
         },
         {
@@ -994,8 +993,7 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "key": "duration",
             "type": "integer",
             "description": "Video duration in seconds (3-15). Ignored for video editing (base).",
-            "minimum": 3,
-            "maximum": 15,
+            "enum": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             "default": 5,
         },
         {
@@ -1877,6 +1875,92 @@ ATLASCLOUD_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
         },
     ],
 
+    # atlascloud/sedeo-2.0 (AtlasCloud)
+    "atlascloud/sedeo-2.0": [
+        {
+            "key": "duration",
+            "type": "integer",
+            "description": "The duration of the generated media in seconds.",
+            "enum": [-1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            "default": 5,
+        },
+        {
+            "key": "ratio",
+            "type": "string",
+            "description": "Aspect ratio of the generated video.",
+            "enum": ["16:9", "9:16", "4:3", "3:4", "21:9", "1:1", "adaptive"],
+            "default": "adaptive",
+        },
+        {
+            "key": "resolution",
+            "type": "string",
+            "description": "Video resolution.",
+            "enum": ["480p", "720p"],
+            "default": "720p",
+        },
+        {
+            "key": "generate_audio",
+            "type": "boolean",
+            "description": "Whether to generate native audio together with the video.",
+            "default": True,
+        },
+        {
+            "key": "watermark",
+            "type": "boolean",
+            "description": "Whether to add a watermark to the generated video.",
+            "default": False,
+        },
+        {
+            "key": "web_search",
+            "type": "boolean",
+            "description": "Enable AtlasCloud web search enhancement for text-to-video only.",
+            "default": False,
+        },
+    ],
+
+    # atlascloud/sedeo-2.0-fast (AtlasCloud)
+    "atlascloud/sedeo-2.0-fast": [
+        {
+            "key": "duration",
+            "type": "integer",
+            "description": "The duration of the generated media in seconds.",
+            "enum": [-1, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+            "default": 5,
+        },
+        {
+            "key": "ratio",
+            "type": "string",
+            "description": "Aspect ratio of the generated video.",
+            "enum": ["16:9", "9:16", "4:3", "3:4", "21:9", "1:1", "adaptive"],
+            "default": "adaptive",
+        },
+        {
+            "key": "resolution",
+            "type": "string",
+            "description": "Video resolution.",
+            "enum": ["480p", "720p"],
+            "default": "720p",
+        },
+        {
+            "key": "generate_audio",
+            "type": "boolean",
+            "description": "Whether to generate native audio together with the video.",
+            "default": True,
+        },
+        {
+            "key": "watermark",
+            "type": "boolean",
+            "description": "Whether to add a watermark to the generated video.",
+            "default": False,
+        },
+        {
+            "key": "draft_mode",
+            "type": "boolean",
+            "description": "Enable lower-quality draft generation for preview workflows.",
+            "default": False,
+        },
+    ],
+
     # minimax/hailuo-02/pro (AtlasCloud)
     # App-level model covers both T2V and I2V via payload. Basic fields:
     # model, prompt, image. Advanced: duration, enable_prompt_expansion.
@@ -2059,6 +2143,14 @@ def get_video_model_advanced_params(provider_id: str, model_id: str) -> List[Dic
         if provider_id == "replicate":
             return REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS.get(base, [])
         if provider_id == "atlascloud":
+            base = {
+                "bytedance/seedance-2.0": "atlascloud/sedeo-2.0",
+                "bytedance/seedance-2.0/text-to-video": "atlascloud/sedeo-2.0",
+                "bytedance/seedance-2.0/image-to-video": "atlascloud/sedeo-2.0",
+                "bytedance/seedance-2.0-fast": "atlascloud/sedeo-2.0-fast",
+                "bytedance/seedance-2.0-fast/text-to-video": "atlascloud/sedeo-2.0-fast",
+                "bytedance/seedance-2.0-fast/image-to-video": "atlascloud/sedeo-2.0-fast",
+            }.get(base, base)
             return ATLASCLOUD_VIDEO_MODEL_ADVANCED_PARAMS.get(base, [])
     except Exception:
         return []

@@ -22,6 +22,21 @@ def _normalize_error_text(value: Any) -> str:
     text = str(value).strip()
     if not text:
         return ""
+    lowered = text.lower()
+    if "<html" in lowered or "<!doctype html" in lowered:
+        if "<title>" in lowered and "</title>" in lowered:
+            try:
+                start = lowered.index("<title>") + len("<title>")
+                end = lowered.index("</title>", start)
+                title = text[start:end].strip()
+                if title:
+                    return title
+            except Exception:
+                pass
+        if "504" in lowered:
+            return "The image provider timed out while processing the request."
+        if "502" in lowered:
+            return "The image provider returned a bad gateway response."
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         return ""

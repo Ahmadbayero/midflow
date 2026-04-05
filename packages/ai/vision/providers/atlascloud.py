@@ -63,6 +63,12 @@ _EDIT_MODELS_USING_IMAGES_ARRAY: set[str] = {
 # models (e.g., Sora variants) before surfacing a timeout to the app.
 VIDEO_POLL_TIMEOUT_MULTIPLIER = 3
 
+_IMAGE_POLL_TIMEOUT_ENV = (os.getenv("ATLASCLOUD_IMAGE_POLL_TIMEOUT_SEC", "") or "").strip()
+try:
+    IMAGE_POLL_TIMEOUT_SEC = int(_IMAGE_POLL_TIMEOUT_ENV) if _IMAGE_POLL_TIMEOUT_ENV else max(420, DEFAULT_HTTP_TIMEOUT_SEC)
+except ValueError:
+    IMAGE_POLL_TIMEOUT_SEC = max(420, DEFAULT_HTTP_TIMEOUT_SEC)
+
 
 def _require_token() -> str:
     token = (os.getenv("ATLASCLOUD_API_KEY", "") or "").strip()
@@ -156,7 +162,23 @@ def _extract_error_text(resp: requests.Response) -> str:
     except Exception:
         pass
     try:
-        return resp.text[:500] if isinstance(resp.text, str) else str(resp.text)
+        text = resp.text[:500] if isinstance(resp.text, str) else str(resp.text)
+        lowered = text.lower()
+        if "<title>" in lowered and "</title>" in lowered:
+            try:
+                start = lowered.index("<title>") + len("<title>")
+                end = lowered.index("</title>", start)
+                title = text[start:end].strip()
+                if title:
+                    return title
+            except Exception:
+                pass
+        if "<html" in lowered or "<!doctype html" in lowered:
+            if "504" in lowered:
+                return "AtlasCloud gateway timed out while processing the image"
+            if "502" in lowered:
+                return "AtlasCloud returned a bad gateway response while processing the image"
+        return text
     except Exception:
         return str(resp.status_code)
 
@@ -184,6 +206,11 @@ def _raise_prediction_error(resp: requests.Response, payload: Dict[str, Any]) ->
         raise RuntimeError(
             f"AtlasCloud rejected the request for model '{base_model}'. "
             "Please review the selected model and inputs and try again."
+        )
+    if resp.status_code == 504:
+        raise RuntimeError(
+            f"AtlasCloud timed out while processing model '{base_model}'. "
+            "Please try again or switch providers."
         )
     raise RuntimeError(f"AtlasCloud error {resp.status_code}: {text}")
 
@@ -316,12 +343,12 @@ def _run_prediction(payload: Dict[str, Any]) -> Dict[str, Any]:
     urls = data.get("urls") or {}
     result_url: Optional[str] = None
     if isinstance(urls, dict):
-        ru = urls.get("result")
+        ru = urls.get("result") or urls.get("prediction")
         if isinstance(ru, str) and ru.strip():
             result_url = ru.strip()
 
-    max_attempts = 30
     delay_s = 2.0
+    max_attempts = max(30, int(IMAGE_POLL_TIMEOUT_SEC / delay_s))
     for attempt in range(max_attempts):
         try:
             if result_url:
@@ -367,6 +394,13 @@ def _run_prediction(payload: Dict[str, Any]) -> Dict[str, Any]:
         if st in {"failed", "error"}:
             logs = str(cur.get("logs") or "")
             raise RuntimeError(f"AtlasCloud prediction failed: {logs or st}")
+
+        try:
+            out_cur = cur.get("output") or cur.get("outputs")
+            if out_cur:
+                return cur
+        except Exception:
+            pass
 
         time.sleep(delay_s)
 
@@ -574,17 +608,33 @@ def generate_text_to_image(
                 continue
             payload[k] = v
 
-    # Default to synchronous execution with URL outputs when the caller does
-    # not specify these options explicitly. This avoids relying on async
-    # polling behaviour for simple text-to-image calls and more closely
-    # matches the way Replicate helpers behave in this app.
-    payload.setdefault("enable_sync_mode", True)
+    # Default to asynchronous execution with URL outputs to match the
+    # behaviour of ``generate_inpaint_result``.
+    payload.setdefault("enable_sync_mode", False)
     payload.setdefault("enable_base64_output", False)
 
     try:
         pred = _run_prediction(payload)
     except Exception as e:
         emsg = str(e).lower()
+        can_retry_async = bool(payload.get("enable_sync_mode")) and (
+            "timed out while processing" in emsg
+            or "gateway timed out" in emsg
+            or "error 504" in emsg
+        )
+        if can_retry_async:
+            payload_async = dict(payload)
+            payload_async["enable_sync_mode"] = False
+            logger.warning(
+                "[atlascloud] generate_text_to_image retry with async polling after sync timeout for model=%s",
+                base_model,
+            )
+            pred = _run_prediction(payload_async)
+            _check_nsfw(pred)
+            url = _extract_first_output_url(pred)
+            if not isinstance(url, str) or not url:
+                raise RuntimeError("AtlasCloud output did not contain an image URL")
+            return _download_image(url)
         can_retry_shape = payload_fallback is not None and (
             "invalid argument" in emsg
             or "invalid input" in emsg

@@ -16,10 +16,6 @@ _REPLICATE_TO_ATLASCLOUD: Dict[ReplicateKey, ProviderKey] = {
         "atlascloud",
         "black-forest-labs/flux-2-dev/text-to-image",
     ),
-    ("replicate", "black-forest-labs/flux-2-pro"): (
-        "atlascloud",
-        "black-forest-labs/flux-2-pro/text-to-image",
-    ),
     ("replicate", "google/nano-banana-2"): (
         "atlascloud",
         "google/nano-banana-2/text-to-image",
@@ -61,7 +57,6 @@ _REPLICATE_TO_ATLASCLOUD: Dict[ReplicateKey, ProviderKey] = {
 }
 
 _ATLASCLOUD_REGENERATE_EDIT_EQUIVALENTS: Dict[str, str] = {
-    "black-forest-labs/flux-2-pro/text-to-image": "black-forest-labs/flux-2-pro/edit",
     "google/nano-banana-pro/text-to-image": "google/nano-banana-pro/edit",
     "google/nano-banana-2/text-to-image": "google/nano-banana-2/edit",
     "alibaba/qwen-image/text-to-image-max": "alibaba/qwen-image/edit-plus",

@@ -45,7 +45,6 @@ _HEAVY_IMAGE_MODELS: set[str] = {
     "google/nano-banana-pro/edit-ultra",
     "google/nano-banana-2/edit",
     "bytedance/seedream-v4.5/edit",
-    "black-forest-labs/flux-2-pro/edit",
     "alibaba/qwen-image/edit-plus",
 }
 
@@ -55,7 +54,6 @@ _EDIT_MODELS_USING_IMAGES_ARRAY: set[str] = {
     "google/nano-banana-pro/edit-ultra",
     "google/nano-banana-2/edit",
     "bytedance/seedream-v4.5/edit",
-    "black-forest-labs/flux-2-pro/edit",
     "alibaba/qwen-image/edit-plus",
 }
 
@@ -213,6 +211,24 @@ def _raise_prediction_error(resp: requests.Response, payload: Dict[str, Any]) ->
             "Please try again or switch providers."
         )
     raise RuntimeError(f"AtlasCloud error {resp.status_code}: {text}")
+
+
+def _is_timeoutish_error_message(message: Any) -> bool:
+    lm = str(message or "").strip().lower()
+    if not lm:
+        return False
+    return any(
+        token in lm
+        for token in (
+            "timed out while processing",
+            "gateway timed out",
+            "timeout occurred",
+            "error 504",
+            "error 524",
+            "atlascloud error 524",
+            " 524:",
+        )
+    )
 
 
 def _encode_image_to_data_url(image_path: str, *, force_data_url: bool = False) -> str:
@@ -640,11 +656,7 @@ def generate_text_to_image(
         pred = _run_prediction(payload)
     except Exception as e:
         emsg = str(e).lower()
-        can_retry_async = bool(payload.get("enable_sync_mode")) and (
-            "timed out while processing" in emsg
-            or "gateway timed out" in emsg
-            or "error 504" in emsg
-        )
+        can_retry_async = bool(payload.get("enable_sync_mode")) and _is_timeoutish_error_message(emsg)
         if can_retry_async:
             payload_async = dict(payload)
             payload_async["enable_sync_mode"] = False
@@ -731,10 +743,24 @@ def generate_inpaint_result(
                 continue
             payload[k] = v
 
+    payload.setdefault("enable_sync_mode", False)
+    payload.setdefault("enable_base64_output", False)
+
     try:
         pred = _run_prediction(payload)
     except Exception as e:
         emsg = str(e).lower()
+        can_retry_async = bool(payload.get("enable_sync_mode")) and _is_timeoutish_error_message(emsg)
+        if can_retry_async:
+            payload_async = dict(payload)
+            payload_async["enable_sync_mode"] = False
+            pred = _run_prediction(payload_async)
+            _check_nsfw(pred)
+            url = _extract_first_output_url(pred)
+            if not isinstance(url, str) or not url:
+                raise RuntimeError("AtlasCloud output did not contain an image URL")
+            data = _download_image(url)
+            return {"bytes": data, "url": url}
         can_retry_shape = payload_fallback is not None and (
             "invalid argument" in emsg
             or "invalid input" in emsg
@@ -808,10 +834,19 @@ def generate_multi_image_blend(
 
     # Default to synchronous execution with URL outputs to match the
     # behaviour of ``generate_text_to_image``.
-    payload.setdefault("enable_sync_mode", True)
+    payload.setdefault("enable_sync_mode", False)
     payload.setdefault("enable_base64_output", False)
 
-    pred = _run_prediction(payload)
+    try:
+        pred = _run_prediction(payload)
+    except Exception as e:
+        emsg = str(e).lower()
+        can_retry_async = bool(payload.get("enable_sync_mode")) and _is_timeoutish_error_message(emsg)
+        if not can_retry_async:
+            raise
+        payload_async = dict(payload)
+        payload_async["enable_sync_mode"] = False
+        pred = _run_prediction(payload_async)
     _check_nsfw(pred)
     url = _extract_first_output_url(pred)
     if not isinstance(url, str) or not url:

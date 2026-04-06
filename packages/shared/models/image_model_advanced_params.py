@@ -1052,32 +1052,6 @@ ATLASCLOUD_IMAGE_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "default": "2048*2048",
         },
     ],
-    # black-forest-labs/flux-2-pro/text-to-image (AtlasCloud)
-    # model / prompt are basic. Advanced controls: seed and size.
-    "black-forest-labs/flux-2-pro/text-to-image": [
-        {
-            "key": "seed",
-            "type": "integer",
-            "description": "Random seed. -1 uses a random seed.",
-            "default": -1,
-        },
-        {
-            "key": "size",
-            "type": "string",
-            "description": "Size of the generated media in pixels (width*height).",
-            "default": "1024*1024",
-        },
-    ],
-    # black-forest-labs/flux-2-pro/edit (AtlasCloud)
-    # model / prompt / images are basic. Advanced control: seed.
-    "black-forest-labs/flux-2-pro/edit": [
-        {
-            "key": "seed",
-            "type": "integer",
-            "description": "Random seed. -1 uses a random seed.",
-            "default": -1,
-        },
-    ],
     # alibaba/qwen-image/text-to-image-max (AtlasCloud)
     # model / prompt are basic. Advanced controls include negative_prompt,
     # enable_prompt_expansion, size, num_images, seed.

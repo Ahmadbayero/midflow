@@ -163,20 +163,6 @@ def list_providers() -> List[Dict[str, Any]]:
                         "image_input": "required",
                     },
                     {
-                        "id": "black-forest-labs/flux-2-pro/text-to-image",
-                        "name": "FLUX.2 Pro (AtlasCloud)",
-                        "modes": ["text_to_image"],
-                        "default_for": [],
-                        "image_input": "none",
-                    },
-                    {
-                        "id": "black-forest-labs/flux-2-pro/edit",
-                        "name": "FLUX.2 Pro Edit (AtlasCloud)",
-                        "modes": ["edit", "inpaint"],
-                        "default_for": [],
-                        "image_input": "required",
-                    },
-                    {
                         "id": "google/nano-banana-pro/text-to-image",
                         "name": "Nano Banana Pro (Google, AtlasCloud)",
                         "modes": ["text_to_image"],

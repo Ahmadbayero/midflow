@@ -66,7 +66,7 @@ def test_admin_profit_blocks_uses_ledger_and_backfills_missing_runs(mock_db, moc
         kind="plan_v2",
         credits_used=4,
         provider_id="atlascloud",
-        model_id="black-forest-labs/flux-2-pro/text-to-image",
+        model_id="google/nano-banana-2/text-to-image",
         settled_at="2026-03-29T11:00:00",
     )
     assert ledger_row is not None
@@ -80,7 +80,7 @@ def test_admin_profit_blocks_uses_ledger_and_backfills_missing_runs(mock_db, moc
             "kind": "plan_v2",
             "credits_used": 4,
             "provider": "atlascloud",
-            "provider_model_id": "black-forest-labs/flux-2-pro/text-to-image",
+            "provider_model_id": "google/nano-banana-2/text-to-image",
             "created_at": "2026-03-29T11:00:00",
             "updated_at": "2026-03-29T11:00:00",
         }

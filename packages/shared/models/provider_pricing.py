@@ -36,8 +36,6 @@ _MODEL_COST_USD: Dict[ProviderModelKey, float] = {
     ("replicate", "recraft-ai/recraft-crisp-upscale"): 0.006,
 
     # AtlasCloud image models (per image)
-    ("atlascloud", "black-forest-labs/flux-2-pro/text-to-image"): 0.03,
-    ("atlascloud", "black-forest-labs/flux-2-pro/edit"): 0.06,
     ("atlascloud", "bytedance/seedream-v4.5"): 0.038,
     ("atlascloud", "bytedance/seedream-v4.5/edit"): 0.038,
     ("atlascloud", "google/nano-banana-pro/text-to-image"): 0.192,

@@ -3899,6 +3899,15 @@ def execute_plan_v2_dag(
                                 call_name = full_tool_name
                             else:
                                 call_name = tool_name
+                            provider_id_eff = None
+                            model_id_eff = None
+                            try:
+                                if isinstance(args_agg, dict):
+                                    provider_id_eff = args_agg.get("provider_id")
+                                    model_id_eff = args_agg.get("model_id")
+                            except Exception:
+                                provider_id_eff = None
+                                model_id_eff = None
                             try:
                                 res = call_tool(
                                     call_name,
@@ -4116,6 +4125,15 @@ def execute_plan_v2_dag(
                                 call_name = full_tool_name
                             else:
                                 call_name = tool_name
+                            provider_id_eff = None
+                            model_id_eff = None
+                            try:
+                                if isinstance(args_agg, dict):
+                                    provider_id_eff = args_agg.get("provider_id")
+                                    model_id_eff = args_agg.get("model_id")
+                            except Exception:
+                                provider_id_eff = None
+                                model_id_eff = None
                             try:
                                 res = call_tool(call_name, args_agg)
                                 if isinstance(res, dict):

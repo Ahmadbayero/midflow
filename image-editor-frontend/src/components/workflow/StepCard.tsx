@@ -2380,6 +2380,7 @@ export function StepCard({
                           groups={modelDropdownGroups}
                           placeholder="Select a model"
                           className="min-w-0"
+                          dense={isVideoLipsyncStep}
                         />
                       </div>
                       {aspectRatioOptions.length > 0 && (
@@ -3198,6 +3199,7 @@ export function StepCard({
                           groups={modelDropdownGroups}
                           placeholder="Select a model"
                           className="min-w-0"
+                          dense={isVideoLipsyncStep}
                         />
                       </div>
                       {aspectRatioOptions.length > 0 && (

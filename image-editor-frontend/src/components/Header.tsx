@@ -137,7 +137,7 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
           <span className="sr-only">MidFlow</span>
           <div 
             className="h-8 w-8 rounded-lg flex items-center justify-center"
-            style={{ background: 'linear-gradient(135deg, var(--editor-gradient-start), var(--editor-gradient-end))' }}
+            style={{ background: 'var(--editor-gradient-start)' }}
           >
             <FiZap className="h-4 w-4 text-white" />
           </div>

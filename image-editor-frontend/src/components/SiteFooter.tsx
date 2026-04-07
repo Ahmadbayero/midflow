@@ -22,7 +22,7 @@ export default function SiteFooter({ compact = false }: SiteFooterProps) {
               <div
                 className="flex h-10 w-17 items-center justify-center rounded-lg"
                 style={{
-                  background: 'linear-gradient(135deg, var(--editor-gradient-start), var(--editor-gradient-end))',
+                  background: 'var(--editor-gradient-start)',
                   color: 'var(--editor-accent-text)',
                   boxShadow: '0 12px 30px rgba(139,92,246,0.18)',
                 }}

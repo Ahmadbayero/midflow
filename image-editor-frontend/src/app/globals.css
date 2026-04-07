@@ -265,6 +265,27 @@
   border-color: var(--editor-border-hover);
 }
 
+.step-card--borderless-children .editor-input,
+.step-card--borderless-children .editor-select,
+.step-card--borderless-children .editor-textarea,
+.step-card--borderless-children .editor-btn-secondary,
+.step-card--borderless-children .media-thumb {
+  border: none;
+}
+
+.step-card--borderless-children .editor-input:hover,
+.step-card--borderless-children .editor-select:hover,
+.step-card--borderless-children .editor-textarea:hover,
+.step-card--borderless-children .editor-btn-secondary:hover:not(:disabled),
+.step-card--borderless-children .media-thumb:hover {
+  border-color: transparent;
+}
+
+.step-card--borderless-children .media-thumb-selected,
+.step-card--borderless-children .media-thumb-excluded {
+  border-color: transparent !important;
+}
+
 /* Modern Button Styles */
 .editor-btn-primary {
   padding: 0.625rem 1rem;

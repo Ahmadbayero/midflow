@@ -6,6 +6,7 @@ import { useInpaint } from '../../hooks/useInpaint';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { listElevenVoices, type ElevenVoice } from '../../services/workflowService';
 import { GlowingEffect } from '@/components/ui/glowing-effect';
+import { cn } from '@/lib/utils';
 import { normalizeStepDescription, normalizeStepTitle } from '@/lib/workflowStepPresentation';
 
 const SOFT_PROMPT_NEWLINE = '\u23CE';
@@ -26,6 +27,268 @@ type VideoStylePlanResult = {
   error: string | null;
   summary: string;
 };
+
+type RichSelectOption = {
+  value: string;
+  label: string;
+  description?: string;
+  disabled?: boolean;
+};
+
+type RichSelectGroup = {
+  key: string;
+  label: string;
+  items: RichSelectOption[];
+};
+
+type RichSelectProps = {
+  id?: string;
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+  options?: RichSelectOption[];
+  groups?: RichSelectGroup[];
+  disabled?: boolean;
+  className?: string;
+  dense?: boolean;
+};
+
+function RichSelect({
+  id,
+  value,
+  placeholder,
+  onChange,
+  options,
+  groups,
+  disabled = false,
+  className,
+  dense = false,
+}: RichSelectProps): React.ReactElement {
+  const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const flatOptions = useMemo(() => {
+    if (Array.isArray(groups) && groups.length > 0) {
+      return groups.flatMap((group) => group.items);
+    }
+    return Array.isArray(options) ? options : [];
+  }, [groups, options]);
+
+  const selectedOption = useMemo(() => {
+    return flatOptions.find((option) => option.value === value) || null;
+  }, [flatOptions, value]);
+
+  const updateMenuPosition = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+
+    const viewportPadding = 12;
+    const menuGap = 6;
+    const preferredWidth = Math.max(rect.width, dense ? 260 : 520);
+    const width = Math.min(preferredWidth, window.innerWidth - viewportPadding * 2);
+    const left = Math.min(Math.max(viewportPadding, rect.left), window.innerWidth - width - viewportPadding);
+
+    if (dense) {
+      // Simple: open directly below the trigger, capped height
+      const top = rect.bottom + menuGap;
+      const maxHeight = Math.min(360, window.innerHeight - top - viewportPadding);
+      setMenuStyle({ position: 'fixed', top, left, width, maxHeight, overflowY: 'auto' });
+      return;
+    }
+
+    // Floating: use almost the full viewport height for long lists (models/voices)
+    const maxHeight = Math.max(220, window.innerHeight - viewportPadding * 2);
+    let top = rect.bottom + menuGap;
+    if (top + maxHeight > window.innerHeight - viewportPadding) {
+      top = Math.max(viewportPadding, window.innerHeight - viewportPadding - maxHeight);
+    }
+    setMenuStyle({
+      position: 'fixed',
+      top,
+      left,
+      width,
+      maxHeight: window.innerHeight - top - viewportPadding,
+      overflowY: 'auto',
+    });
+  }, [dense]);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+
+    updateMenuPosition();
+
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+
+    const handleViewportChange = () => updateMenuPosition();
+
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('scroll', handleViewportChange, true);
+
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('scroll', handleViewportChange, true);
+    };
+  }, [open, updateMenuPosition]);
+
+  return (
+    <>
+      <button
+        id={id}
+        ref={triggerRef}
+        type="button"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => {
+          if (disabled) return;
+          setOpen((prev) => !prev);
+        }}
+        className={cn(
+          'w-full text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+          'min-h-[50px] px-3 py-2',
+          'focus:outline-none focus:ring-2 focus:ring-violet-400/60',
+          className,
+        )}
+        style={{
+          background: 'var(--editor-bg-secondary)',
+        }}
+      >
+        <span className={cn('flex min-h-[44px] items-center gap-3', dense ? 'justify-between' : '')}>
+          <span className={cn('min-w-0 flex-1', dense ? 'flex items-center' : '')}>
+            <span
+              className={cn(dense ? 'text-[15px]' : 'text-[15px]', 'block truncate font-medium')}
+              style={{ color: selectedOption ? 'var(--editor-text-primary)' : 'var(--editor-text-muted)' }}
+            >
+              {selectedOption?.label || placeholder}
+            </span>
+            {!dense && selectedOption?.description ? (
+              <span className="mt-0.5 block truncate text-xs" style={{ color: 'var(--editor-text-muted)' }}>{selectedOption.description}</span>
+            ) : !dense ? (
+              <span className="mt-0.5 block truncate text-xs text-transparent select-none">.</span>
+            ) : null}
+          </span>
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={cn('shrink-0 transition-transform', open ? 'rotate-180' : 'rotate-0')}
+            style={{ color: 'var(--editor-text-secondary)' }}
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </span>
+      </button>
+      {mounted && open && createPortal(
+        <div
+          ref={menuRef}
+          className="overflow-y-auto overscroll-contain rounded-2xl shadow-2xl backdrop-blur-md"
+          style={{
+            ...menuStyle,
+            zIndex: 80,
+            background: 'var(--editor-bg-elevated)',
+            color: 'var(--editor-text-primary)',
+          }}
+        >
+          <div className="px-1 py-1.5">
+            {(Array.isArray(groups) && groups.length > 0 ? groups : [{ key: 'default', label: '', items: flatOptions }]).map((group) => (
+              <div key={group.key} className="pb-1 last:pb-0">
+                {group.label ? (
+                  <div className="px-3 pb-1.5 pt-2 text-[11px] font-medium uppercase tracking-[0.12em]" style={{ color: 'var(--editor-text-muted)' }}>
+                    {group.label}
+                  </div>
+                ) : null}
+                <div className="space-y-0.5">
+                  {group.items.map((option) => {
+                    const isSelected = option.value === value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={option.disabled}
+                        onClick={() => {
+                          if (option.disabled) return;
+                          onChange(option.value);
+                          setOpen(false);
+                        }}
+                        className={cn(
+                          'flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors',
+                          option.disabled ? 'cursor-not-allowed opacity-45' : '',
+                        )}
+                        style={{
+                          background: isSelected
+                            ? 'var(--editor-accent-subtle)'
+                            : 'transparent',
+                        }}
+                        onMouseEnter={(event) => {
+                          if (option.disabled || isSelected) return;
+                          event.currentTarget.style.background = 'var(--editor-bg-tertiary)';
+                        }}
+                        onMouseLeave={(event) => {
+                          if (option.disabled) return;
+                          event.currentTarget.style.background = isSelected ? 'var(--editor-accent-subtle)' : 'transparent';
+                        }}
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className={cn(dense ? 'text-[15px]' : 'text-[15px]', 'font-medium break-words leading-5')} style={{ color: 'var(--editor-text-primary)' }}>
+                            {option.label}
+                          </span>
+                          {!dense && option.description ? (
+                            <span className="mt-0.5 break-words text-xs leading-4" style={{ color: 'var(--editor-text-muted)' }}>{option.description}</span>
+                          ) : null}
+                        </span>
+                        <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center" style={{ color: 'var(--editor-text-secondary)' }}>
+                          {isSelected ? (
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M20 6 9 17l-5-5" />
+                            </svg>
+                          ) : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
 
 function planVideoStyleExecutionClient(
   styleTypeRaw: string | null | undefined,
@@ -831,11 +1094,8 @@ export function StepCard({
     }
   })();
 
-  const formatModelLabel = (model: any, provider: any): string => {
-    if (!model) return '';
-    const labelBase = String(model.name || model.id || '').trim() || 'Model';
-
-    const modes: string[] = Array.isArray(model.modes) ? model.modes : [];
+  const getModelModeTags = useCallback((model: any, provider: any): string[] => {
+    const modes: string[] = Array.isArray(model?.modes) ? model.modes : [];
     const tagsSet = new Set<string>();
 
     modes.forEach((modeRaw: any) => {
@@ -871,30 +1131,68 @@ export function StepCard({
       }
     });
 
-    const imageInput = (model as any)?.image_input;
+    const imageInput = model?.image_input;
     if (imageInput && imageInput !== 'none') {
       tagsSet.add(isVideoStep ? 'I2V' : 'I2I');
     }
 
-    const caps: string[] = Array.isArray((provider as any)?.capabilities)
-      ? (provider as any).capabilities
+    const caps: string[] = Array.isArray(provider?.capabilities)
+      ? provider.capabilities
       : [];
-    if (caps.some((c) => String(c).toLowerCase().includes('audio'))) {
+    if (caps.some((capability) => String(capability).toLowerCase().includes('audio'))) {
       tagsSet.add('audio');
     }
 
-    const tags = Array.from(tagsSet);
-    const tagsStr = tags.length ? `[${tags.join(', ')}]` : '';
+    return Array.from(tagsSet);
+  }, [isVideoStep]);
 
-    const creditsPerGenerationRaw = Number((model as any)?.credits_per_generation);
-    const creditsPerGeneration = Number.isFinite(creditsPerGenerationRaw) && creditsPerGenerationRaw > 0
-      ? Math.trunc(creditsPerGenerationRaw)
+  const formatCreditsLabel = useCallback((creditsRaw: any): string => {
+    const creditsNumber = Number(creditsRaw);
+    const credits = Number.isFinite(creditsNumber) && creditsNumber > 0
+      ? Math.trunc(creditsNumber)
       : 2;
-    const costLabel = isVideoStep ? `${creditsPerGeneration}x per second` : `${creditsPerGeneration}x`;
-    const metaParts = [tagsStr, costLabel].filter(Boolean);
-    const meta = metaParts.length ? `  ${metaParts.join('  ')}` : '';
+    return isVideoStep ? `${credits} credits / second` : `${credits} credits`;
+  }, [isVideoStep]);
 
-    return `${labelBase}${meta}`;
+  const modelSupportsReferenceImages = useCallback((model: any): boolean => {
+    if (!isVideoStep) return false;
+    const styleType = String((model as any)?.video_style_type || '').toUpperCase();
+    if (styleType !== 'A') return false;
+    const rawMode = typeof (model as any)?.type_a_multi_image_mode === 'string'
+      ? String((model as any).type_a_multi_image_mode)
+      : '';
+    const normalizedMode = normalizeTypeAMultiImageMode(String((model as any)?.id || ''), rawMode);
+    return normalizedMode === 'reference_images_only' || normalizedMode === 'first_last_and_reference_images';
+  }, [isVideoStep]);
+
+  const getModelOptionDescription = useCallback((model: any, provider: any): string => {
+    const tags = getModelModeTags(model, provider);
+    const tagsStr = tags.length ? `[${tags.join(', ')}]` : '';
+    const referenceImagesLabel = modelSupportsReferenceImages(model) ? '[reference images]' : '';
+    const costLabel = formatCreditsLabel(model?.credits_per_generation);
+    const disabledReason = isModelDisabledForCurrentContext(model)
+      ? getModelDisabledReasonForCurrentContext(model)
+      : '';
+    const base = [tagsStr, referenceImagesLabel, costLabel].filter(Boolean).join(' ');
+    return disabledReason ? `${base} · ${disabledReason}` : base;
+  }, [formatCreditsLabel, getModelDisabledReasonForCurrentContext, getModelModeTags, isModelDisabledForCurrentContext, modelSupportsReferenceImages]);
+
+  const getProviderOptionDescription = useCallback((provider: any): string => {
+    const models = Array.isArray(provider?.models) ? provider.models : [];
+    const aggregatedTags = new Set<string>();
+    models.forEach((model: any) => {
+      getModelModeTags(model, provider).forEach((tag) => aggregatedTags.add(tag));
+    });
+    const tags = Array.from(aggregatedTags).filter((tag) => tag !== 'audio');
+    const tagsStr = tags.length ? `[${tags.join(', ')}]` : '';
+    const modelCount = models.length;
+    const countLabel = `${modelCount} model${modelCount === 1 ? '' : 's'}`;
+    return [tagsStr, countLabel].filter(Boolean).join(' ');
+  }, [getModelModeTags]);
+
+  const formatModelLabel = (model: any): string => {
+    if (!model) return '';
+    return String(model.name || model.id || '').trim() || 'Model';
   };
 
   const groupModelsForDropdown = (models: any[]): { key: string; label: string; items: any[] }[] => {
@@ -903,8 +1201,8 @@ export function StepCard({
     // Video: group by video_style_type A/B/C.
     if (isVideoStep) {
       const groups: { key: string; label: string; items: any[] }[] = [
-        { key: 'A', label: 'Type A', items: [] },
-        { key: 'B', label: 'Type B', items: [] },
+        { key: 'A', label: 'Type A [first frame, last frame]', items: [] },
+        { key: 'B', label: 'Type B [first frame]', items: [] },
         { key: 'C', label: 'Type C', items: [] },
         { key: 'other', label: 'Other', items: [] },
       ];
@@ -944,38 +1242,29 @@ export function StepCard({
     return groups.filter((g) => g.items.length > 0);
   };
 
-  const renderModelOptions = (models: any[], provider: any) => {
+  const buildModelDropdownGroups = (models: any[], provider: any): RichSelectGroup[] => {
     const groups = groupModelsForDropdown(models);
-    const shouldGroup = groups.length > 1;
-    const indent = shouldGroup ? '\u00A0\u00A0' : '';
-
-    if (!shouldGroup) {
-      const items = groups.length === 1 ? groups[0].items : models;
-      return (items || []).map((m: any, idx: number) => (
-        <option
-          key={`${String(provider?.id || 'provider')}-${String(m?.id || 'model')}-${idx}`}
-          value={m.id}
-          disabled={isModelDisabledForCurrentContext(m)}
-        >
-          {`${formatModelLabel(m, provider)}${isModelDisabledForCurrentContext(m) ? ` — ${getModelDisabledReasonForCurrentContext(m)}` : ''}`}
-        </option>
-      ));
-    }
-
-    return groups.map((g) => (
-      <optgroup key={`group-${g.key}`} label={g.label}>
-        {g.items.map((m: any, idx: number) => (
-          <option
-            key={`${String(provider?.id || 'provider')}-${String(m?.id || 'model')}-${g.key}-${idx}`}
-            value={m.id}
-            disabled={isModelDisabledForCurrentContext(m)}
-          >
-            {`${indent}${formatModelLabel(m, provider)}${isModelDisabledForCurrentContext(m) ? ` — ${getModelDisabledReasonForCurrentContext(m)}` : ''}`}
-          </option>
-        ))}
-      </optgroup>
-    ));
+    return groups.map((group) => ({
+      key: `group-${group.key}`,
+      label: group.label,
+      items: group.items.map((model: any) => ({
+        value: String(model?.id || ''),
+        label: formatModelLabel(model),
+        description: getModelOptionDescription(model, provider),
+        disabled: isModelDisabledForCurrentContext(model),
+      })),
+    }));
   };
+  const providerDropdownOptions = useMemo(() => {
+    return (selectableProviders || []).map((provider: any) => ({
+      value: String(provider?.id || ''),
+      label: String(provider?.name || provider?.id || 'Provider'),
+      description: getProviderOptionDescription(provider),
+    }));
+  }, [getProviderOptionDescription, selectableProviders]);
+  const modelDropdownGroups = useMemo(() => {
+    return buildModelDropdownGroups(selectedProviderModels, selectedProviderForModelPicker);
+  }, [selectedProviderForModelPicker, selectedProviderModels, getModelOptionDescription, isModelDisabledForCurrentContext]);
   const advancedParams = useMemo(() => {
     try {
       if (!showModelPicker) return [] as any[];
@@ -1123,6 +1412,49 @@ export function StepCard({
     if (meta && meta.label) return meta.label;
     return v.name || v.voice_id;
   };
+  const voiceDropdownGroups = useMemo(() => {
+    const groups: RichSelectGroup[] = [];
+    if (v3Voices.length > 0) {
+      groups.push({
+        key: 'v3',
+        label: 'Eleven v3',
+        items: v3Voices.map((voice) => ({
+          value: String(voice.voice_id || ''),
+          label: renderVoiceOptionLabel(voice),
+        })),
+      });
+    }
+    if (nonV3Voices.length > 0) {
+      groups.push({
+        key: 'other',
+        label: 'Other voices',
+        items: nonV3Voices.map((voice) => ({
+          value: String(voice.voice_id || ''),
+          label: renderVoiceOptionLabel(voice),
+        })),
+      });
+    }
+    return groups;
+  }, [nonV3Voices, v3Voices]);
+
+  const aspectRatioDropdownOptions = useMemo(() => {
+    return aspectRatioOptions.map((option) => ({
+      value: option,
+      label: option,
+    }));
+  }, [aspectRatioOptions]);
+  const durationDropdownOptions = useMemo(() => {
+    return durationOptions.map((option) => ({
+      value: option,
+      label: `${option}s`,
+    }));
+  }, [durationOptions]);
+  const resolutionDropdownOptions = useMemo(() => {
+    return resolutionOptions.map((option) => ({
+      value: option,
+      label: option,
+    }));
+  }, [resolutionOptions]);
 
   useEffect(() => {
     if (!isTtsStep) return;
@@ -1393,10 +1725,9 @@ export function StepCard({
             }}
           >
             <div
-              className="rounded-2xl border p-3 backdrop-blur-xl"
+              className="rounded-2xl p-3 backdrop-blur-xl"
               style={{
                 background: 'var(--editor-bg-secondary)',
-                borderColor: 'var(--editor-border)',
                 boxShadow: '0 -8px 32px rgba(0, 0, 0, 0.4)',
               }}
             >
@@ -1439,8 +1770,8 @@ export function StepCard({
               // Initial large dropzone if no files are uploaded
               <label
                 htmlFor={`file-upload-input-${step.id}`}
-                className={`flex flex-col items-center justify-center w-full h-36 border-2 border-dashed rounded-xl transition-all duration-200 ${isStepDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:opacity-80'}`}
-                style={{ background: 'var(--editor-bg-tertiary)', borderColor: isDragOver ? undefined : 'var(--editor-border)' }}
+                className={`flex flex-col items-center justify-center w-full h-36 rounded-xl transition-all duration-200 ${isStepDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:opacity-80'}`}
+                style={{ background: 'var(--editor-bg-tertiary)' }}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
@@ -1616,8 +1947,7 @@ export function StepCard({
                         window.open(mediaFile.url, '_blank');
                       }
                     }}
-                    className="relative aspect-square w-24 h-24 rounded-md border-2 transition-all cursor-pointer group"
-                    style={{ borderColor: 'var(--editor-border)' }}
+                    className="relative aspect-square w-24 h-24 rounded-md transition-all cursor-pointer group"
                     title={`Download ${mediaFile.name || (isVideoDownloadItem ? 'video' : 'image')}`}
                   >
                     {isVideoDownloadItem ? (
@@ -1687,7 +2017,7 @@ export function StepCard({
           return (
             <div className="mt-4 space-y-4">
               {inputMediaForStep && inputMediaForStep.length > 0 && (
-                <div className="mb-5 p-4 rounded-lg" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
+                <div className="mb-5 p-4 rounded-lg" style={{ background: 'var(--editor-bg-tertiary)' }}>
                   <div className="flex items-center justify-between mb-3">
                     <h4 className="section-header mb-0">
                       Input Media ({inputMediaForStep.filter(m => !excludedInputMediaIds?.has(m.id)).length} of {inputMediaForStep.length} selected)
@@ -1773,31 +2103,15 @@ export function StepCard({
               <div>
                 {/* <label className="editor-label" htmlFor={`voice-${step.id}`}>Voice</label> */}
                 <div className="flex items-center gap-2">
-                  <select
+                  <RichSelect
                     id={`voice-${step.id}`}
                     value={inputValues['voice_id'] || ''}
-                    onChange={(e) => onInputChange('voice_id', e.target.value)}
+                    onChange={(nextValue) => onInputChange('voice_id', nextValue)}
                     className="editor-select flex-1"
                     disabled={isLoadingVoices}
-                  >
-                    <option value="" disabled>
-                      {isLoadingVoices ? 'Loading voices…' : 'Select a voice'}
-                    </option>
-                    {v3Voices.length > 0 && (
-                      <optgroup label="Eleven v3 (alpha) voices – best for audio tags like [laughs], [excited]">
-                        {v3Voices.map((v) => (
-                          <option key={v.id} value={v.voice_id}>{renderVoiceOptionLabel(v)}</option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {nonV3Voices.length > 0 && (
-                      <optgroup label="Other voices and cloned voices">
-                        {nonV3Voices.map((v) => (
-                          <option key={v.id} value={v.voice_id}>{renderVoiceOptionLabel(v)}</option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
+                    groups={voiceDropdownGroups}
+                    placeholder={isLoadingVoices ? 'Loading voices…' : 'Select a voice'}
+                  />
                 </div>
                 {voiceError && (
                   <p className="mt-1 text-xs text-red-400">{voiceError}</p>
@@ -1934,7 +2248,7 @@ export function StepCard({
           <div className="mt-4">
             {/* Input Media Preview - show media this step will process */}
             {inputMediaForStep && inputMediaForStep.length > 0 && showInputMediaList && (
-              <div className="mb-5 p-4 rounded-lg" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
+              <div className="mb-5 p-4 rounded-lg" style={{ background: 'var(--editor-bg-tertiary)' }}>
                 <div className="flex items-center justify-between mb-3">
                   <h4 className="section-header mb-0">
                     Input Media ({inputMediaForStep.filter(m => !excludedInputMediaIds?.has(m.id)).length} of {inputMediaForStep.length} selected)
@@ -2022,11 +2336,10 @@ export function StepCard({
                 <div className="grid grid-cols-1 md:grid-cols-[minmax(0,0.4fr)_minmax(0,1.2fr)] gap-3">
                   <div>
                     {/* <label htmlFor={`provider-${step.id}`} className="editor-label">Provider</label> */}
-                    <select
+                    <RichSelect
                       id={`provider-${step.id}`}
                       value={inputValues['provider_id'] || ''}
-                      onChange={(e) => {
-                        const pid = e.target.value;
+                      onChange={(pid) => {
                         onInputChange('provider_id', pid);
                         try {
                           const p = (selectableProviders || []).find((x: any) => x.id === pid) || null;
@@ -2035,93 +2348,82 @@ export function StepCard({
                           onInputChange('model_id', chosen ? chosen.id : '');
                         } catch {}
                       }}
-                      className="editor-select"
-                    >
-                      <option value="" disabled>Select a provider</option>
-                      {(selectableProviders || []).map((p: any) => (
-                        <option key={p.id} value={p.id}>{p.name}</option>
-                      ))}
-                    </select>
+                      options={providerDropdownOptions}
+                      placeholder="Select a provider"
+                      dense
+                    />
                   </div>
                   <div>
                     {/* <label htmlFor={`model-${step.id}`} className="editor-label">Model</label> */}
                     <div className="flex items-stretch gap-2 min-w-0">
-                      <select
-                        id={`model-${step.id}`}
-                        value={inputValues['model_id'] || ''}
-                        onChange={(e) => {
-                          const newModelId = e.target.value;
-                          const prevModelId = inputValues['model_id'] || '';
+                      <div className="flex-1 min-w-0">
+                        <RichSelect
+                          id={`model-${step.id}`}
+                          value={inputValues['model_id'] || ''}
+                          onChange={(newModelId) => {
+                            const prevModelId = inputValues['model_id'] || '';
 
-                          if (prevModelId && prevModelId !== newModelId && Array.isArray(advancedParams)) {
-                            for (const param of advancedParams as any[]) {
-                              if (!param) continue;
-                              const key = String((param as any).key || '').trim();
-                              if (!key) continue;
-                              const curVal = inputValues[key];
-                              if (curVal !== undefined && curVal !== '') {
-                                onInputChange(key, '');
+                            if (prevModelId && prevModelId !== newModelId && Array.isArray(advancedParams)) {
+                              for (const param of advancedParams as any[]) {
+                                if (!param) continue;
+                                const key = String((param as any).key || '').trim();
+                                if (!key) continue;
+                                const curVal = inputValues[key];
+                                if (curVal !== undefined && curVal !== '') {
+                                  onInputChange(key, '');
+                                }
                               }
                             }
-                          }
 
-                          onInputChange('model_id', newModelId);
-                        }}
-                        className="editor-select flex-1 min-w-0"
-                      >
-                        {renderModelOptions(selectedProviderModels, selectedProviderForModelPicker)}
-                      </select>
+                            onInputChange('model_id', newModelId);
+                          }}
+                          groups={modelDropdownGroups}
+                          placeholder="Select a model"
+                          className="min-w-0"
+                        />
+                      </div>
                       {aspectRatioOptions.length > 0 && (
-                        <select
+                        <div className="shrink-0" style={{ width: '5.5rem' }}>
+                          <RichSelect
                           id={`aspect-ratio-${step.id}`}
                           value={selectedAspectRatioValue}
-                          onChange={(e) => onInputChange('aspect_ratio', e.target.value)}
-                          className="editor-select shrink-0"
-                          style={{ width: '5.5rem', paddingRight: '1.75rem' }}
-                          aria-label="Aspect ratio"
-                          title="Aspect ratio"
-                        >
-                          {aspectRatioOptions.map((option) => (
-                            <option key={`${step.id}-aspect-${option}`} value={option}>{option}</option>
-                          ))}
-                        </select>
+                          onChange={(nextValue) => onInputChange('aspect_ratio', nextValue)}
+                          options={aspectRatioDropdownOptions}
+                          placeholder="Aspect ratio"
+                          dense={true}
+                        />
+                        </div>
                       )}
                       {durationParam && durationOptions.length > 0 && (
-                        <select
+                        <div className="shrink-0" style={{ width: '5rem' }}>
+                          <RichSelect
                           id={`duration-${step.id}`}
                           value={selectedDurationValue}
-                          onChange={(e) => onInputChange(String((durationParam as any).key || 'duration'), e.target.value)}
-                          className="editor-select shrink-0"
-                          style={{ width: '5rem', paddingRight: '1.75rem' }}
-                          aria-label="Duration"
-                          title="Duration"
-                        >
-                          {durationOptions.map((option) => (
-                            <option key={`${step.id}-duration-${option}`} value={option}>{`${option}s`}</option>
-                          ))}
-                        </select>
+                          onChange={(nextValue) => onInputChange(String((durationParam as any).key || 'duration'), nextValue)}
+                          options={durationDropdownOptions}
+                          placeholder="Duration"
+                          dense={true}
+                        />
+                        </div>
                       )}
                       {resolutionParam && resolutionOptions.length > 0 && (
-                        <select
+                        <div className="shrink-0" style={{ width: resolutionControlWidth }}>
+                          <RichSelect
                           id={`resolution-${step.id}`}
                           value={selectedResolutionValue}
-                          onChange={(e) => onInputChange(String((resolutionParam as any).key || 'resolution'), e.target.value)}
-                          className="editor-select shrink-0"
-                          style={{ width: resolutionControlWidth, paddingRight: '1.75rem' }}
-                          aria-label={resolutionControlTitle}
-                          title={resolutionControlTitle}
-                        >
-                          {resolutionOptions.map((option) => (
-                            <option key={`${step.id}-resolution-${option}`} value={option}>{option}</option>
-                          ))}
-                        </select>
+                          onChange={(nextValue) => onInputChange(String((resolutionParam as any).key || 'resolution'), nextValue)}
+                          options={resolutionDropdownOptions}
+                          placeholder={resolutionControlTitle}
+                          dense={true}
+                        />
+                        </div>
                       )}
                       {shouldShowAdvancedButton && (
                         <button
                           type="button"
                           onClick={() => setIsAdvancedOpen(true)}
                           className="editor-btn-secondary text-xs shrink-0 flex items-center justify-center"
-                          style={{ width: '2.75rem', padding: 0 }}
+                          style={{ width: '2.75rem', padding: 0, background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
                           title="Advanced settings"
                         >
                           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -2212,14 +2514,14 @@ export function StepCard({
                               <button
                                 type="button"
                                 onClick={handleToggleChain}
-                                className="inline-flex items-center text-xs px-2 py-1 rounded-full border transition-colors"
+                                className="inline-flex items-center text-xs px-2 py-1 rounded-full transition-colors"
                                 title={chainEnabled
                                   ? 'Generate each prompt sequentially, using the previous image as the starting point for the next.'
                                   : 'Turn on to chain prompts so each new style builds on the previous image instead of starting from scratch.'}
-                                style={{ borderColor: 'var(--editor-border)', background: chainEnabled ? 'var(--editor-accent-subtle)' : 'var(--editor-bg-tertiary)', color: 'var(--editor-text-secondary)' }}
+                                style={{ background: chainEnabled ? 'var(--editor-accent-subtle)' : 'var(--editor-bg-tertiary)', color: 'var(--editor-text-secondary)' }}
                               >
                                 <span
-                                  className="mr-1 inline-flex h-3 w-6 rounded-full border border-current transition-colors relative"
+                                  className="mr-1 inline-flex h-3 w-6 rounded-full transition-colors relative"
                                   style={{ background: chainEnabled ? 'var(--editor-text-muted)' : 'var(--editor-bg-secondary)' }}
                                 >
                                   <span
@@ -2234,14 +2536,14 @@ export function StepCard({
                                   type="button"
                                   onClick={handleToggleBlend}
                                   disabled={!canBlend}
-                                  className="inline-flex items-center text-xs px-2 py-1 rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                                  style={{ borderColor: 'var(--editor-border)', background: blendEnabled ? 'var(--editor-accent-subtle)' : 'var(--editor-bg-tertiary)', color: 'var(--editor-text-secondary)' }}
+                                  className="inline-flex items-center text-xs px-2 py-1 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                  style={{ background: blendEnabled ? 'var(--editor-accent-subtle)' : 'var(--editor-bg-tertiary)', color: 'var(--editor-text-secondary)' }}
                                   title={canBlend
                                     ? 'Blend all selected input images into a single composite result using a multi-image model.'
                                     : 'Add at least two input images (and don\'t exclude them) to enable blending.'}
                                 >
                                   <span
-                                    className="mr-1 inline-flex h-3 w-6 rounded-full border border-current transition-colors relative"
+                                    className="mr-1 inline-flex h-3 w-6 rounded-full transition-colors relative"
                                     style={{ background: blendEnabled ? 'var(--editor-text-muted)' : 'var(--editor-bg-secondary)' }}
                                   >
                                     <span
@@ -2348,10 +2650,9 @@ export function StepCard({
                                 return (
                                   <div
                                     key={idx}
-                                    className="rounded-lg border transition-all duration-200"
+                                    className="rounded-lg transition-all duration-200"
                                     style={{
                                       background: isExcluded ? 'var(--editor-bg-secondary)' : 'var(--editor-bg-tertiary)',
-                                      borderColor: isHighlighted ? 'var(--editor-text-muted)' : 'var(--editor-border)',
                                       opacity: isExcluded ? 0.7 : 1,
                                     }}
                                   >
@@ -2374,10 +2675,9 @@ export function StepCard({
                                               console.log('[StepCard] onTogglePromptLineExclusion is not a function');
                                             }
                                           }}
-                                          className="w-6 h-6 flex items-center justify-center rounded-md border-2 transition-all hover:scale-110"
+                                          className="w-6 h-6 flex items-center justify-center rounded-md transition-all hover:scale-110"
                                           title={isExcluded ? 'Excluded from processing – click to include this prompt again' : 'Included in processing – click to exclude this prompt'}
                                           style={{
-                                            borderColor: isExcluded ? '#ef4444' : '#10b981',
                                             background: isExcluded ? '#fee2e2' : '#d1fae5',
                                             color: isExcluded ? '#ef4444' : '#10b981',
                                           }}
@@ -2434,8 +2734,8 @@ export function StepCard({
                               <button
                                 type="button"
                                 onClick={addLine}
-                                className="w-full py-2 px-3 rounded-lg border border-dashed text-sm hover:opacity-80 transition-colors flex items-center justify-center gap-2"
-                                style={{ borderColor: 'var(--editor-border)', color: 'var(--editor-text-muted)' }}
+                                className="w-full py-2 px-3 rounded-lg text-sm hover:opacity-80 transition-colors flex items-center justify-center gap-2"
+                                style={{ color: 'var(--editor-text-muted)' }}
                               >
                                 <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
                                   <path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" />
@@ -2617,7 +2917,7 @@ export function StepCard({
                             <div className="absolute inset-0 bg-black/70 backdrop-blur-sm opacity-0 group-hover:opacity-100 transition-all z-10 flex items-center justify-center gap-3">
                               <button
                                 onClick={() => { setPreviewGroupKey(String(gkey)); setPreviewIndex(i); setIsPreviewOpen(true); }}
-                                className="px-3 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg text-sm font-medium flex items-center gap-1.5 border border-white/20 transition-all"
+                                className="px-3 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg text-sm font-medium flex items-center gap-1.5 transition-all"
                               >
                                 <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
                                   <path d="M10 12a2 2 0 100-4 2 2 0 000 4z" />
@@ -2631,7 +2931,7 @@ export function StepCard({
                                   className="px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 transition-all"
                                   style={(m as any)?.selected 
                                     ? { background: 'var(--editor-text-primary)', color: 'var(--editor-bg-primary)' }
-                                    : { background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-secondary)' }
+                                    : { background: 'var(--editor-bg-tertiary)', color: 'var(--editor-text-secondary)' }
                                   }
                                 >
                                   {(m as any)?.selected ? (
@@ -2654,7 +2954,7 @@ export function StepCard({
                               {onFileDelete && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); onFileDelete(String(m.id)); }}
-                                  className="px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 bg-red-600/80 hover:bg-red-700 text-white border border-red-500/80 transition-all"
+                                  className="px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 bg-red-600/80 hover:bg-red-700 text-white transition-all"
                                 >
                                   <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
                                     <path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2h.293l.853 9.447A2 2 0 007.14 17h5.72a2 2 0 001.994-1.553L15.707 6H16a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zm-1 6a1 1 0 112 0v6a1 1 0 11-2 0V8zm4 0a1 1 0 112 0v6a1 1 0 11-2 0V8z" clipRule="evenodd" />
@@ -2854,11 +3154,10 @@ export function StepCard({
                 <div className="grid grid-cols-1 md:grid-cols-[minmax(0,0.4fr)_minmax(0,1.2fr)] gap-3">
                   <div>
                     <label htmlFor={`provider-${step.id}`} className="editor-label">Provider</label>
-                    <select
+                    <RichSelect
                       id={`provider-${step.id}`}
                       value={inputValues['provider_id'] || ''}
-                      onChange={(e) => {
-                        const pid = e.target.value;
+                      onChange={(pid) => {
                         onInputChange('provider_id', pid);
                         try {
                           const p = (selectableProviders || []).find((x: any) => x.id === pid) || null;
@@ -2867,93 +3166,82 @@ export function StepCard({
                           onInputChange('model_id', chosen ? chosen.id : '');
                         } catch {}
                       }}
-                      className="editor-select"
-                    >
-                      <option value="" disabled>Select a provider</option>
-                      {(selectableProviders || []).map((p: any) => (
-                        <option key={p.id} value={p.id}>{p.name}</option>
-                      ))}
-                    </select>
+                      options={providerDropdownOptions}
+                      placeholder="Select a provider"
+                      dense
+                    />
                   </div>
                   <div>
                     <label htmlFor={`model-${step.id}`} className="editor-label">Model</label>
                     <div className="flex items-stretch gap-2 min-w-0">
-                      <select
-                        id={`model-${step.id}`}
-                        value={inputValues['model_id'] || ''}
-                        onChange={(e) => {
-                          const newModelId = e.target.value;
-                          const prevModelId = inputValues['model_id'] || '';
+                      <div className="flex-1 min-w-0">
+                        <RichSelect
+                          id={`model-${step.id}`}
+                          value={inputValues['model_id'] || ''}
+                          onChange={(newModelId) => {
+                            const prevModelId = inputValues['model_id'] || '';
 
-                          if (prevModelId && prevModelId !== newModelId && Array.isArray(advancedParams)) {
-                            for (const param of advancedParams as any[]) {
-                              if (!param) continue;
-                              const key = String((param as any).key || '').trim();
-                              if (!key) continue;
-                              const curVal = inputValues[key];
-                              if (curVal !== undefined && curVal !== '') {
-                                onInputChange(key, '');
+                            if (prevModelId && prevModelId !== newModelId && Array.isArray(advancedParams)) {
+                              for (const param of advancedParams as any[]) {
+                                if (!param) continue;
+                                const key = String((param as any).key || '').trim();
+                                if (!key) continue;
+                                const curVal = inputValues[key];
+                                if (curVal !== undefined && curVal !== '') {
+                                  onInputChange(key, '');
+                                }
                               }
                             }
-                          }
 
-                          onInputChange('model_id', newModelId);
-                        }}
-                        className="editor-select flex-1 min-w-0"
-                      >
-                        {renderModelOptions(selectedProviderModels, selectedProviderForModelPicker)}
-                      </select>
+                            onInputChange('model_id', newModelId);
+                          }}
+                          groups={modelDropdownGroups}
+                          placeholder="Select a model"
+                          className="min-w-0"
+                        />
+                      </div>
                       {aspectRatioOptions.length > 0 && (
-                        <select
+                        <div className="shrink-0" style={{ width: '5.5rem' }}>
+                          <RichSelect
                           id={`aspect-ratio-${step.id}`}
                           value={selectedAspectRatioValue}
-                          onChange={(e) => onInputChange('aspect_ratio', e.target.value)}
-                          className="editor-select shrink-0"
-                          style={{ width: '5.5rem', paddingRight: '1.75rem' }}
-                          aria-label="Aspect ratio"
-                          title="Aspect ratio"
-                        >
-                          {aspectRatioOptions.map((option) => (
-                            <option key={`${step.id}-input-aspect-${option}`} value={option}>{option}</option>
-                          ))}
-                        </select>
+                          onChange={(nextValue) => onInputChange('aspect_ratio', nextValue)}
+                          options={aspectRatioDropdownOptions}
+                          placeholder="Aspect ratio"
+                          dense={true}
+                        />
+                        </div>
                       )}
                       {durationParam && durationOptions.length > 0 && (
-                        <select
+                        <div className="shrink-0" style={{ width: '5rem' }}>
+                          <RichSelect
                           id={`duration-${step.id}`}
                           value={selectedDurationValue}
-                          onChange={(e) => onInputChange(String((durationParam as any).key || 'duration'), e.target.value)}
-                          className="editor-select shrink-0"
-                          style={{ width: '5rem', paddingRight: '1.75rem' }}
-                          aria-label="Duration"
-                          title="Duration"
-                        >
-                          {durationOptions.map((option) => (
-                            <option key={`${step.id}-input-duration-${option}`} value={option}>{`${option}s`}</option>
-                          ))}
-                        </select>
+                          onChange={(nextValue) => onInputChange(String((durationParam as any).key || 'duration'), nextValue)}
+                          options={durationDropdownOptions}
+                          placeholder="Duration"
+                          dense={true}
+                        />
+                        </div>
                       )}
                       {resolutionParam && resolutionOptions.length > 0 && (
-                        <select
+                        <div className="shrink-0" style={{ width: resolutionControlWidth }}>
+                          <RichSelect
                           id={`resolution-${step.id}`}
                           value={selectedResolutionValue}
-                          onChange={(e) => onInputChange(String((resolutionParam as any).key || 'resolution'), e.target.value)}
-                          className="editor-select shrink-0"
-                          style={{ width: resolutionControlWidth, paddingRight: '1.75rem' }}
-                          aria-label={resolutionControlTitle}
-                          title={resolutionControlTitle}
-                        >
-                          {resolutionOptions.map((option) => (
-                            <option key={`${step.id}-input-resolution-${option}`} value={option}>{option}</option>
-                          ))}
-                        </select>
+                          onChange={(nextValue) => onInputChange(String((resolutionParam as any).key || 'resolution'), nextValue)}
+                          options={resolutionDropdownOptions}
+                          placeholder={resolutionControlTitle}
+                          dense={true}
+                        />
+                        </div>
                       )}
                       {shouldShowAdvancedButton && (
                         <button
                           type="button"
                           onClick={() => setIsAdvancedOpen(true)}
                           className="editor-btn-secondary text-xs shrink-0 flex items-center justify-center"
-                          style={{ width: '2.75rem', padding: 0 }}
+                          style={{ width: '2.75rem', padding: 0, background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
                           title="Advanced settings"
                         >
                           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -2983,7 +3271,7 @@ export function StepCard({
                     if (!lines || lines.length <= 1) return null;
 
                     return (
-                      <div className="mt-3 rounded-lg border border-white/10 bg-white/[0.02] p-3">
+                      <div className="mt-3 rounded-lg bg-white/[0.02] p-3">
                         <div className="text-xs font-semibold text-gray-300">Prompt Lines</div>
                         <div className="mt-2 space-y-2">
                           {lines.map((ln, idx) => {
@@ -2996,7 +3284,7 @@ export function StepCard({
                                 className={`w-full flex items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${isExcluded ? 'bg-white/[0.03] opacity-60' : 'bg-white/[0.06] hover:bg-white/[0.10]'} `}
                                 title={isExcluded ? 'Excluded from processing' : 'Included in processing'}
                               >
-                                <div className={`mt-0.5 h-4 w-4 rounded border ${isExcluded ? 'border-white/20 bg-transparent' : 'border-emerald-400/70 bg-emerald-400/20'}`} />
+                                <div className={`mt-0.5 h-4 w-4 rounded ${isExcluded ? 'bg-transparent' : 'bg-emerald-400/20'}`} />
                                 <div className="min-w-0">
                                   <div className="text-xs text-gray-200 truncate">
                                     {`#${idx + 1}: ${ln}`}
@@ -3059,7 +3347,7 @@ export function StepCard({
   };
 
   return (
-    <div className={`relative editor-card w-full max-w-none ${isStepDisabled ? 'opacity-50' : ''}`}>
+    <div className={`relative editor-card step-card--borderless-children w-full max-w-none ${isStepDisabled ? 'opacity-50' : ''}`}>
       <GlowingEffect
         spread={30}
         proximity={78}
@@ -3127,7 +3415,7 @@ export function StepCard({
                 </div>
                 {renderComponentByType()}
                 {validationError && (
-                  <div className="mt-3 p-2 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800 rounded-md">
+                  <div className="mt-3 p-2 bg-red-50 dark:bg-red-900/20 rounded-md">
                     <p className="text-sm text-red-600 dark:text-red-400 flex items-center">
                       <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
@@ -3274,7 +3562,7 @@ export function StepCard({
                           id={id}
                           type="checkbox"
                           className="h-4 w-4 rounded"
-                          style={{ background: 'var(--editor-bg-tertiary)', borderColor: 'var(--editor-border)' }}
+                          style={{ background: 'var(--editor-bg-tertiary)' }}
                           checked={checked}
                           onChange={(e) => onInputChange(key, e.target.checked ? 'true' : 'false')}
                         />
@@ -3285,6 +3573,13 @@ export function StepCard({
                   // Enum select
                   if (hasEnum) {
                     const options: any[] = param.enum as any[];
+                    const enumDropdownOptions: RichSelectOption[] = [
+                      { value: '', label: 'Default' },
+                      ...options.map((opt: any) => {
+                        const ov = typeof opt === 'string' || typeof opt === 'number' ? String(opt) : JSON.stringify(opt);
+                        return { value: ov, label: ov };
+                      }),
+                    ];
                     return (
                       <div key={key}>
                         <label htmlFor={id} className="block text-sm font-medium text-gray-200 mb-1">
@@ -3293,21 +3588,15 @@ export function StepCard({
                         {desc && (
                           <p className="text-xs text-gray-400 mb-1">{desc}</p>
                         )}
-                        <select
+                        <RichSelect
                           id={id}
                           value={value === undefined || value === null ? '' : String(value)}
-                          onChange={(e) => onInputChange(key, e.target.value)}
-                          className="w-full px-3 py-2.5 rounded-lg text-sm"
-                          style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-primary)' }}
-                        >
-                          <option value="">Default</option>
-                          {options.map((opt: any) => {
-                            const ov = typeof opt === 'string' || typeof opt === 'number' ? String(opt) : JSON.stringify(opt);
-                            return (
-                              <option key={ov} value={ov}>{ov}</option>
-                            );
-                          })}
-                        </select>
+                          onChange={(nextValue) => onInputChange(key, nextValue)}
+                          options={enumDropdownOptions}
+                          placeholder="Default"
+                          dense={true}
+                          className="w-full"
+                        />
                       </div>
                     );
                   }
@@ -3332,7 +3621,7 @@ export function StepCard({
                           max={max !== undefined ? max : undefined}
                           onChange={(e) => onInputChange(key, e.target.value)}
                           className="w-full px-3 py-2.5 rounded-lg text-sm"
-                          style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-primary)' }}
+                          style={{ background: 'var(--editor-bg-tertiary)', color: 'var(--editor-text-primary)' }}
                         />
                       </div>
                     );
@@ -3353,7 +3642,7 @@ export function StepCard({
                         value={value === undefined || value === null ? '' : String(value)}
                         onChange={(e) => onInputChange(key, e.target.value)}
                         className="w-full px-3 py-2.5 rounded-lg text-sm"
-                        style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-primary)' }}
+                        style={{ background: 'var(--editor-bg-tertiary)', color: 'var(--editor-text-primary)' }}
                       />
                     </div>
                   );

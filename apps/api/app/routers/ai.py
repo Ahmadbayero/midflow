@@ -35,6 +35,7 @@ from ai.executor.orchestrator import (
 )
 from ai.agents.planner_v2 import build_scatter_inpaint_plan
 from ai.agents.plan_v2_llm import build_plan_v2_with_llm, build_plan_v2_from_steps, PlanV2PlannerDeps
+from ai.agents.errors_agent import rewrite_workflow_error_for_user
 from ai.executor.materializer import execute_plan_v2, execute_plan_v2_generic, execute_plan_v2_dag
 from ai.executor.tool_registry import get_registry
 from shared.models.plan_v2 import PlanV2
@@ -1168,6 +1169,7 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
         # as a warning while still returning success=True so that any generated
         # media is not discarded by the frontend.
         first_error_message: Optional[str] = None
+        first_error_meta: Optional[Dict[str, Any]] = None
         has_non_error = False
         provider_fallback_warning: Optional[str] = None
         for art in artifacts:
@@ -1177,6 +1179,7 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
             if t == "ui/error":
                 if first_error_message is None:
                     meta = art.get("metadata") or {}
+                    first_error_meta = meta if isinstance(meta, dict) else None
                     raw = meta.get("message") or meta.get("error") or meta.get("detail")
                     if raw is None:
                         raw = "PlanV2 execution failed"
@@ -1210,13 +1213,24 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
                 has_non_error = True
 
         try:
-            from ai.executor.materializer import _rewrite_error_message_for_uploads
             if first_error_message:
-                logger.info("[API] Safety net checking error: %s", str(first_error_message)[:200])
-                first_error_message = _rewrite_error_message_for_uploads(first_error_message, first_error_message)
-                logger.info("[API] Safety net result: %s", str(first_error_message)[:200])
+                logger.info("[API] ErrorsAgent checking error: %s", str(first_error_message)[:200])
+                raw_provider_error = None
+                tool_name = None
+                if isinstance(first_error_meta, dict):
+                    raw_provider_error = first_error_meta.get("provider_error") or first_error_meta.get("error") or first_error_meta.get("detail")
+                    tool_name = first_error_meta.get("tool")
+                inferred_provider, inferred_model = _infer_primary_model_from_plan(pv2, payload.run_ctx or {})
+                first_error_message = rewrite_workflow_error_for_user(
+                    raw_provider_error or first_error_message,
+                    provider_id=inferred_provider,
+                    model_id=inferred_model,
+                    tool_name=str(tool_name) if tool_name is not None else None,
+                    current_message=first_error_message,
+                )
+                logger.info("[API] ErrorsAgent result: %s", str(first_error_message)[:200])
         except Exception as e:
-            logger.warning("[API] Safety net failed: %s", e)
+            logger.warning("[API] ErrorsAgent rewrite failed: %s", e)
             pass
 
         # Hard failure only when *all* artifacts are errors (no successful

@@ -297,7 +297,7 @@ function buildStep(kind: ManualStepKind, id: string, existingSteps: Step[], next
       media_type: 'audio',
       required_parameters: [
         { key: 'voice_id', label: 'Voice ID', default_value: '' },
-        { key: 'model_id', label: 'Model ID', default_value: 'eleven_multilingual_v2' },
+        { key: 'model_id', label: 'Model ID', default_value: 'eleven_v3' },
         { key: 'text', label: 'Script', default_value: '' },
       ],
       origin: 'manual',

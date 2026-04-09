@@ -97,6 +97,19 @@ def _default_title_description_for_kind(kind: str) -> Dict[str, str]:
     return {"title": "Step", "description": ""}
 
 
+def _apply_generic_title_description(step: Dict[str, Any]) -> Dict[str, Any]:
+    normalized = dict(step or {})
+    defaults = _default_title_description_for_kind(str(normalized.get("kind") or ""))
+
+    if not str(normalized.get("title") or "").strip():
+        normalized["title"] = defaults.get("title") or "Step"
+
+    if not str(normalized.get("description") or "").strip():
+        normalized["description"] = defaults.get("description") or ""
+
+    return normalized
+
+
 def _has_product_photo_asset_intent(user_request: str) -> bool:
     req = (user_request or "").lower()
     if not req:
@@ -179,6 +192,169 @@ def _is_product_photo_video_style_ads_intent(user_request: str) -> bool:
         ]
     )
     return _has_product_photo_asset_intent(user_request) and has_video and has_ads
+
+
+def _is_explainer_video_intent(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+
+    explainer_keywords = [
+        "explainer video",
+        "storyboard",
+        "educational video",
+        "tutorial video",
+        "step-by-step video",
+        "animated explainer",
+        "how it works",
+        "explain how",
+        "journey of",
+        "teach about",
+        "learn about",
+    ]
+    own_media_keywords = [
+        "my photo",
+        "my photos",
+        "my image",
+        "my images",
+        "my video",
+        "my videos",
+        "uploaded",
+        "upload",
+        "this clip",
+        "this video",
+    ]
+    return any(k in req for k in explainer_keywords) and not any(k in req for k in own_media_keywords)
+
+
+def _is_reference_video_ads_intent(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+
+    reference_video_keywords = [
+        "reference video",
+        "reference videos",
+        "reference clip",
+        "reference clips",
+        "given video",
+        "given videos",
+        "this video",
+        "this clip",
+        "my video",
+        "my videos",
+        "style of my video",
+        "style of the video",
+    ]
+    ad_keywords = [
+        "ad",
+        "ads",
+        "advert",
+        "advertisement",
+        "commercial",
+        "promo",
+        "promotion",
+        "tiktok",
+        "reels",
+        "shorts",
+        "ugc",
+    ]
+    return any(k in req for k in reference_video_keywords) and any(k in req for k in ad_keywords)
+
+
+def _is_product_reference_ads_intent(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+
+    product_keywords = [
+        "product",
+        "products",
+        "brand",
+        "catalog",
+        "store",
+        "sku",
+    ]
+    ad_keywords = [
+        "ad",
+        "ads",
+        "advert",
+        "advertisement",
+        "commercial",
+        "promo",
+        "promotion",
+        "campaign",
+        "reels",
+        "tiktok",
+        "shorts",
+    ]
+    reference_keywords = [
+        "similar to",
+        "looks similar",
+        "like an ad i saw",
+        "ad i saw",
+        "inspired by",
+        "reference ad",
+        "reference ads",
+        "same style",
+        "style reference",
+        "looks like",
+    ]
+    return (
+        any(k in req for k in product_keywords)
+        and any(k in req for k in ad_keywords)
+        and any(k in req for k in reference_keywords)
+    )
+
+
+def _is_ugc_ads_intent(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+
+    direct_keywords = [
+        "ugc",
+        "user generated content",
+        "creator ad",
+        "creator-style ad",
+        "creator style ad",
+        "social ad",
+        "social ads",
+    ]
+    if any(k in req for k in direct_keywords):
+        return True
+
+    ad_keywords = ["ad", "ads", "advert", "advertisement", "commercial", "promo", "promotion"]
+    social_keywords = ["tiktok", "reels", "shorts", "instagram", "stories"]
+    return any(k in req for k in ad_keywords) and any(k in req for k in social_keywords)
+
+
+def _is_video_first_product_ads_intent(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+    if not _has_product_photo_asset_intent(user_request):
+        return False
+    if _is_product_photo_video_style_ads_intent(user_request):
+        return False
+    if _is_explainer_video_intent(user_request):
+        return False
+
+    video_ad_keywords = [
+        "video",
+        "videos",
+        "ad",
+        "ads",
+        "commercial",
+        "promo",
+        "promotion",
+        "tiktok",
+        "reels",
+        "shorts",
+        "story",
+        "stories",
+    ]
+    return any(k in req for k in video_ad_keywords)
 
 
 def _infer_analysis_media_modes(user_request: str, step_configs: List[Dict[str, Any]]) -> List[str]:
@@ -293,16 +469,12 @@ def _preserve_first_kind_config(
     return merged
 
 
+UPLOAD_ALLOWED_FILE_TYPES = ["image", "video", "audio"]
+UPLOAD_MAX_FILES = 15
+
+
 def _normalize_upload_file_types(allowed_file_types: List[str]) -> List[str]:
-    normalized = [str(v).lower() for v in (allowed_file_types or []) if isinstance(v, str)]
-    has_audio = "audio" in normalized
-    if has_audio:
-        ordered: List[str] = []
-        for value in normalized:
-            if value not in ordered:
-                ordered.append(value)
-        return ordered
-    return ["image", "video"]
+    return list(UPLOAD_ALLOWED_FILE_TYPES)
 
 
 def _build_upload_config(
@@ -325,8 +497,7 @@ def _build_upload_config(
         upload_config = dict(upload_config)
 
     upload_config["allowed_file_types"] = desired_allowed
-    if not isinstance(upload_config.get("max_files"), int) or int(upload_config.get("max_files") or 0) <= 0:
-        upload_config["max_files"] = max_files
+    upload_config["max_files"] = UPLOAD_MAX_FILES
     return upload_config
 
 
@@ -385,7 +556,7 @@ def _build_product_photo_video_style_ads_flow(
     style_config = _preserve_first_kind_config(
         preserved_configs,
         "style",
-        {"kind": "style", "prompt": user_request},
+        {"kind": "style"},
     )
     analysis_config = _preserve_first_kind_config(
         preserved_configs,
@@ -403,7 +574,7 @@ def _build_product_photo_video_style_ads_flow(
             lambda s: str(s.get("kind") or "") == "video_generate",
         )
     if video_style_config is None:
-        video_style_config = {"kind": "video_style", "prompt": user_request}
+        video_style_config = {"kind": "video_style"}
     else:
         video_style_config = dict(video_style_config)
     video_style_config["kind"] = "video_style"
@@ -431,7 +602,7 @@ def _build_video_first_product_ads_flow(
     style_config = _preserve_first_kind_config(
         preserved_configs,
         "style",
-        {"kind": "style", "prompt": user_request},
+        {"kind": "style"},
     )
     video_style_config = _take_first_matching_config(
         preserved_configs,
@@ -443,7 +614,7 @@ def _build_video_first_product_ads_flow(
             lambda s: str(s.get("kind") or "") == "video_generate",
         )
     if video_style_config is None:
-        video_style_config = {"kind": "video_style", "prompt": user_request}
+        video_style_config = {"kind": "video_style"}
     else:
         video_style_config = dict(video_style_config)
     video_style_config["kind"] = "video_style"
@@ -506,8 +677,8 @@ def _normalize_analysis_blocks(step_configs: List[Dict[str, Any]], user_request:
     video_style_pool = [dict(s) for s in result if str(s.get("kind") or "") == "video_style"]
     video_generate_pool = [dict(s) for s in result if str(s.get("kind") or "") == "video_generate"]
 
-    upload_allowed = ["image", "video"] if len(set(requested_modes)) > 1 else ([requested_modes[0]] if requested_modes else ["image"])
-    upload_max_files = 16 if upload_allowed == ["image", "video"] else (1 if upload_allowed == ["video"] else 12)
+    upload_allowed = list(UPLOAD_ALLOWED_FILE_TYPES)
+    upload_max_files = UPLOAD_MAX_FILES
     upload_config = _build_upload_config(upload_pool, upload_allowed, upload_max_files)
 
     normalized: List[Dict[str, Any]] = [upload_config]
@@ -531,207 +702,96 @@ def _normalize_analysis_blocks(step_configs: List[Dict[str, Any]], user_request:
     return normalized
 
 
-def _apply_generic_title_description(config: Dict[str, Any]) -> Dict[str, Any]:
-    """Force canonical titles per kind while preserving explicit descriptions when provided."""
-    try:
-        if not isinstance(config, dict):
-            return config
-        kind = str(config.get("kind") or "")
-        defaults = _default_title_description_for_kind(kind)
-        out = dict(config)
-        out["title"] = defaults.get("title", out.get("title") or "")
-        out["description"] = out.get("description") or defaults.get("description", "")
-        return out
-    except Exception:
-        return config
-
-def _is_explainer_video_intent(user_request: str) -> bool:
-    req = (user_request or "").lower()
-    if not req:
-        return False
-
-    explainer_keywords = [
-        "explainer video",
-        "storyboard",
-        "educational video",
-        "tutorial video",
-        "animated explainer",
-        "how ",
-        "journey of",
-        "explain how",
-        "teach about",
-        "learn about",
-    ]
-    return any(k in req for k in explainer_keywords)
-
-
-def _is_reference_video_ads_intent(user_request: str) -> bool:
-    req = (user_request or "").lower()
-    if not req:
-        return False
-
-    video_reference_keywords = [
-        "reference video",
-        "reference videos",
-        "video reference",
-        "given video",
-        "given videos",
-        "from a given video",
-        "from given video",
-        "my video",
-        "my videos",
-    ]
-    ad_keywords = [
-        "ad",
-        "ads",
-        "advert",
-        "commercial",
-        "promo",
-        "promotion",
-        "tiktok",
-        "reels",
-        "ugc",
-    ]
-    return any(k in req for k in video_reference_keywords) and any(k in req for k in ad_keywords)
-
-
-def _is_ugc_ads_intent(user_request: str) -> bool:
-    req = (user_request or "").lower()
-    if not req:
-        return False
-
-    ugc_keywords = [
-        "ugc",
-        "user generated",
-        "user-generated",
-        "creator style",
-        "creator-style",
-        "tiktok style",
-        "tiktok-style",
-        "reels style",
-        "reels-style",
-    ]
-    ad_keywords = [
-        "ad",
-        "ads",
-        "advert",
-        "commercial",
-        "promo",
-        "promotion",
-        "tiktok",
-        "reels",
-    ]
-    return any(k in req for k in ad_keywords) and (
-        any(k in req for k in ugc_keywords) or _has_product_photo_asset_intent(user_request)
-    )
-
-
-def _is_video_first_product_ads_intent(user_request: str) -> bool:
-    req = (user_request or "").lower()
-    if not req:
-        return False
-
-    if _is_product_photo_video_style_ads_intent(user_request) or _is_reference_video_ads_intent(user_request):
-        return False
-
-    product_keywords = [
-        "product",
-        "products",
-        "catalog",
-        "catalogue",
-        "brand",
-        "store",
-    ]
-    owned_asset_keywords = [
-        "my products",
-        "my product",
-        "our products",
-        "our product",
-        "my brand",
-        "our brand",
-        "my catalog",
-        "our catalog",
-        "my store",
-        "our store",
-    ]
-    ad_keywords = [
-        "ad",
-        "ads",
-        "advert",
-        "commercial",
-        "promo",
-        "promotion",
-        "campaign",
-        "instagram",
-        "instagram reel",
-        "instagram reels",
-        "reels",
-        "tiktok",
-        "social ad",
-        "video ad",
-        "product ad",
-        "product ads",
-    ]
-
-    has_ad_intent = any(k in req for k in ad_keywords)
-    has_product_context = (
-        _has_product_photo_asset_intent(user_request)
-        or any(k in req for k in owned_asset_keywords)
-        or (any(k in req for k in product_keywords) and has_ad_intent)
-    )
-    return has_product_context and has_ad_intent
-
-
 def _fallback_arrangement(user_request: str) -> List[str]:
     req = (user_request or "").lower()
+    if not req:
+        return ["upload", "editor", "download"]
 
     if _is_explainer_video_intent(user_request):
         return ["generate", "tts", "video_style", "editor", "download"]
 
+    if _detect_character_replacement_intent(user_request):
+        return ["upload", "video_character_replace", "download"]
+
     if _detect_lipsync_intent(user_request):
-        has_script = any(k in req for k in ["script", "voiceover", "voice over", "narration", "text"])
-        has_audio = any(k in req for k in ["audio", "mp3", "wav", "voice note", "voiceover audio"])
-        if has_script and not has_audio:
+        has_script_like_input = any(k in req for k in ["script", "voiceover", "voice over", "voice-over", "narration", "read aloud", "text"]) \
+            and not any(k in req for k in ["audio file", "audio track", "my audio", "voice recording", "mp3", "wav"])
+        if has_script_like_input:
             return ["upload", "tts", "video_lipsync", "download"]
         return ["upload", "video_lipsync", "download"]
 
+    if _request_wants_auto_caption(user_request) and _has_existing_video_asset_intent(user_request):
+        return ["upload", "auto_caption", "download"]
+
     if _is_product_photo_video_style_ads_intent(user_request):
+        return ["upload", "style", "analyze_video", "video_style", "editor", "download"]
+
+    if _is_product_reference_ads_intent(user_request):
         return ["upload", "style", "analyze_video", "video_style", "editor", "download"]
 
     if _is_video_first_product_ads_intent(user_request):
         return ["upload", "style", "video_style", "editor", "download"]
 
-    if any(k in req for k in ["caption", "captions", "subtitle", "subtitles", "auto caption", "auto-caption"]):
-        return ["upload", "auto_caption", "download"]
-
     if _is_reference_video_ads_intent(user_request):
         return ["upload", "analyze_video", "generate", "video_style", "editor", "download"]
 
-    if _is_ugc_ads_intent(user_request):
-        return ["upload", "generate", "style", "video_style", "editor", "download"]
+    if any(k in req for k in ["upscale", "enhance resolution", "higher resolution", "super resolution", "enlarge"]):
+        return ["upload", "upscale", "editor", "download"]
 
-    if _detect_character_replacement_intent(user_request):
-        return ["upload", "video_style", "download"]
+    if any(k in req for k in ["remove background", "background removal", "erase object", "remove object", "cut out", "mask"]):
+        return ["upload", "editor", "download"]
+
+    if any(k in req for k in ["blend", "composite", "one single image", "put them in one image"]):
+        return ["upload", "editor", "blend", "download"]
 
     if _is_reference_image_video_creation_intent(user_request):
         return ["upload", "video_style", "editor", "download"]
 
     if _is_generated_short_video_intent(user_request):
+        if any(k in req for k in ["character", "characters", "fight scene", "scene", "avatar", "portrait", "person", "woman", "man", "product"]):
+            return ["generate", "video_style", "editor", "download"]
         return ["video_generate", "editor", "download"]
 
-    if any(k in req for k in ["remove background", "background removal", "erase", "remove object", "cut out"]):
-        return ["upload", "editor", "download"]
-
-    if any(k in req for k in ["upscale", "enhance", "higher resolution", "high resolution", "super resolution"]):
-        return ["upload", "upscale", "editor", "download"]
-
-    if any(k in req for k in ["voiceover", "read this", "text to speech", "turn this script", "podcast", "narration"]) and not _has_video_output_intent(user_request):
+    if any(k in req for k in ["voiceover", "voice over", "voice-over", "text to speech", "tts", "read aloud", "narration"]) and not _has_video_output_intent(user_request):
         return ["tts", "download"]
 
     if _has_product_photo_asset_intent(user_request):
+        if any(k in req for k in ["upscale", "enhance", "higher resolution", "enlarge"]):
+            return ["upload", "upscale", "editor", "download"]
+        return ["upload", "style", "editor", "download"]
+
+    if any(k in req for k in ["my photo", "my photos", "my image", "my images", "upload", "uploaded", "this photo", "this image"]):
         return ["upload", "style", "editor", "download"]
 
     return ["generate", "editor", "download"]
+
+
+def _ensure_auto_caption_step(step_configs: List[Dict[str, Any]], user_request: str) -> List[Dict[str, Any]]:
+    result = [dict(s) for s in (step_configs or []) if isinstance(s, dict) and s.get("kind")]
+    if not result or not _request_wants_auto_caption(user_request):
+        return result
+
+    kinds = [str(s.get("kind") or "") for s in result]
+    if "auto_caption" in kinds:
+        return result
+
+    insert_after_idx: Optional[int] = None
+    for idx, step in enumerate(result):
+        kind = str(step.get("kind") or "")
+        if kind in {"video_style", "video_generate", "video_lipsync"}:
+            insert_after_idx = idx
+
+    if insert_after_idx is None and _has_existing_video_asset_intent(user_request):
+        for idx, step in enumerate(result):
+            if str(step.get("kind") or "") == "upload":
+                insert_after_idx = idx
+                break
+
+    if insert_after_idx is None:
+        return result
+
+    result.insert(insert_after_idx + 1, {"kind": "auto_caption"})
+    return result
 
 
 def _validate_and_fix_configs(step_configs: List[Dict[str, Any]], user_request: str) -> List[Dict[str, Any]]:
@@ -741,28 +801,38 @@ def _validate_and_fix_configs(step_configs: List[Dict[str, Any]], user_request: 
 
     if _is_product_photo_video_style_ads_intent(user_request):
         result = _build_product_photo_video_style_ads_flow(result, user_request)
+    elif _is_product_reference_ads_intent(user_request):
+        kinds = [str(s.get("kind") or "") for s in result]
+        if {"upload", "analyze_video", "video_style"}.issubset(set(kinds)) and "style" not in kinds:
+            result = _build_product_photo_video_style_ads_flow(result, user_request)
     elif _is_video_first_product_ads_intent(user_request):
         result = _build_video_first_product_ads_flow(result, user_request)
+
+    result = _ensure_auto_caption_step(result, user_request)
 
     kinds = [str(s.get("kind") or "") for s in result]
     has_generate = "generate" in kinds
     has_upload = "upload" in kinds
 
+    if not has_upload and not has_generate and any(k in kinds for k in {"style", "video_style"}):
+        first_dependent_idx = next(
+            (idx for idx, step in enumerate(result) if str(step.get("kind") or "") in {"style", "video_style"}),
+            0,
+        )
+        result.insert(first_dependent_idx, {"kind": "generate"})
+        kinds = [str(s.get("kind") or "") for s in result]
+        has_generate = True
+
     if not has_upload:
         upload_config: Optional[Dict[str, Any]] = None
         if "video_lipsync" in kinds:
-            allowed_file_types = ["video"] if "tts" in kinds else ["video", "audio"]
-            upload_config = {"kind": "upload", "allowed_file_types": allowed_file_types, "max_files": 2}
-        elif "auto_caption" in kinds:
-            upload_config = {"kind": "upload", "allowed_file_types": ["video"], "max_files": 8}
+            upload_config = {"kind": "upload", "allowed_file_types": list(UPLOAD_ALLOWED_FILE_TYPES), "max_files": UPLOAD_MAX_FILES}
+        elif "auto_caption" in kinds and not any(k in kinds for k in {"video_style", "video_generate", "video_lipsync"}):
+            upload_config = {"kind": "upload", "allowed_file_types": list(UPLOAD_ALLOWED_FILE_TYPES), "max_files": UPLOAD_MAX_FILES}
         elif "analyze_video" in kinds:
-            media_modes = _infer_analysis_media_modes(user_request, result)
-            allowed_file_types = ["image", "video"] if len(set(media_modes)) > 1 else ([media_modes[0]] if media_modes else ["video"])
-            upload_config = {"kind": "upload", "allowed_file_types": allowed_file_types, "max_files": 12}
-        elif any(k in kinds for k in {"style", "upscale"}) and not has_generate:
-            upload_config = {"kind": "upload", "allowed_file_types": ["image"], "max_files": 12}
-        elif "video_style" in kinds and not has_generate:
-            upload_config = {"kind": "upload", "allowed_file_types": ["image"], "max_files": 8}
+            upload_config = {"kind": "upload", "allowed_file_types": list(UPLOAD_ALLOWED_FILE_TYPES), "max_files": UPLOAD_MAX_FILES}
+        elif "upscale" in kinds and not has_generate:
+            upload_config = {"kind": "upload", "allowed_file_types": list(UPLOAD_ALLOWED_FILE_TYPES), "max_files": UPLOAD_MAX_FILES}
 
         if upload_config is not None:
             result = [upload_config] + result
@@ -794,6 +864,7 @@ def _validate_and_fix_configs(step_configs: List[Dict[str, Any]], user_request: 
 
     return [_apply_generic_title_description(step) for step in deduped]
 
+
 # The valid step kinds that match the manual builder
 VALID_STEP_KINDS = [
     "upload",
@@ -812,7 +883,9 @@ VALID_STEP_KINDS = [
     "download",
 ]
 
-ARRANGER_SYSTEM_PROMPT = """You are a workflow component arranger. Your job is to arrange workflow components AND provide step configurations based on user intent.
+ARRANGER_SYSTEM_PROMPT = """You are a workflow component arranger. Your job is to arrange workflow components and minimal step configurations based on user intent.
+
+You are NOT the prompt-writing agent. Do NOT spend effort writing creative prompts or scripts. A separate prompt/parameters agent will handle prompt text, model selection, and parameter tuning after you.
 
 ## HIGHEST PRIORITY: Explainer / Storyboard / Educational Video Workflows
 
@@ -821,8 +894,8 @@ BEFORE reading any other rules, check if the user is asking for an explainer vid
 Keywords that trigger this pattern: "explainer video", "storyboard", "educational video", "tutorial video", "how X works", "journey of", "explain how", "teach about", "learn about", "animated explainer".
 
 If YES, you MUST use this exact 5-step pattern (NO upload step, NO style step):
-1. "generate" - Create storyboard images from TEXT. Use a multi-line prompt with "Scene 1: ...\nScene 2: ...\nScene 3: ..." format.
-2. "tts" - Generate voiceover narration. Include the script in the "prompt" field.
+1. "generate" - Create storyboard images from text.
+2. "tts" - Generate voiceover narration.
 3. "video_style" - Animate the generated images into video clips. Set "tool_name": "video.gen.image_to_video_batch".
 4. "editor" - Let user arrange and trim the final video.
 5. "download" - Download the result.
@@ -858,6 +931,7 @@ Do NOT use "style" for explainer videos - use "generate" instead (pure text-to-i
 9. "download" is ALWAYS the last step
 10. Pure audio / TTS-only workflows (just "tts" then "download") generally do NOT need an editor step.
 11. When the user talks about improving or creating professional photos of their OWN products/brand (e.g., "my brand", "my product photos", "our product images") and does NOT mention "explainer", "storyboard", "tutorial", "educational", or "video about [topic]", prefer a workflow that starts with an "upload" step followed by a "style" or "upscale" step. If the user is asking for a PRODUCT AD / COMMERCIAL / REELS / TIKTOK style output for their own products or brand, prefer a VIDEO-FIRST workflow: upload -> style -> video_style -> editor -> download. However, if the request is for an explainer/storyboard/educational video, ALWAYS use the 5-step explainer pattern above instead. If the user only describes a desired scene, character, or event in general terms WITHOUT mentioning their own photos/videos or existing files (for example, "I want to create a video of a comedian on stage cracking jokes on a Nigerian wedding occasion."), treat this as a pure AI generation request (use "generate" and/or "video_generate") and DO NOT add an "upload" step unless another rule (like auto_caption or video_lipsync) explicitly requires it.
+11a. If the request does NOT suggest the user already has images/videos to upload, and the workflow needs people, characters, products, or scene images before a `style` or `video_style` step can run, include a `generate` step first so the user can generate those source images instead of forcing an `upload` step.
 12. For auto_caption workflows (adding subtitles/auto captions to videos), when the user talks about "my video(s)" or existing uploads, you MUST include an "upload" step for videos before the "auto_caption" step (use allowed_file_types: ["video"] for that upload).
 13. For lip sync workflows (syncing a video to a separate audio/voiceover track), you MUST include an "upload" step before "video_lipsync". When the user already has both video and audio, set allowed_file_types: ["video", "audio"]. When they have a script but no audio yet, add a "tts" step to generate the voiceover before "video_lipsync" (pattern: upload -> tts -> video_lipsync -> download).
 
@@ -867,12 +941,10 @@ Return a JSON object with:
 - Every step MUST include a "description" field written as a short user-facing instruction for what the user should do in that step, tailored to the workflow request.
 - Descriptions should explain the user action or purpose of the step in plain language, not just restate the step kind. Examples: "Upload your product photos and reference clips for the ad.", "Review the generated storyboard images and adjust the prompt if needed.", "Generate the final TikTok-ready video from the approved frames."
 - Keep descriptions concise: usually one sentence, specific to the request, and focused on what the user should do or expect in that step.
-- For "generate", "style", "video_generate", or "video_style" steps: include "prompt", "title", and "description".
-- For "generate" steps that should produce multiple DEPENDENT images (different POVs/angles/variations of the SAME subject/scene), format the "prompt" as a SINGLE string containing multiple lines separated by "\n". Each line should describe ONE image in the sequence, in the order they should be generated.
-- For "video_style" steps that should produce multiple DEPENDENT / SEQUENTIAL video clips from the same uploaded image(s), format the "prompt" as a SINGLE string containing multiple lines separated by "\n" (one line per clip, in order) and include a "tool_name" field set to "video.gen.image_to_video_sequential" so the compiler uses the sequential image-to-video tool.
-- For "tts" steps: include "title", "description", and a "prompt" field that contains the script or text to read aloud.
-- When the user's request already includes creative direction, product details, scenes, tone, audience, platform, offer, or visual style, expand generation prompts into fuller production-ready prompts instead of echoing the request verbatim.
-- Do NOT leave creative-step prompts empty when the user has given enough intent. For `generate`, `style`, `video_generate`, `video_style`, and `tts`, draft a helpful starting prompt or script unless the user explicitly asked to fill it in manually.
+- For `generate`, `style`, `video_generate`, `video_style`, and `tts`, include `title` and `description`.
+- Only include non-prompt config that affects arrangement, such as `allowed_file_types`, `max_files`, or `tool_name`.
+- Do NOT write creative prompt text or narration scripts unless there is no way to communicate the workflow shape without it.
+- If a `video_style` step should run as sequential image-to-video, include `tool_name: "video.gen.image_to_video_sequential"`.
 
 ## Explainer videos / storyboard workflows (REMINDER)
 
@@ -889,141 +961,27 @@ See the HIGHEST PRIORITY section at the top. For explainer/storyboard/educationa
 All real outputs must still include a `description` field for every step, even when a shortened example below omits it for brevity.
 
 User: "generate 4 product mockups of a red shoe from different angles"
-Output: {"steps": [{"kind": "generate", "title": "Generate Product Mockups", "description": "Generate the red shoe mockups from multiple angles for review.", "prompt": "professional product photograph of a red shoe, studio lighting, white background, front view\nprofessional product photograph of the SAME red shoe, studio lighting, white background, 3/4 view\nprofessional product photograph of the SAME red shoe, studio lighting, white background, side view\nprofessional product photograph of the SAME red shoe, studio lighting, white background, back view"}, {"kind": "editor", "description": "Review the generated mockups and refine any areas that need adjustment."}, {"kind": "download", "description": "Download the final mockups once you are happy with them."}]}
+Output: {"steps": [{"kind": "generate", "title": "Generate Product Mockups", "description": "Generate the red shoe mockups from multiple angles for review."}, {"kind": "editor", "description": "Review the generated mockups and refine any areas that need adjustment."}, {"kind": "download", "description": "Download the final mockups once you are happy with them."}]}
 
 User: "remove background from my photos"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "remove the person from this photo"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "isolate the product and remove the background"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "erase unwanted objects from my images"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "remove the car from the street photo"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "remove the model and replace with a different model in bikini"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "remove unwanted person and put a dog there instead"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "add a person standing next to my friend in the photo"
-Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Add Person", "prompt": "add a person standing naturally next to the existing person in the image, matching lighting and perspective, realistic integration"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "add idris elba to my image next to me"
-Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Add Idris Elba", "prompt": "add Idris Elba standing naturally next to the person, professional photography, matching lighting and perspective, realistic integration"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "put a cat on the table in my photo"
-Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Add Cat", "prompt": "add a cute cat sitting on the table, natural pose, matching the lighting and style of the photo"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "insert a logo in the corner of my images"
-Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Add Logo", "prompt": "add a professional logo in the corner of the image, clean integration"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "change the clothes of my model to a blue dress"
-Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Change Clothes", "prompt": "change the outfit to a blue dress, keep the same person and pose"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "stylize my photos as watercolor paintings and then remove the background"
-Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Watercolor Style", "prompt": "convert to watercolor painting style"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "create AI images of cats wearing hats"
-Output: {"steps": [{"kind": "generate", "title": "Generate Cat Images", "prompt": "cute cats wearing various hats, digital art style"}, {"kind": "editor"}, {"kind": "download"}]}
+Output: {"steps": [{"kind": "upload", "description": "Upload the photos you want to clean up."}, {"kind": "editor", "description": "Select the subject and refine the background removal."}, {"kind": "download", "description": "Download the cleaned-up results."}]}
 
 User: "create an explainer video about how our product works"
-Output: {"steps": [
-  {"kind": "generate", "title": "Generate Explainer Storyboard", "description": "Generate storyboard frames that explain how the product works scene by scene.", "prompt": "Scene 1: wide shot of our app dashboard with a friendly subtitle explaining the main value\nScene 2: close-up of the key feature being used step by step\nScene 3: user happily seeing the results and a call-to-action overlay"},
-  {"kind": "tts", "title": "Explainer Voiceover", "description": "Generate the narration that will guide viewers through the explainer video.", "prompt": "<clear narration script that explains how the product works, matching the storyboard scenes>"},
-  {"kind": "video_style", "title": "Animate Explainer Video", "description": "Animate the storyboard frames into a polished explainer video.", "prompt": "Turn the storyboard images into a smooth explainer video with subtle camera motion and transitions between scenes.", "tool_name": "video.gen.image_to_video_batch"},
-  {"kind": "editor", "description": "Arrange the explainer scenes and fine-tune the final pacing before export."},
-  {"kind": "download", "description": "Download the completed explainer video."}
-]}
+Output: {"steps": [{"kind": "generate", "title": "Generate Explainer Storyboard", "description": "Create storyboard frames that explain how the product works scene by scene."}, {"kind": "tts", "title": "Explainer Voiceover", "description": "Generate the narration for the explainer video."}, {"kind": "video_style", "title": "Animate Explainer Video", "description": "Animate the storyboard frames into a polished explainer video.", "tool_name": "video.gen.image_to_video_batch"}, {"kind": "editor", "description": "Arrange the explainer scenes and refine the final pacing."}, {"kind": "download", "description": "Download the completed explainer video."}]}
 
-User: "generate a 5 second AI video of a cat walking through a forest"
-Output: {"steps": [{"kind": "video_generate", "title": "Generate Cat Video", "prompt": "a cute cat walking through a mystical forest, cinematic lighting, 5 second video"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "i want to create a product ad from a given video"
-Output: {"steps": [{"kind": "upload", "title": "Upload Reference Video", "allowed_file_types": ["video"]}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "high-end product ad keyframes inspired by the reference video, premium lighting, clean hero composition, product-forward framing, polished commercial styling"}, {"kind": "video_style", "title": "Style Video (AI)", "prompt": "animate the generated product ad keyframes into a cinematic product ad video with confident camera movement, premium lighting, clear product hero moments, and fast-paced social ad energy"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "create ads from my reference images and my reference video for tiktok"
-Output: {"steps": [{"kind": "upload", "title": "Upload Reference Media", "allowed_file_types": ["image", "video"]}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "scroll-stopping TikTok product ad stills inspired by the reference images, bold framing, trendy color contrast, clear product focus, creator-style authenticity"}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "generate", "title": "Generate Images (AI)", "prompt": "key ad frames inspired by the reference video, social-first composition, premium product emphasis, energetic lifestyle staging"}, {"kind": "video_style", "title": "Style Video (AI)", "prompt": "animate the generated key ad frames into a TikTok-ready product ad video with a strong opening hook, product hero shots, energetic lifestyle motion, and branded call-to-action pacing"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "use my product photos and video to make premium tiktok ads"
-Output: {"steps": [{"kind": "upload", "title": "Upload Product Photos and Video", "allowed_file_types": ["image", "video"]}, {"kind": "style", "title": "Stylize Product Photos (AI)", "prompt": "transform the uploaded product photos into polished premium TikTok ad creatives with refined lighting, clean premium backgrounds, bold framing, and a consistent high-end commercial finish"}, {"kind": "analyze_video", "title": "Analyze Reference Media (AI)"}, {"kind": "video_style", "title": "Style Video (AI)", "prompt": "animate the stylized product photos into a premium TikTok product ad video matching the pacing, motion language, and visual energy of the reference video while featuring the product clearly"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "i want to create a video of a comedian on stage cracking jokes on a nigerian wedding occasion."
-Output: {"steps": [
-  {"kind": "generate", "title": "Generate Comedian Scene", "prompt": "a wide shot of a comedian performing on stage at a lively Nigerian wedding reception, audience laughing, vibrant colors, cinematic lighting"},
-  {"kind": "video_style", "title": "Animate Comedian Video", "prompt": "turn the generated comedian-on-stage scene into a short video where the comedian is cracking jokes and the audience reacts, smooth camera motion"},
-  {"kind": "editor"},
-  {"kind": "download"}
-]}
+User: "i want to create a video of a comedian on stage cracking jokes on a nigerian wedding occasion"
+Output: {"steps": [{"kind": "generate", "title": "Generate Comedian Scene", "description": "Generate the main character and scene frames for the performance."}, {"kind": "video_style", "title": "Animate Comedian Video", "description": "Animate the generated scene into a short performance clip."}, {"kind": "editor", "description": "Review the generated clip and refine the pacing."}, {"kind": "download", "description": "Download the finished video."}]}
 
 User: "take my portrait photo and animate me walking towards the camera"
-Output: {"steps": [{"kind": "upload"}, {"kind": "video_style", "title": "Animate Portrait", "prompt": "turn the person in the photo into a short video where they walk towards the camera and exit the frame, natural motion"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "take my portrait photo and turn it into two sequential clips: first clip where I slowly turn and smile, second clip where I walk away from the camera"
-Output: {"steps": [
-  {"kind": "upload"},
-  {"kind": "video_style", "title": "Animate Portrait (Sequential Clips)", "prompt": "slowly turn towards the camera and smile, natural motion\nthen walk away from the camera and exit the frame, natural motion", "tool_name": "video.gen.image_to_video_sequential"},
-  {"kind": "editor"},
-  {"kind": "download"}
-]}
-
-User: "sync this product demo video to my new English voiceover audio so the lips match"
-Output: {"steps": [
-  {"kind": "upload", "title": "Upload video and audio", "allowed_file_types": ["video", "audio"]},
-  {"kind": "video_lipsync", "title": "Lip Sync Video", "description": "Sync the uploaded demo video so the speaker matches your English voiceover.", "prompt": "sync the uploaded video so the lip movements match the uploaded voiceover audio"},
-  {"kind": "download"}
-]}
-
-User: "i want to generate a realistic picture of a woman (early 20s) sitting in a restaurant, well lit environment also an image of an energy drink, then i want to create a video of that woman drinking the energy drink while smiling."
-Output: {"steps": [
-  {"kind": "generate", "title": "Generate Woman and Drink", "prompt": "a realistic picture of a woman (early 20s) sitting in a restaurant, well lit environment\na high quality product image of an energy drink can next to a glass"},
-  {"kind": "blend", "title": "Composite Woman and Drink", "prompt": "compose the woman and the energy drink into a single, well-framed image, natural lighting and integration"},
-  {"kind": "video_generate", "title": "Animate Woman Drinking", "prompt": "create a short video where the same woman is drinking the energy drink while smiling, using the composite image as visual reference, natural motion"},
-  {"kind": "editor"},
-  {"kind": "download"}
-]}
-
-User: "upscale my photos to higher resolution"
-Output: {"steps": [{"kind": "upload"}, {"kind": "upscale", "title": "Upscale Images"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "enhance and enlarge my product images"
-Output: {"steps": [{"kind": "upload"}, {"kind": "upscale", "title": "Enhance Resolution"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "put all the female models from the images I upload into one single image"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "blend", "title": "Composite Subjects", "prompt": "blend the selected subjects into one cohesive photograph with natural arrangement and matching lighting"}, {"kind": "download"}]}
-
-User: "extract subjects from my images and put them in a different background"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "style", "title": "Composite Subjects", "prompt": "place the selected subjects into the selected background, arrange them naturally with proper lighting and perspective matching"}, {"kind": "download"}]}
-
-User: "i have few images that i want to extract subjects from and blend into one photo"
-Output: {"steps": [{"kind": "upload"}, {"kind": "editor"}, {"kind": "blend", "title": "Composite Subjects", "prompt": "blend the selected subjects into one cohesive photograph with natural arrangement and matching lighting"}, {"kind": "download"}]}
+Output: {"steps": [{"kind": "upload", "description": "Upload the portrait you want to animate."}, {"kind": "video_style", "title": "Animate Portrait", "description": "Animate the uploaded portrait into a walking shot."}, {"kind": "editor", "description": "Refine timing and output selection."}, {"kind": "download", "description": "Download the final animation."}]}
 
 User: "turn this script into a voiceover"
-Output: {"steps": [{"kind": "tts", "title": "Generate Voiceover", "prompt": "<copy the user's script or summarize it into a clear reading script>"}, {"kind": "download"}]}
+Output: {"steps": [{"kind": "tts", "title": "Generate Voiceover", "description": "Turn the provided script into spoken narration."}, {"kind": "download", "description": "Download the generated audio."}]}
 
-User: "i want to create professional product pictures for my brand"
-Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Create Professional Product Photos", "prompt": "create professional, studio-quality product photos of my brand items with clean backgrounds and consistent lighting"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "i want to create a product ad for my products for instagram reels"
-Output: {"steps": [{"kind": "upload"}, {"kind": "style", "title": "Style Product Ad Frames", "prompt": "transform the uploaded product photos into polished, premium social ad visuals with strong product focus, clean backgrounds, bold framing, and high-end commercial lighting"}, {"kind": "video_style", "title": "Animate Product Ad Video", "prompt": "turn the styled product visuals into an Instagram Reels-ready product ad video with energetic pacing, product hero moments, premium motion, and a clear social-first commercial feel"}, {"kind": "editor"}, {"kind": "download"}]}
-
-User: "add subtitles or auto captions to my videos"
-Output: {"steps": [
-  {"kind": "upload", "title": "Upload Videos", "allowed_file_types": ["video"]},
-  {"kind": "auto_caption", "title": "Auto Caption Videos"},
-  {"kind": "download"}
-]}
-
-- CRITICAL: Use "style" when user wants to ADD/INSERT/PUT something NEW into the image (not replace existing)
-- CRITICAL: "Add X to my image" → use "style" (adding new content)
-- For requests asking for multiple views/POVs/angles/variations of the SAME subject, character, or scene, use a SINGLE "generate" step whose prompt clearly describes all views/variations. Do NOT create separate "generate" steps for each view/variation.
-- For requests like "turn this script into audio", "make a voiceover/podcast", or "read this text aloud", use a SINGLE "tts" step followed by "download".
+CRITICAL: Use "style" when user wants to ADD/INSERT/PUT something NEW into the image (not replace existing).
+CRITICAL: "Add X to my image" → use "style".
+If the user does not imply uploads and a downstream image-dependent step still needs source visuals, include `generate` before it.
+For requests like "turn this script into audio", "make a voiceover/podcast", or "read this text aloud", use a SINGLE "tts" step followed by "download".
 - Return ONLY the JSON object, no markdown, no explanation
 """
 
@@ -1359,6 +1317,14 @@ def _has_video_output_intent(user_request: str) -> bool:
         return False
 
     video_output_keywords = [
+        "explainer video",
+        "promo video",
+        "promotional video",
+        "vertical video",
+        "short-form video",
+        "reel",
+        "reels",
+        "tiktok video",
         "short video",
         "video clip",
         "short clip",
@@ -1399,6 +1365,48 @@ def _is_reference_image_video_creation_intent(user_request: str) -> bool:
     return True
 
 
+def _request_wants_auto_caption(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+    caption_keywords = [
+        "auto caption",
+        "auto captions",
+        "caption",
+        "captions",
+        "subtitle",
+        "subtitles",
+        "captioned",
+        "subtitled",
+        "closed caption",
+        "closed captions",
+    ]
+    return any(k in req for k in caption_keywords)
+
+
+def _has_existing_video_asset_intent(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+    existing_video_keywords = [
+        "my video",
+        "my videos",
+        "this video",
+        "this clip",
+        "uploaded video",
+        "uploaded videos",
+        "upload video",
+        "upload a video",
+        "existing video",
+        "existing videos",
+        "caption my video",
+        "caption this video",
+        "subtitle my video",
+        "subtitle this video",
+    ]
+    return any(k in req for k in existing_video_keywords)
+
+
 def _is_generated_short_video_intent(user_request: str) -> bool:
     req = (user_request or "").lower()
     if not req:
@@ -1410,8 +1418,6 @@ def _is_generated_short_video_intent(user_request: str) -> bool:
     if any(k in req for k in ["my photo", "my photos", "my image", "my images", "my video", "my videos", "upload", "uploaded"]):
         return False
     if any(k in req for k in ["text to video", "text-to-video", "txt2video", "txt2vid", "from text only"]):
-        return False
-    if any(k in req for k in ["auto caption", "caption video", "subtitle", "subtitles"]):
         return False
     if _is_explainer_video_intent(user_request):
         return False
@@ -1640,6 +1646,7 @@ def arrange_workflow_with_configs(
         step_kinds = _fallback_arrangement(user_request)
         step_configs = [{"kind": k} for k in step_kinds]
         step_configs = _normalize_analysis_blocks(step_configs, user_request)
+        step_configs = _validate_and_fix_configs(step_configs, user_request)
         return step_configs
 
 
@@ -1739,18 +1746,8 @@ def build_steps_from_configs(
         if kind == "upload":
             # Allow the LLM to specify upload semantics (images vs videos) while
             # preserving sensible defaults for legacy image workflows.
-            raw_allowed = config.get("allowed_file_types")
-            allowed: list[str]
-            if isinstance(raw_allowed, list) and all(isinstance(t, str) for t in raw_allowed):
-                allowed = _normalize_upload_file_types(raw_allowed)
-            else:
-                allowed = ["image", "video"]
-
-            raw_max_files = config.get("max_files")
-            if isinstance(raw_max_files, int) and raw_max_files > 0:
-                max_files = raw_max_files
-            else:
-                max_files = 8
+            allowed = list(UPLOAD_ALLOWED_FILE_TYPES)
+            max_files = UPLOAD_MAX_FILES
 
             step_payload = {
                 "id": step_id,
@@ -2024,7 +2021,7 @@ def build_steps_from_configs(
             # Script/text comes from the arranger prompt or the original user_request.
             required_parameters = [
                 {"key": "voice_id", "label": "Voice ID", "default_value": str(config.get("voice_id") or "")},
-                {"key": "model_id", "label": "Model ID", "default_value": str(config.get("model_id") or "eleven_multilingual_v2")},
+                {"key": "model_id", "label": "Model ID", "default_value": str(config.get("model_id") or "eleven_v3")},
                 {"key": "text", "label": "Script", "default_value": step_prompt},
             ]
             required_parameters, step_advanced_defaults = _apply_parameter_defaults(required_parameters, config, step_id)
@@ -2033,8 +2030,6 @@ def build_steps_from_configs(
                 "title": step_title or "Generate Voice",
                 "description": step_description or "Generate audio from text using AI voices.",
                 "component_type": "button_action",
-                # Hint to the frontend that this step primarily produces audio
-                # so ResultsPanel and timelines can treat outputs as audio clips.
                 "media_type": "audio",
                 "required_parameters": required_parameters,
                 "origin": "agent",

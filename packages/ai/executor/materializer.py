@@ -22,6 +22,7 @@ from ai.executor.materializer_video import (
     detect_kling_pair,
     detect_lipsync_pair,
 )
+from ai.agents.errors_agent import rewrite_workflow_error_for_user
 
 print("!!! MATERIALIZER MODULE LOADED - WITH UPLOAD ERROR REWRITE FIX !!!")
 
@@ -137,55 +138,10 @@ def _rewrite_error_message_for_uploads(raw_msg: str, default_msg: str) -> str:
     or the page is out of date so the frontend can show a simple reload alert.
     """
     try:
-        if not raw_msg:
-            return default_msg
-        lm = raw_msg.lower()
-        # Debug logging to trace error rewriting
-        print(f"[Materializer] _rewrite_error_message_for_uploads checking: {lm[:200]}...")
-
-        static_root = os.getenv("STATIC_ROOT", "/static") or ""
-
-        # Heuristics for missing-file style errors
-        missing_phrases = (
-            "no such file or directory",
-            "file not found",
-            "does not exist",
-            "cannot identify image file",
-            "cannot open",
-            "failed to open",
-            "could not read image",
-            "cannot read image",
+        return rewrite_workflow_error_for_user(
+            raw_msg,
+            current_message=default_msg,
         )
-        has_missing = any(p in lm for p in missing_phrases)
-
-        # Paths that indicate this is about our uploads/static tree or Supabase storage
-        has_static_path = "/static/" in raw_msg or "static://" in raw_msg or (
-            isinstance(static_root, str) and static_root and static_root in raw_msg
-        )
-        has_storage_path = "/storage/v1/" in raw_msg or "storage/v1/object" in raw_msg
-
-        if has_missing and (has_static_path or has_storage_path):
-            return (
-                "Some of your uploaded files could not be loaded from storage. "
-                "This usually means uploads are not ready yet or the page is out of date. "
-                "Please reload the page to refresh your uploads and then try running this step again."
-            )
-
-        # Heuristics for provider parameter errors where the selected video duration
-        # is not supported by the underlying model (e.g. Replicate InvalidParameter
-        # on contents[0].text.duration).
-        duration_phrases = (
-            "contents[0].text.duration",
-            "duration` specified in the request is not valid",
-            "specified duration is not supported for model",
-        )
-        has_invalid_duration = any(p in lm for p in duration_phrases)
-        if has_invalid_duration:
-            return (
-                "The selected video duration is not supported by this model. "
-                "Please choose a different duration (for example one of the preset options) "
-                "and try again."
-            )
     except Exception:
         return default_msg
     return default_msg
@@ -1510,54 +1466,17 @@ def execute_plan_v2_dag(
         model_id_eff: Optional[str],
         call_name: Optional[str],
     ) -> str:
-        raw_msg = str(raw_error or "").strip()
-        msg = raw_msg or "Image generation failed. Please try again with different inputs."
         try:
-            lm = raw_msg.lower()
-            if isinstance(call_name, str) and call_name.startswith("image.gen."):
-                if (
-                    "replicateerror" in lm
-                    and (
-                        "status: 503" in lm
-                        or "503 service unavailable" in lm
-                        or "service unavailable" in lm
-                        or "too busy" in lm
-                        or "busy" in lm
-                        or "temporarily unavailable" in lm
-                        or "overloaded" in lm
-                    )
-                ):
-                    prov = (
-                        str(provider_id_eff or "replicate").strip().lower()
-                        if provider_id_eff
-                        else "replicate"
-                    )
-                    backup = None
-                    try:
-                        if isinstance(model_id_eff, str) and model_id_eff:
-                            backup = get_atlascloud_equivalent(prov, model_id_eff, call_name)
-                    except Exception:
-                        backup = None
-                    if backup is None:
-                        msg = (
-                            "The selected image generation model is temporarily unavailable from the provider, "
-                            "and the same model is not available on our backup provider. "
-                            "Please choose a different model and try again."
-                        )
-                    else:
-                        msg = (
-                            "The selected image generation model is temporarily unavailable from the current provider. "
-                            "You can switch to the AtlasCloud provider for an equivalent model, or choose a different "
-                            "model and try again later."
-                        )
-                elif "flagged as sensitive" in lm or "(e005" in lm:
-                    msg = (
-                        "The image provider flagged this request as sensitive and could not generate an image. "
-                        "Please try different images or adjust your prompt."
-                    )
+            return rewrite_workflow_error_for_user(
+                raw_error,
+                provider_id=provider_id_eff,
+                model_id=model_id_eff,
+                tool_name=call_name,
+                current_message="Image generation failed. Please try again with different inputs.",
+            )
         except Exception:
-            return msg
-        return msg
+            raw_msg = str(raw_error or "").strip()
+            return raw_msg or "Image generation failed. Please try again with different inputs."
 
     # -------------------------------------------------------------------------
     # TTS Credit Calculation
@@ -3201,6 +3120,10 @@ def execute_plan_v2_dag(
                         if res_t2i.get("success") is False and not arts:
                             err_raw = res_t2i.get("error") or res_t2i.get("message") or "Tool execution failed"
                             raise RuntimeError(str(err_raw))
+                        if not arts:
+                            err_raw = res_t2i.get("error") or res_t2i.get("message") or res_t2i.get("text")
+                            if isinstance(err_raw, str) and err_raw.strip():
+                                raise RuntimeError(str(err_raw))
                     else:
                         arts = []
                         error_arts = []

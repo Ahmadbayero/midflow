@@ -1,7 +1,7 @@
 'use client'
 
 import React from 'react';
-import { Loader2, Sparkles, ArrowRight, Wand2, Eraser, Video, Image } from 'lucide-react';
+import { Loader2, ArrowRight } from 'lucide-react';
 import { GlowingEffect } from '@/components/ui/glowing-effect';
 
 interface NewWorkflowDialogProps {
@@ -12,25 +12,6 @@ interface NewWorkflowDialogProps {
   onTaskChange: (task: string) => void;
   onConfirm: () => void;
 }
-
-const EXAMPLE_TASKS = [
-  {
-    icon: Eraser,
-    text: 'Create a 15-second UGC-style product ad for TikTok/Reels',
-  },
-  {
-    icon: Wand2,
-    text: 'Turn my script into a short vertical explainer video with captions',
-  },
-  {
-    icon: Image,
-    text: 'Add motion control and smooth camera moves to my static photos',
-  },
-  {
-    icon: Video,
-    text: 'Turn my portrait into an animated avatar clip for TikTok',
-  },
-];
 
 export function NewWorkflowDialog({
   open,
@@ -68,7 +49,7 @@ export function NewWorkflowDialog({
           <div className="p-5 pb-4">
             <h2 className="text-lg font-medium mb-1" style={{ color: 'var(--editor-text-primary)' }}>Create New Workflow</h2>
             <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>
-              Describe what you want to do with your media
+              Tell me what you want to create in details so our prompts agent can help you get started
             </p>
           </div>
 
@@ -83,7 +64,9 @@ export function NewWorkflowDialog({
                   e.target.style.height = 'auto';
                   e.target.style.height = Math.min(e.target.scrollHeight, 200) + 'px';
                 }}
-                placeholder="e.g., Create a 15-second vertical UGC-style product ad for TikTok/Reels..."
+                placeholder="Describe your project in detail. For example: 
+I want to create a 30-60 seconds documentary-style video about the evolution of telecommunication, starting from early acoustic telephones, through Alexander Graham Bell’s first electrical telephone, the rise of switchboards and rotary landlines, and ending with modern fiber‑optic networks, smartphones, and cellular towers. 
+Please include a clear narrative arc, suggested visuals or scenes for each era, and a calm, informative voiceover script suitable for a general audience."
                 className="w-full rounded-xl px-4 py-4 focus:outline-none focus:ring-2 resize-none min-h-[100px] max-h-[200px] text-base"
                 style={{ 
                   background: 'var(--editor-bg-tertiary)', 
@@ -92,7 +75,7 @@ export function NewWorkflowDialog({
                 }}
                 disabled={creating}
                 autoFocus
-                rows={3}
+                rows={10}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -103,30 +86,6 @@ export function NewWorkflowDialog({
                   }
                 }}
               />
-            </div>
-          </div>
-
-          {/* Example prompts */}
-          <div className="p-5 pt-4">
-            <div className="text-xs mb-3" style={{ color: 'var(--editor-text-muted)' }}>Examples:</div>
-            <div className="grid grid-cols-2 gap-2">
-              {EXAMPLE_TASKS.map((ex) => (
-                <button
-                  key={ex.text}
-                  type="button"
-                  onClick={() => onTaskChange(ex.text)}
-                  className="flex items-center gap-2 text-left px-3 py-2.5 rounded-lg text-sm transition-colors"
-                  style={{ 
-                    background: 'var(--editor-bg-tertiary)', 
-                    border: '1px solid var(--editor-border)',
-                    color: 'var(--editor-text-muted)',
-                  }}
-                  disabled={creating}
-                >
-                  <ex.icon className="h-4 w-4 flex-shrink-0" style={{ color: 'var(--editor-text-muted)' }} />
-                  <span className="line-clamp-2">{ex.text}</span>
-                </button>
-              ))}
             </div>
           </div>
 

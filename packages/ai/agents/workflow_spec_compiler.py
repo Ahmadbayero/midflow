@@ -1152,7 +1152,7 @@ def build_plan_v2_from_spec(spec: WorkflowSpec, *, dataset_key: str = "dataset.a
             )
             tts_params: Dict[str, Any] = dict(tts_cfg.params or {})
             tts_params.setdefault("voice_id", "")
-            tts_params.setdefault("model_id", "eleven_multilingual_v2")
+            tts_params.setdefault("model_id", "eleven_v3")
             if tts_cfg.name != "voice.gen.speech_to_speech":
                 tts_params.setdefault("text", f"${{step.{tts_step.id}.text}}")
 

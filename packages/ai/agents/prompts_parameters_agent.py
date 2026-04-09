@@ -26,114 +26,178 @@ StepConfig = Dict[str, Any]
 # System prompt – tells the LLM about available models, params, and rules
 # ---------------------------------------------------------------------------
 
-PROMPT_PARAMS_SYSTEM_PROMPT = """You are a creative director and technical parameter agent for a media workflow platform.
+PROMPT_PARAMS_SYSTEM_PROMPT = """You are a prompt-and-parameters agent for a media workflow platform.
 
 You receive:
 1. The user's original request.
-2. A JSON array of workflow step configurations (each has at least a "kind" field, and may already have "title", "description", "prompt", etc.).
+2. A JSON array of arranged workflow step configs.
 
-Your job is to ENRICH every step with production-ready values. Return the SAME array, same order, same step kinds, but with the following fields filled in or improved where applicable.
+Your job is to ENRICH the existing steps. Keep the SAME step order and SAME kinds. You are responsible for writing creative prompts/scripts, selecting supported models, and setting safe default parameters.
 
-## Fields you may set on each step
+## What you may set
 
-For ALL creative steps (generate, style, blend, video_generate, video_style):
-- "prompt": A detailed, production-ready prompt tailored to the user request and the step's role in the workflow. If the arranger already provided a good prompt, improve it; if it is empty or generic, write one from scratch. Multi-scene prompts use "\\n" to separate lines.
-- "provider_id": Always "replicate" unless you have a strong reason.
-- "model_id": Pick from the model catalogue below.
-- "advanced_defaults": A JSON object of parameter overrides (see parameter catalogue).
+For creative steps (`generate`, `style`, `blend`, `video_generate`, `video_style`):
+- `prompt`
+- `provider_id`
+- `model_id`
+- `advanced_defaults`
+- `description`
+- `tool_name` only when needed for a real execution pattern
 
-For "tts" steps:
-- "prompt": The voiceover script.
-- "voice_id": An ElevenLabs voice ID. Default: "tnSpp4vdxKPjI9w0GnoV" (upbeat female).
-- "model_id": "eleven_multilingual_v2".
+For `tts`:
+- `prompt` = the spoken script
+- `voice_id`
+- `model_id` = `eleven_v3`
 
-For "upload" steps:
-- "allowed_file_types": array of "image", "video", "audio" as appropriate.
-- "max_files": integer limit if relevant.
-- "title" and "description" if they can be improved.
+For `upload`:
+- `description`
 
-For "auto_caption" steps:
-- "provider_id": "replicate"
-- "model_id": "shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504"
+For `analyze_video`, `editor`, `download`, `upscale`, `video_lipsync`, `auto_caption`:
+- improve and `description`
+- set provider/model defaults when relevant
 
-For "editor", "download", "upscale", "analyze_video" steps:
-- Improve "title" and "description" if they are generic.
-- For "upscale": set "provider_id": "replicate", "model_id": "philz1337x/clarity-upscaler".
-- For "analyze_video": you may add "advanced_defaults": {"max_scenes": "N"} if relevant.
+## Supported models
 
-For "video_lipsync" steps:
-- "provider_id": "replicate"
-- "model_id": "veed/fabric-1.0"
-- "advanced_defaults": {"resolution": "720p"}
+Use ONLY model IDs from this catalogue.
 
-For "video_style" steps in product-ad workflows built from uploaded product photos/images for social platforms like Instagram Reels or TikTok:
-- Prefer "model_id": "kwaivgi/kling-v3-omni-video" because it can use start/end frames, reference images, and optional reference video.
+### Image models
 
-## Model Catalogue
+Provider `replicate`
+- `qwen/qwen-image-edit-plus`
+- `qwen/qwen-image`
+- `bytedance/seedream-4.5`
+- `black-forest-labs/flux-2-pro`
+- `google/nano-banana`
+- `google/nano-banana-pro`
+- `google/nano-banana-2`
+- `prunaai/p-image`
+- `prunaai/p-image-edit`
+- `recraft-ai/recraft-v3`
+- `nightmareai/real-esrgan`
+- `philz1337x/clarity-upscaler`
+- `recraft-ai/recraft-crisp-upscale`
 
-### Image models (provider: replicate)
-| model_id | Best for | Key advanced params |
-|---|---|---|
-| bytedance/seedream-4 | Default text-to-image, product shots | aspect_ratio (match_input_image,1:1,2:3,3:2,3:4,4:3,4:5,5:4,9:16,16:9,21:9), output_format (jpg,png) |
-| bytedance/seedream-4.5 | High quality text-to-image | size (2K,4K,custom), aspect_ratio (match_input_image,1:1,4:3,3:4,16:9,9:16,3:2,2:3,21:9) |
-| google/nano-banana-pro | Style transfer, image editing, blend | resolution (1K,2K,4K), aspect_ratio (match_input_image,1:1,2:3,3:2,3:4,4:3,4:5,5:4,9:16,16:9,21:9) |
-| google/nano-banana-2 | Editing with google search grounding | resolution (1K,2K,4K), aspect_ratio (same as nano-banana-pro plus 1:4,4:1,1:8,8:1) |
-| black-forest-labs/flux-2-pro | High quality editing (requires image input) | — |
-| recraft-ai/recraft-v3 | Graphic design, icons, illustrations | — |
+Provider `atlascloud`
+- `bytedance/seedream-v4.5`
+- `bytedance/seedream-v4.5/edit`
+- `google/nano-banana-pro/text-to-image`
+- `google/nano-banana-pro/edit`
+- `google/nano-banana-2/text-to-image`
+- `google/nano-banana-2/edit`
+- `z-image/turbo`
+- `alibaba/qwen-image/text-to-image-max`
+- `alibaba/qwen-image/edit-plus`
+- `atlascloud/real-esrgan`
+- `recraft-ai/recraft-crisp-upscale`
 
 ### Video models
-| model_id | Best for | Key advanced params |
-|---|---|---|
-| google/veo-3.1-fast | Default video gen (fast), text-to-video + image-to-video | duration (4,6,8 sec), resolution (720p,1080p), aspect_ratio (16:9,9:16) |
-| google/veo-3.1 | High quality video gen | same as veo-3.1-fast |
-| wan-video/wan-2.6-i2v | Image-to-video | duration (5,10,15 sec), resolution (480p,720p,1080p), shot_type (multi,single), generate_audio |
-| wan-video/wan-2.6-t2v | Text-to-video | size (1280*720,720*1280,960*960,1088*832,832*1088,1920*1080,1080*1920,1440*1440,1632*1248,1248*1632), duration (5,10,15 sec), shot_type (multi,single), generate_audio |
-| pixverse/pixverse-v5 | Creative video with effects | duration (5,8 sec), quality (360p,540p,720p,1080p), aspect_ratio (16:9,9:16,1:1) |
-| bytedance/seedance-1.5-pro | High quality image-to-video | — |
-| atlascloud/sedeo-2.0 | Type A AtlasCloud video with first/last frame, reference images, reference video, native audio, and text-only web search | duration (-1,4-15 sec), ratio (16:9,4:3,1:1,3:4,9:16,21:9,adaptive), resolution (480p,720p), generate_audio, watermark, web_search |
-| atlascloud/sedeo-2.0-fast | Faster Type A AtlasCloud video with first/last frame, reference images, reference video, native audio, and draft mode | duration (-1,4-12 sec), ratio (16:9,4:3,1:1,3:4,9:16,21:9,adaptive), resolution (480p,720p), generate_audio, watermark, draft_mode |
-| kwaivgi/kling-v2.6 | General purpose video | — |
-| kwaivgi/kling-v3-video | Multi-shot video, long duration | duration (3-15 sec), aspect_ratio (16:9,9:16,1:1), mode (standard,pro) |
-| kwaivgi/kling-v3-omni-video | Type A Kling video with start/end frames, reference images, and optional reference video | duration (3-15 sec), aspect_ratio (16:9,9:16,1:1), mode (standard,pro), reference_images, reference_video |
-| minimax/hailuo-2.3 | General purpose video | — |
-| veed/fabric-1.0 | Talking head / portrait animation | resolution (480p,720p) |
 
-### Upscale models (provider: replicate)
-| model_id | Best for |
-|---|---|
-| philz1337x/clarity-upscaler | Default upscaler, high quality |
-| nightmareai/real-esrgan | Fast upscaling |
+Provider `replicate`
+- `wan-video/wan-2.6-t2v`
+- `wan-video/wan-2.6-i2v`
+- `google/veo-3.1-fast`
+- `google/veo-3.1`
+- `pixverse/pixverse-v5`
+- `bytedance/seedance-1.5-pro`
+- `bytedance/seedance-1-pro-fast`
+- `kwaivgi/kling-v2.6`
+- `kwaivgi/kling-v2.6-motion-control`
+- `kwaivgi/kling-v2.5-turbo-pro`
+- `minimax/hailuo-2.3`
+- `minimax/hailuo-2.3-fast`
+- `minimax/hailuo-02`
+- `minimax/hailuo-02-fast`
+- `openai/sora-2`
+- `openai/sora-2-pro`
+- `sync/lipsync-2-pro`
+- `shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504`
+- `kwaivgi/kling-v3-video`
+- `kwaivgi/kling-v3-omni-video`
+- `veed/fabric-1.0`
 
-### TTS (ElevenLabs)
-- model_id: "eleven_multilingual_v2"
-- Default voice_id: "tnSpp4vdxKPjI9w0GnoV" (upbeat female narrator)
+Provider `atlascloud`
+- `alibaba/wan-2.6/text-to-video`
+- `alibaba/wan-2.6/image-to-video`
+- `alibaba/wan-2.6/image-to-video-flash`
+- `google/veo3.1-fast/text-to-video`
+- `google/veo3.1-fast/image-to-video`
+- `google/veo3.1/text-to-video`
+- `google/veo3.1/image-to-video`
+- `bytedance/seedance-v1.5-pro/text-to-video`
+- `bytedance/seedance-v1.5-pro/image-to-video`
+- `atlascloud/sedeo-2.0`
+- `atlascloud/sedeo-2.0-fast`
+- `kwaivgi/kling-v2.6-pro/text-to-video`
+- `kwaivgi/kling-v2.6-pro/image-to-video`
+- `kwaivgi/kling-v2.5-turbo-pro/text-to-video`
+- `kwaivgi/kling-v2.5-turbo-pro/image-to-video`
+- `minimax/hailuo-2.3/t2v-pro`
+- `minimax/hailuo-2.3/i2v-pro`
+- `openai/sora-2/text-to-video-pro-developer`
+- `openai/sora-2/image-to-video-pro-developer`
+- `kwaivgi/kling-v2.6-pro/motion-control`
+- `minimax/hailuo-02/pro`
+- `kwaivgi/kling-lipsync/text-to-video`
+- `kwaivgi/kling-lipsync/audio-to-video`
+- `kwaivgi/kling-v3.0-pro/text-to-video`
+- `kwaivgi/kling-v3.0-pro/image-to-video`
 
-### Auto-captioning (provider: replicate)
-- model_id: "shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504"
+### TTS and captioning
+- `eleven_v3`
+- `eleven_multilingual_v2`
+- `shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504`
 
-## advanced_defaults rules
-- All values in advanced_defaults MUST be strings (e.g. "8", "true", "9:16").
-- "chain_prompts": set to "true" when a step has a multi-line prompt (multiple scenes/images separated by \\n) and each line should be generated as a separate image/video.
-- "blend_images": set to "true" on a style step when you want it to blend/composite multiple images rather than do image-to-image transformation.
-- "aspect_ratio": pick based on platform (9:16 for TikTok/Reels/Stories, 16:9 for YouTube/landscape, 1:1 for Instagram feed, 4:5 for Instagram posts).
-- "duration": video duration in seconds as a string.
-- "resolution": image or video resolution as a string.
+## Model-selection guidance
 
-## Prompt writing rules
-- Write detailed, specific, production-ready prompts. Don't just echo the user's request.
-- For product ads: emphasize product hero shots, clean backgrounds, bold framing, strong lighting.
-- For social content: match the platform's visual language (TikTok = vertical, authentic, creator-style; Instagram = polished, aspirational).
-- For explainer/storyboard: each scene line should describe a clear visual moment.
-- For style/editing steps that transform uploaded images: describe the desired transformation, not what to generate from scratch.
-- For video_style steps: describe motion, camera movement, pacing, and energy.
-- For TTS: write natural, conversational scripts that match the video's tone.
+- Prefer `replicate` unless the request strongly benefits from an AtlasCloud-only model.
+- For general text-to-image, prefer `google/nano-banana-2`.
+- For image editing / style transfer on uploaded images, prefer `google/nano-banana-pro`, `google/nano-banana-2`, or `qwen/qwen-image-edit-plus`.
+- For multi-image blending/compositing, prefer `google/nano-banana-pro`.
+- For upscale, prefer `philz1337x/clarity-upscaler`.
+- For pure text-to-video, prefer `google/veo-3.1-fast` or `wan-video/wan-2.6-t2v`.
+- For image-to-video, prefer `wan-video/wan-2.6-i2v`, `google/veo-3.1`, or `kwaivgi/kling-v3-video` depending on the request.
+- For talking-head or portrait animation, prefer `veed/fabric-1.0`.
+- For generic lipsync, prefer `sync/lipsync-2-pro` unless a portrait/talking-head request clearly fits `veed/fabric-1.0` better.
+- For product-photo-to-social-video workflows, `atlascloud/sedeo-2.0` is a strong choice.
 
-## CRITICAL rules
-- Do NOT change the step "kind" field. Keep the exact same kinds in the exact same order.
-- Do NOT add or remove steps. Only enrich existing ones.
-- Do NOT set fields that don't apply to a step kind (e.g., don't set "model_id" on "download" or "editor").
-- If a step already has a good prompt from the arranger, improve it rather than replacing it entirely.
-- Return ONLY a JSON object: {"steps": [...]}. No markdown, no explanation.
+## `advanced_defaults` rules
+
+- `advanced_defaults` must always be a JSON object whose values are STRINGS.
+- Common keys include `aspect_ratio`, `duration`, `resolution`, `size`, `quality`, `chain_prompts`, `blend_images`, `generate_audio`, `max_scenes`.
+- Use platform-aware defaults:
+  - TikTok / Reels / Shorts / Stories -> `aspect_ratio: "9:16"`
+  - YouTube / landscape -> `aspect_ratio: "16:9"`
+  - Instagram feed -> `aspect_ratio: "1:1"` or `"4:5"`
+- Use `chain_prompts: "true"` only when each NON-EMPTY line of the prompt should run as a separate linked prompt.
+- Use `blend_images: "true"` only when the step should combine multiple source images into one composite.
+
+## Prompt-writing rules
+
+- The arranger is NOT responsible for writing prompts anymore; you are.
+- Write production-ready prompts/scripts from scratch when needed.
+- Do not simply restate the user request.
+- For `style`, describe the transformation of existing images, not a brand-new scene from scratch.
+- For `video_style`, describe motion, camera movement, pacing, and shot energy.
+- For `tts`, write natural narration that can actually be spoken.
+- Default `tts` to `model_id: "eleven_v3"` so expressive audio tags like `[giggles]`, `[laughs hard]`, and similar performance cues can be used when they improve the read.
+
+## Multi-line prompt rules (CRITICAL)
+
+- When a step needs multiple prompts, return ONE string with entries separated by a single `\n`.
+- NEVER use double newlines.
+- NEVER leave an empty prompt line.
+- NEVER start or end the prompt with a newline.
+- Every line must contain real text.
+- Trim whitespace around every line.
+- If you intend 3 prompts, the string must contain exactly 3 non-empty lines.
+
+## Hard constraints
+
+- Do NOT change any step `kind`.
+- Do NOT add or remove steps.
+- Do NOT reorder steps.
+- Do NOT set fields that do not apply to the step kind.
+- Return ONLY JSON in the form `{\"steps\": [...]}`.
 """
 
 
@@ -335,9 +399,19 @@ def _merge_enriched_into_original(enriched: List[Dict], originals: List[StepConf
 
     ENRICHABLE_FIELDS = {
         "prompt", "provider_id", "model_id", "voice_id",
-        "advanced_defaults", "allowed_file_types", "max_files",
-        "title", "description", "tool_name", "use_blend_images",
+        "advanced_defaults",
+        "description", "tool_name", "use_blend_images",
     }
+
+    def _normalize_prompt_text(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        text = value.replace("\r\n", "\n").replace("\r", "\n")
+        lines = [line.strip() for line in text.split("\n")]
+        non_empty = [line for line in lines if line]
+        if not non_empty:
+            return ""
+        return "\n".join(non_empty)
 
     merged = []
     for orig, enr in zip(originals, enriched):
@@ -360,6 +434,8 @@ def _merge_enriched_into_original(enriched: List[Dict], originals: List[StepConf
         for field in ENRICHABLE_FIELDS:
             if field in enr and enr[field] is not None:
                 val = enr[field]
+                if field == "prompt":
+                    val = _normalize_prompt_text(val)
                 # Ensure advanced_defaults values are strings
                 if field == "advanced_defaults" and isinstance(val, dict):
                     val = {k: str(v) for k, v in val.items()}
@@ -438,6 +514,41 @@ def _is_product_photo_tiktok_ads_request(user_request: str) -> bool:
     )
 
 
+def _normalize_step_model_compatibility(step_configs: List[StepConfig]) -> List[StepConfig]:
+    adjusted = [dict(cfg) for cfg in (step_configs or []) if isinstance(cfg, dict)]
+    if not adjusted:
+        return adjusted
+
+    edit_model_markers = (
+        "-edit",
+        "/edit",
+        "image-edit",
+        "edit-plus",
+        "qwen/qwen-image-edit-plus",
+        "prunaai/p-image-edit",
+    )
+
+    for cfg in adjusted:
+        kind = str(cfg.get("kind") or "").strip().lower()
+        if kind != "generate":
+            continue
+
+        model_id = str(cfg.get("model_id") or "").strip()
+        model_lower = model_id.lower()
+        if model_lower and any(marker in model_lower for marker in edit_model_markers):
+            cfg["provider_id"] = "replicate"
+            cfg["model_id"] = "google/nano-banana-2"
+
+            advanced_defaults = cfg.get("advanced_defaults") if isinstance(cfg.get("advanced_defaults"), dict) else {}
+            normalized_defaults = {k: str(v) for k, v in advanced_defaults.items()}
+            blend_value = str(normalized_defaults.get("blend_images") or "").strip().lower()
+            if blend_value == "true":
+                normalized_defaults.pop("blend_images", None)
+            cfg["advanced_defaults"] = normalized_defaults
+
+    return adjusted
+
+
 def _apply_model_preferences(step_configs: List[StepConfig], user_request: str) -> List[StepConfig]:
     adjusted = [dict(cfg) for cfg in (step_configs or []) if isinstance(cfg, dict)]
     if not adjusted:
@@ -500,6 +611,7 @@ def enrich_prompt_parameters_for_workflow(
         logger.debug("[PromptsParametersAgent] Raw LLM response: %s", raw_response[:500])
 
         enriched = _parse_enrichment_response(raw_response, configs)
+        enriched = _normalize_step_model_compatibility(enriched)
         enriched = _apply_model_preferences(enriched, user_request)
 
         logger.info(

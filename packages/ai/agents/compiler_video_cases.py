@@ -593,7 +593,7 @@ def build_case_11a_generate_video_style_explainer(
         )
         tts_params: Dict[str, Any] = dict(tts_cfg.params or {})
         tts_params.setdefault("voice_id", "")
-        tts_params.setdefault("model_id", "eleven_multilingual_v2")
+        tts_params.setdefault("model_id", "eleven_v3")
         tts_params.setdefault("text", f"${{step.{tts_step.id}.text}}")
         if "items" not in tts_params:
             tts_params["items"] = [

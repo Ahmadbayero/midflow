@@ -255,7 +255,7 @@ async def call_mcp_tool(
                 # artifacts) is nested under it.
                 try:
                     data = payload.get("data") if isinstance(payload, dict) else None
-                    if isinstance(data, dict) and "artifacts" in data:
+                    if isinstance(data, dict):
                         payload = data
                     elif data is not None and not isinstance(data, dict):
                         arts = getattr(data, "artifacts", None)
@@ -312,7 +312,7 @@ async def call_mcp_tool(
             # artifacts) is nested under it.
             try:
                 data = payload.get("data") if isinstance(payload, dict) else None
-                if isinstance(data, dict) and "artifacts" in data:
+                if isinstance(data, dict):
                     payload = data
                 elif data is not None and not isinstance(data, dict):
                     arts = getattr(data, "artifacts", None)

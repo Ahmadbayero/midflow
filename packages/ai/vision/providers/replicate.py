@@ -1127,6 +1127,7 @@ def generate_text_to_image(
                 for k, v in options.items():
                     if k not in reserved:
                         ins[k] = v
+        # Store extra files for cleanup later (not sent to API)
         ins["_extra_files_local"] = extra_files_local
         return ins
 
@@ -1138,8 +1139,11 @@ def generate_text_to_image(
     # Try with image first when provided; on failure either retry without (non-strict) or raise (strict)
     try:
         inputs = _build_inputs(with_image=bool(init_image_path))
+        # Strip internal tracking fields before sending to API
+        api_inputs = {k: v for k, v in inputs.items() if not k.startswith("_")}
+        extra_files_for_cleanup = inputs.get("_extra_files_local", [])
         try:
-            out = _replicate_run_with_retries(model_ref, inputs)
+            out = _replicate_run_with_retries(model_ref, api_inputs)
         finally:
             try:
                 f = inputs.get("image") or inputs.get("input_image") or inputs.get("prompt_image")
@@ -1148,7 +1152,7 @@ def generate_text_to_image(
             except Exception:
                 pass
             try:
-                for fh in inputs.get("_extra_files_local", []) or []:
+                for fh in extra_files_for_cleanup or []:
                     if hasattr(fh, "close"):
                         fh.close()
             except Exception:
@@ -1162,7 +1166,9 @@ def generate_text_to_image(
             if ver:
                 logger.info(f"[generate_text_to_image] Retrying with explicit version {ver}")
                 inputs = _build_inputs(with_image=bool(init_image_path))
-                out = _replicate_run_with_retries(f"{model_id}:{ver}", inputs)
+                api_inputs = {k: v for k, v in inputs.items() if not k.startswith("_")}
+                extra_files_for_cleanup = inputs.get("_extra_files_local", [])
+                out = _replicate_run_with_retries(f"{model_id}:{ver}", api_inputs)
             else:
                 raise
         # Retry without image conditioning if error likely due to unsupported image arg
@@ -1170,7 +1176,9 @@ def generate_text_to_image(
             if strict_init:
                 raise
             inputs = _build_inputs(with_image=False)
-            out = _replicate_run_with_retries(model_ref, inputs)
+            api_inputs = {k: v for k, v in inputs.items() if not k.startswith("_")}
+            extra_files_for_cleanup = inputs.get("_extra_files_local", [])
+            out = _replicate_run_with_retries(model_ref, api_inputs)
         else:
             raise
 

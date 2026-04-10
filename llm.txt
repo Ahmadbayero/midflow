@@ -1,0 +1,149 @@
+# Midflow - AI Media Workflow Platform
+
+## What is Midflow?
+
+Midflow is an AI-powered media generation platform that lets users create, edit, and transform images and videos through intuitive workflows. It orchestrates multiple AI models and tools to produce professional-quality media content.
+
+## Core Capabilities
+
+### Media Generation
+- **Text-to-Image**: Generate images from text prompts using models like Seedream, Veo, and various Replicate models
+- **Text-to-Video**: Create videos from text descriptions
+- **Image-to-Video**: Animate static images into video clips
+- **Image-to-Image**: Transform, style, or edit existing images
+
+### Video Production
+- **Explainer Videos**: Convert scripts into short vertical videos with voiceover and visuals
+- **Product Ads**: Create promotional content from product photos with brand styling
+- **Auto-Captioning**: Automatically add subtitles/captions to videos
+- **Video Styling**: Apply consistent visual styles across video sequences
+- **TTS (Text-to-Speech)**: Generate voiceovers for video content
+
+### Advanced Features
+- **Chain Prompts**: Generate sequential images with narrative continuity
+- **Batch Processing**: Process multiple assets in parallel
+- **Multi-Provider Support**: Replicate, AtlasCloud (Sedeo), and other providers
+- **Aspect Ratio Control**: Support for various formats (16:9, 9:16, 1:1, etc.)
+- **Style Transfer**: Apply consistent artistic styles across media
+
+## Workflow System
+
+### Step Types
+- **generate**: Create images from text prompts
+- **style**: Image-to-image transformation/editing
+- **video_style**: Apply styles to video content
+- **video_generate**: Generate video from text or images
+- **auto_caption**: Add captions/subtitles to videos
+- **tts**: Text-to-speech voice generation
+- **upload**: Accept user-uploaded media files
+- **editor**: Visual editing interface for media
+- **download**: Export final results
+
+### Intelligent Workflow Arrangement
+- **Intent Detection**: Automatically detects user intent (product ads, explainer videos, captioning needs)
+- **Smart Sequencing**: Arranges steps in optimal order for quality output
+- **Model Selection**: Automatically selects appropriate AI models for each step
+- **Error Recovery**: Graceful handling of model failures with fallback options
+
+## Provider Integrations
+
+### Replicate
+- Supports various image and video models
+- Text-to-image: Seedream 4.5, etc.
+- Image-to-video: Kling, Veo, seedance and others
+- Handles model-specific parameter requirements
+
+### AtlasCloud (Sedeo)
+- Type A video models with multi-image support
+- Start/end frame control
+- Reference image support
+
+## Architecture
+
+### Backend (Python/FastAPI)
+- **API Layer**: FastAPI-based REST API
+- **Workflow Engine**: PlanV2 DAG execution system
+- **Agents**:
+  - `workflow_arranger`: Determines workflow structure based on user intent
+  - `prompts_parameters_agent`: Writes prompts, selects models, sets parameters
+  - `errors_agent`: Rewrites technical errors into user-friendly messages
+- **Materializer**: Executes workflow steps and manages data flow
+- **MCP (Model Context Protocol)**: Communication layer for AI tool execution
+
+### Frontend (Next.js/React)
+- Workflow visualization and management
+- Step-by-step media editing interface
+- Real-time workflow progress tracking
+- Media preview and download capabilities
+
+### Worker System (Celery)
+- Asynchronous task processing
+- Handles long-running AI generation tasks
+- Distributed processing support
+
+## Key File Locations
+
+```
+/packages/ai/agents/
+  - workflow_arranger.py        # Workflow structure determination
+  - prompts_parameters_agent.py   # Prompt/model selection
+  - errors_agent.py               # Error message rewriting
+  - workflow_spec_compiler.py     # Plan compilation
+
+/packages/ai/executor/
+  - materializer.py             # Workflow execution engine
+  - orchestrator.py               # MCP tool orchestration
+
+/packages/ai/vision/providers/
+  - replicate.py                  # Replicate provider integration
+
+/apps/api/                      # FastAPI backend
+/apps/worker/                   # Celery worker tasks
+/image-editor-frontend/          # Next.js frontend
+```
+
+## Common Use Cases
+
+### 1. Product Ad Creation
+User: "Create a video ad for my product using these photos"
+Workflow: upload → style → analyze_video → video_style → editor → download
+
+### 2. Explainer Video with Captions
+User: "Turn my script into a vertical explainer video with captions"
+Workflow: generate → tts → video_style → auto_caption → editor → download
+
+### 3. Image Style Transfer
+User: "Apply a cinematic style to my product photos"
+Workflow: upload → style → download
+
+### 4. Video Captioning
+User: "Add captions to my video"
+Workflow: upload → auto_caption → download
+
+### 5. Sequential Image Generation
+User: "Create a storyboard with 5 scenes"
+Workflow: generate (with chain_prompts) → download
+
+## Error Handling
+
+- **Provider Errors**: Automatically rewritten into user-friendly messages
+- **Model Unavailability**: Graceful fallbacks and retry logic
+- **Validation Errors**: Input validation with clear feedback
+- **Runtime Failures**: Comprehensive logging and error propagation
+
+## Configuration
+
+- Environment-based configuration
+- Provider API key management
+- Feature flags for beta capabilities
+- Credit system for resource allocation
+
+## Development Notes
+
+- Supports both generated content and user-uploaded media
+- Intelligent handling of "my video" vs "create a video" intent
+- Automatic detection of caption/subtitle requests
+- Backward compatibility aliases for model IDs
+- Type A/B/C model classification for different capabilities
+
+---

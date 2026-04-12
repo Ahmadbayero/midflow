@@ -1278,7 +1278,8 @@ export function StepCard({
     }
   }, [selectedProviderForModelPicker, selectedProviderModels, inputValues, showModelPicker]);
   const durationParamKeys = useMemo(() => new Set(['duration', 'seconds', 'duration_seconds', 'video_length']), []);
-  const resolutionParamKeys = useMemo(() => new Set(['resolution', 'quality', 'size']), []);
+  const resolutionParamKeys = useMemo(() => new Set(['resolution', 'quality', 'size', 'image_size']), []);
+  const outputQualityParamKeys = useMemo(() => new Set(['output_quality']), []);
   const aspectRatioParam = useMemo(() => {
     return advancedParams.find((param: any) => {
       const key = String(param?.key || '').trim();
@@ -1294,18 +1295,56 @@ export function StepCard({
   const resolutionParam = useMemo(() => {
     return advancedParams.find((param: any) => {
       const key = String(param?.key || '').trim();
-      return isVideoStep && resolutionParamKeys.has(key) && Array.isArray(param?.enum) && (param.enum as any[]).length > 0;
+      const type = String(param?.type || '').toLowerCase();
+      const hasEnum = Array.isArray(param?.enum) && (param.enum as any[]).length > 0;
+      return resolutionParamKeys.has(key) && (hasEnum || type === 'string');
     }) || null;
-  }, [advancedParams, isVideoStep, resolutionParamKeys]);
+  }, [advancedParams, resolutionParamKeys]);
+  const outputQualityParam = useMemo(() => {
+    return advancedParams.find((param: any) => {
+      const key = String(param?.key || '').trim();
+      const type = String(param?.type || '').toLowerCase();
+      return outputQualityParamKeys.has(key) && (type === 'integer' || type === 'number' || type === 'string');
+    }) || null;
+  }, [advancedParams, outputQualityParamKeys]);
+  const resolveInlineParamValue = useCallback((param: any, rawValue: any, options: string[] = []): string => {
+    const normalize = (value: any): string => {
+      if (value === undefined || value === null) return '';
+      return String(value).trim();
+    };
+
+    const currentValue = normalize(rawValue);
+    const currentLower = currentValue.toLowerCase();
+    if (options.length > 0) {
+      if (currentValue && currentLower !== 'default' && options.includes(currentValue)) return currentValue;
+      const defaultValue = normalize(param?.default);
+      const defaultLower = defaultValue.toLowerCase();
+      if (defaultValue && defaultLower !== 'default' && options.includes(defaultValue)) return defaultValue;
+      return options[0] || '';
+    }
+
+    if (currentValue && currentLower !== 'default') return currentValue;
+
+    const defaultValue = normalize(param?.default);
+    const defaultLower = defaultValue.toLowerCase();
+    if (defaultValue && defaultLower !== 'default') return defaultValue;
+
+    if ((String(param?.type || '').toLowerCase() === 'integer' || String(param?.type || '').toLowerCase() === 'number') && typeof param?.minimum === 'number') {
+      return String(param.minimum);
+    }
+
+    return '';
+  }, []);
   const inlineAdvancedParams = useMemo(() => {
     return advancedParams.filter((param: any) => {
       const key = String(param?.key || '').trim();
       if (aspectRatioParam && key === 'aspect_ratio') return false;
       if (durationParam && durationParamKeys.has(key)) return false;
       if (resolutionParam && resolutionParamKeys.has(key)) return false;
+      if (outputQualityParam && outputQualityParamKeys.has(key)) return false;
       return true;
     });
-  }, [advancedParams, aspectRatioParam, durationParam, durationParamKeys, resolutionParam, resolutionParamKeys]);
+  }, [advancedParams, aspectRatioParam, durationParam, durationParamKeys, outputQualityParam, outputQualityParamKeys, resolutionParam, resolutionParamKeys]);
   const aspectRatioOptions = useMemo(() => {
     if (!aspectRatioParam || !Array.isArray((aspectRatioParam as any).enum)) return [] as string[];
     return ((aspectRatioParam as any).enum as any[])
@@ -1324,6 +1363,12 @@ export function StepCard({
       .map((opt: any) => (typeof opt === 'string' || typeof opt === 'number' ? String(opt) : ''))
       .filter(Boolean);
   }, [resolutionParam]);
+  const outputQualityOptions = useMemo(() => {
+    if (!outputQualityParam || !Array.isArray((outputQualityParam as any).enum)) return [] as string[];
+    return ((outputQualityParam as any).enum as any[])
+      .map((opt: any) => (typeof opt === 'string' || typeof opt === 'number' ? String(opt) : ''))
+      .filter(Boolean);
+  }, [outputQualityParam]);
   const selectedAspectRatioValue = useMemo(() => {
     if (aspectRatioOptions.length === 0) return '';
     const rawValue = inputValues['aspect_ratio'];
@@ -1343,26 +1388,29 @@ export function StepCard({
     return durationOptions[0];
   }, [durationParam, durationOptions, inputValues]);
   const selectedResolutionValue = useMemo(() => {
-    if (!resolutionParam || resolutionOptions.length === 0) return '';
+    if (!resolutionParam) return '';
     const resolutionKey = String((resolutionParam as any)?.key || '').trim();
-    const rawValue = resolutionKey ? inputValues[resolutionKey] : '';
-    const currentValue = rawValue === undefined || rawValue === null ? '' : String(rawValue);
-    if (currentValue && resolutionOptions.includes(currentValue)) return currentValue;
-    const paramDefault = (resolutionParam as any)?.default;
-    const defaultValue = paramDefault === undefined || paramDefault === null ? '' : String(paramDefault);
-    if (defaultValue && resolutionOptions.includes(defaultValue)) return defaultValue;
-    return resolutionOptions[0];
-  }, [inputValues, resolutionOptions, resolutionParam]);
+    return resolveInlineParamValue(resolutionParam, resolutionKey ? inputValues[resolutionKey] : '', resolutionOptions);
+  }, [inputValues, resolutionOptions, resolutionParam, resolveInlineParamValue]);
+  const selectedOutputQualityValue = useMemo(() => {
+    if (!outputQualityParam) return '';
+    const outputQualityKey = String((outputQualityParam as any)?.key || '').trim();
+    return resolveInlineParamValue(outputQualityParam, outputQualityKey ? inputValues[outputQualityKey] : '', outputQualityOptions);
+  }, [inputValues, outputQualityOptions, outputQualityParam, resolveInlineParamValue]);
   const resolutionControlTitle = useMemo(() => {
     const key = String((resolutionParam as any)?.key || '').trim();
     if (key === 'quality') return 'Quality';
     if (key === 'size') return 'Size';
+    if (key === 'image_size') return 'Image size';
     return 'Resolution';
   }, [resolutionParam]);
   const resolutionControlWidth = useMemo(() => {
     const key = String((resolutionParam as any)?.key || '').trim();
     return key === 'size' ? '7.25rem' : '6rem';
   }, [resolutionParam]);
+  const outputQualityControlWidth = useMemo(() => {
+    return '5.5rem';
+  }, []);
   const shouldShowAdvancedButton = useMemo(() => {
     return (isVideoLipsyncStep || !isVideoStep) && Array.isArray(inlineAdvancedParams) && inlineAdvancedParams.length > 0;
   }, [inlineAdvancedParams, isVideoLipsyncStep, isVideoStep]);
@@ -1452,9 +1500,23 @@ export function StepCard({
   const resolutionDropdownOptions = useMemo(() => {
     return resolutionOptions.map((option) => ({
       value: option,
-      label: option,
+      label: option
+        .split(/[_-]/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(' '),
     }));
   }, [resolutionOptions]);
+  const outputQualityDropdownOptions = useMemo(() => {
+    return outputQualityOptions.map((option) => ({
+      value: option,
+      label: option
+        .split(/[_-]/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(' '),
+    }));
+  }, [outputQualityOptions]);
 
   useEffect(() => {
     if (!isTtsStep) return;
@@ -1591,19 +1653,24 @@ export function StepCard({
       ? ''
       : String(inputValues[resolutionKey]);
 
-    if (resolutionOptions.length === 0) {
-      if (currentValue) onInputChange(resolutionKey, '');
-      return;
-    }
-
-    const paramDefault = (resolutionParam as any)?.default;
-    const defaultValue = paramDefault === undefined || paramDefault === null ? '' : String(paramDefault);
-    const fallbackValue = defaultValue && resolutionOptions.includes(defaultValue) ? defaultValue : resolutionOptions[0];
-    const nextValue = resolutionOptions.includes(currentValue) ? currentValue : fallbackValue;
+    const nextValue = selectedResolutionValue;
     if (currentValue !== nextValue) {
       onInputChange(resolutionKey, nextValue);
     }
-  }, [inputValues, onInputChange, resolutionOptions, resolutionParam, showModelPicker]);
+  }, [inputValues, onInputChange, resolutionParam, selectedResolutionValue, showModelPicker]);
+  useEffect(() => {
+    if (!showModelPicker || !outputQualityParam) return;
+    const outputQualityKey = String((outputQualityParam as any)?.key || '').trim();
+    if (!outputQualityKey) return;
+    const currentValue = inputValues[outputQualityKey] === undefined || inputValues[outputQualityKey] === null
+      ? ''
+      : String(inputValues[outputQualityKey]);
+
+    const nextValue = selectedOutputQualityValue;
+    if (nextValue && currentValue !== nextValue) {
+      onInputChange(outputQualityKey, nextValue);
+    }
+  }, [inputValues, onInputChange, outputQualityParam, selectedOutputQualityValue, showModelPicker]);
 
   const isStepDisabled = useMemo(() => {
     // Short-circuit: for now, do not disable any steps based on editor, upload, or refinement state.
@@ -2417,6 +2484,46 @@ export function StepCard({
                           placeholder={resolutionControlTitle}
                           dense={true}
                         />
+                        </div>
+                      )}
+                      {resolutionParam && resolutionOptions.length === 0 && selectedResolutionValue && (
+                        <div className="shrink-0" style={{ width: resolutionControlWidth }}>
+                          <input
+                            id={`resolution-${step.id}`}
+                            type="text"
+                            value={selectedResolutionValue}
+                            onChange={(e) => onInputChange(String((resolutionParam as any).key || 'resolution'), e.target.value)}
+                            placeholder={resolutionControlTitle}
+                            className="w-full min-h-[50px] rounded-2xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
+                            style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                          />
+                        </div>
+                      )}
+                      {outputQualityParam && outputQualityOptions.length > 0 && selectedOutputQualityValue && (
+                        <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
+                          <RichSelect
+                          id={`output-quality-${step.id}`}
+                          value={selectedOutputQualityValue}
+                          onChange={(nextValue) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), nextValue)}
+                          options={outputQualityDropdownOptions}
+                          placeholder="Quality"
+                          dense={true}
+                        />
+                        </div>
+                      )}
+                      {outputQualityParam && outputQualityOptions.length === 0 && selectedOutputQualityValue && (
+                        <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
+                          <input
+                            id={`output-quality-${step.id}`}
+                            type="number"
+                            value={selectedOutputQualityValue}
+                            min={typeof (outputQualityParam as any)?.minimum === 'number' ? (outputQualityParam as any).minimum : undefined}
+                            max={typeof (outputQualityParam as any)?.maximum === 'number' ? (outputQualityParam as any).maximum : undefined}
+                            onChange={(e) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), e.target.value)}
+                            placeholder="Quality"
+                            className="h-[60px] w-full rounded-2xl px-3 text-sm focus:outline-none focus:ring-violet-400/60"
+                            style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                          />
                         </div>
                       )}
                       {shouldShowAdvancedButton && (
@@ -3236,6 +3343,46 @@ export function StepCard({
                           placeholder={resolutionControlTitle}
                           dense={true}
                         />
+                        </div>
+                      )}
+                      {resolutionParam && resolutionOptions.length === 0 && selectedResolutionValue && (
+                        <div className="shrink-0" style={{ width: resolutionControlWidth }}>
+                          <input
+                            id={`resolution-${step.id}`}
+                            type="text"
+                            value={selectedResolutionValue}
+                            onChange={(e) => onInputChange(String((resolutionParam as any).key || 'resolution'), e.target.value)}
+                            placeholder={resolutionControlTitle}
+                            className="w-full min-h-[50px] rounded-2xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
+                            style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                          />
+                        </div>
+                      )}
+                      {outputQualityParam && outputQualityOptions.length > 0 && selectedOutputQualityValue && (
+                        <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
+                          <RichSelect
+                          id={`output-quality-${step.id}`}
+                          value={selectedOutputQualityValue}
+                          onChange={(nextValue) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), nextValue)}
+                          options={outputQualityDropdownOptions}
+                          placeholder="Quality"
+                          dense={true}
+                        />
+                        </div>
+                      )}
+                      {outputQualityParam && outputQualityOptions.length === 0 && selectedOutputQualityValue && (
+                        <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
+                          <input
+                            id={`output-quality-${step.id}`}
+                            type="number"
+                            value={selectedOutputQualityValue}
+                            min={typeof (outputQualityParam as any)?.minimum === 'number' ? (outputQualityParam as any).minimum : undefined}
+                            max={typeof (outputQualityParam as any)?.maximum === 'number' ? (outputQualityParam as any).maximum : undefined}
+                            onChange={(e) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), e.target.value)}
+                            placeholder="Quality"
+                            className="h-[50px] w-full rounded-2xl px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
+                            style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                          />
                         </div>
                       )}
                       {shouldShowAdvancedButton && (

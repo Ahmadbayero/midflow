@@ -169,6 +169,7 @@ Provider `atlascloud`
   - YouTube / landscape -> `aspect_ratio: "16:9"`
   - Instagram feed -> `aspect_ratio: "1:1"` or `"4:5"`
 - Use `chain_prompts: "true"` only when each NON-EMPTY line of the prompt should run as a separate linked prompt.
+- For image `generate` and `style` steps, if you output multiple prompt lines for the same request, default `chain_prompts` to `"true"`.
 - Use `blend_images: "true"` only when the step should combine multiple source images into one composite.
 
 ## Prompt-writing rules
@@ -177,6 +178,11 @@ Provider `atlascloud`
 - Write production-ready prompts/scripts from scratch when needed.
 - Do not simply restate the user request.
 - For `style`, describe the transformation of existing images, not a brand-new scene from scratch.
+- For image `generate` and `style` prompts, each prompt line must describe exactly ONE image / ONE scene / ONE composition.
+- Do NOT pack multiple shots, angles, locations, reactions, or moments into a single image prompt line.
+- If the user wants several scenes, angles, or moments, split them into multiple prompt lines instead of combining them inside one image prompt.
+- Prefer multi-line prompts plus `chain_prompts: "true"` over single prompts that list many scenes for one image.
+- Only keep multiple scenes inside one image prompt when the user explicitly asks for a multi-panel or multi-scene composition such as a collage, grid, diptych, triptych, split-screen, storyboard, contact sheet, or similar layout.
 - For `video_style`, describe motion, camera movement, pacing, and shot energy.
 - For `tts`, write natural narration that can actually be spoken.
 - Default `tts` to `model_id: "eleven_v3"` so expressive audio tags like `[giggles]`, `[laughs hard]`, and similar performance cues can be used when they improve the read.
@@ -445,6 +451,71 @@ def _merge_enriched_into_original(enriched: List[Dict], originals: List[StepConf
     return merged
 
 
+def _request_explicitly_allows_multi_scene_single_image(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+    multi_scene_layout_keywords = [
+        "collage",
+        "grid",
+        "diptych",
+        "triptych",
+        "split screen",
+        "split-screen",
+        "multi-panel",
+        "multi panel",
+        "storyboard",
+        "contact sheet",
+        "mood board",
+        "moodboard",
+        "comic panel",
+        "comic panels",
+        "multiple scenes in one image",
+        "single image with multiple scenes",
+        "one image with multiple scenes",
+        "single image showing multiple moments",
+        "one image showing multiple moments",
+        "one image with multiple shots",
+    ]
+    return any(keyword in req for keyword in multi_scene_layout_keywords)
+
+
+def _apply_image_prompt_preferences(step_configs: List[StepConfig], user_request: str) -> List[StepConfig]:
+    adjusted = [dict(cfg) for cfg in (step_configs or []) if isinstance(cfg, dict)]
+    if not adjusted:
+        return adjusted
+
+    explicit_multi_scene_layout = _request_explicitly_allows_multi_scene_single_image(user_request)
+
+    for cfg in adjusted:
+        kind = str(cfg.get("kind") or "").strip().lower()
+        if kind not in {"generate", "style"}:
+            continue
+
+        prompt = cfg.get("prompt")
+        if not isinstance(prompt, str):
+            continue
+
+        lines = [line.strip() for line in prompt.replace("\r\n", "\n").replace("\r", "\n").split("\n") if line.strip()]
+        if not lines:
+            continue
+
+        cfg["prompt"] = "\n".join(lines)
+
+        if len(lines) <= 1:
+            continue
+
+        advanced_defaults = cfg.get("advanced_defaults") if isinstance(cfg.get("advanced_defaults"), dict) else {}
+        normalized_defaults = {k: str(v) for k, v in advanced_defaults.items()}
+        if not explicit_multi_scene_layout:
+            normalized_defaults["chain_prompts"] = "true"
+        elif "chain_prompts" in normalized_defaults:
+            normalized_defaults["chain_prompts"] = str(normalized_defaults["chain_prompts"])
+        cfg["advanced_defaults"] = normalized_defaults
+
+    return adjusted
+
+
 def _is_product_photo_tiktok_ads_request(user_request: str) -> bool:
     req = (user_request or "").lower()
     if not req:
@@ -611,6 +682,7 @@ def enrich_prompt_parameters_for_workflow(
         logger.debug("[PromptsParametersAgent] Raw LLM response: %s", raw_response[:500])
 
         enriched = _parse_enrichment_response(raw_response, configs)
+        enriched = _apply_image_prompt_preferences(enriched, user_request)
         enriched = _normalize_step_model_compatibility(enriched)
         enriched = _apply_model_preferences(enriched, user_request)
 

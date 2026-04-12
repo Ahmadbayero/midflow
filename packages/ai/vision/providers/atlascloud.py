@@ -3,7 +3,9 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 import os
 import base64
+import json
 import logging
+import uuid
 import time
 import mimetypes
 from urllib.parse import urlparse
@@ -19,6 +21,7 @@ _ATLASCLOUD_MODEL_ALIASES: Dict[str, str] = {
 
 
 _ATLASCLOUD_BASE_URL = (os.getenv("ATLASCLOUD_BASE_URL") or "https://api.atlascloud.ai").rstrip("/")
+_ATLASCLOUD_CONSOLE_BASE_URL = (os.getenv("ATLASCLOUD_CONSOLE_BASE_URL") or "https://console.atlascloud.ai").rstrip("/")
 
 # Default HTTP timeout for AtlasCloud requests (seconds). This can be
 # overridden via HTTP_TIMEOUT_SEC to accommodate longer-running
@@ -67,6 +70,8 @@ try:
 except ValueError:
     IMAGE_POLL_TIMEOUT_SEC = max(420, DEFAULT_HTTP_TIMEOUT_SEC)
 
+
+_SEEDANCE_ASSET_CACHE: Dict[str, str] = {}
 
 def _require_token() -> str:
     token = (os.getenv("ATLASCLOUD_API_KEY", "") or "").strip()
@@ -899,6 +904,7 @@ def generate_upscale(
         raise RuntimeError("AtlasCloud output did not contain an image URL")
     return _download_image(url)
 
+
 def _run_video_prediction(payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     Call the AtlasCloud video endpoint and poll until completion.
@@ -1066,6 +1072,21 @@ def _resolve_video_model_alias(model_id: str, *, mode: str) -> str:
         return "alibaba/wan-2.6/image-to-video-flash"
 
     if base in {"atlascloud/sedeo-2.0", "atlascloud/sedeo-2.0-fast"}:
+        return {
+            "atlascloud/sedeo-2.0": "bytedance/seedance-2.0",
+            "atlascloud/sedeo-2.0-fast": "bytedance/seedance-2.0-fast",
+        }.get(base, base)
+
+    if base in {
+        "bytedance/seedance-2.0",
+        "bytedance/seedance-2.0/text-to-video",
+        "bytedance/seedance-2.0/image-to-video",
+        "bytedance/seedance-2.0/reference-to-video",
+        "bytedance/seedance-2.0-fast",
+        "bytedance/seedance-2.0-fast/text-to-video",
+        "bytedance/seedance-2.0-fast/image-to-video",
+        "bytedance/seedance-2.0-fast/reference-to-video",
+    }:
         return base
 
     # Legacy/base ids used in older plans or cross-provider equivalents.
@@ -1075,25 +1096,17 @@ def _resolve_video_model_alias(model_id: str, *, mode: str) -> str:
             "text": "google/veo3.1-fast/text-to-video",
             "image": "google/veo3.1-fast/image-to-video",
         },
-        "google/veo-3.1": {
-            "text": "google/veo3.1/text-to-video",
-            "image": "google/veo3.1/image-to-video",
-        },
-        "google/veo3.1-fast": {
-            "text": "google/veo3.1-fast/text-to-video",
-            "image": "google/veo3.1-fast/image-to-video",
-        },
         "google/veo3.1": {
             "text": "google/veo3.1/text-to-video",
             "image": "google/veo3.1/image-to-video",
         },
         "bytedance/seedance-2.0": {
-            "text": "atlascloud/sedeo-2.0",
-            "image": "atlascloud/sedeo-2.0",
+            "text": "bytedance/seedance-2.0",
+            "image": "bytedance/seedance-2.0",
         },
         "bytedance/seedance-2.0-fast": {
-            "text": "atlascloud/sedeo-2.0-fast",
-            "image": "atlascloud/sedeo-2.0-fast",
+            "text": "bytedance/seedance-2.0-fast",
+            "image": "bytedance/seedance-2.0-fast",
         },
         "kwaivgi/kling-v2.6": {
             "text": "kwaivgi/kling-v2.6/text-to-video",
@@ -1131,8 +1144,42 @@ def _resolve_video_model_alias(model_id: str, *, mode: str) -> str:
 
 
 def _is_sedeo_model(model_id: str) -> bool:
+    return bool(_seedance_family_base(model_id))
+
+
+def _seedance_family_base(model_id: str) -> str:
     base = normalize_model_id(model_id).split(":", 1)[0].strip().lower()
-    return base in {"atlascloud/sedeo-2.0", "atlascloud/sedeo-2.0-fast"}
+    if not base:
+        return ""
+    if base == "atlascloud/sedeo-2.0-fast" or base.startswith("bytedance/seedance-2.0-fast"):
+        return "bytedance/seedance-2.0-fast"
+    if base == "atlascloud/sedeo-2.0" or base.startswith("bytedance/seedance-2.0"):
+        return "bytedance/seedance-2.0"
+    return ""
+
+
+def _seedance_requested_mode(model_id: str) -> Optional[str]:
+    base = normalize_model_id(model_id).split(":", 1)[0].strip().lower()
+    if base.endswith("/text-to-video"):
+        return "text"
+    if base.endswith("/image-to-video"):
+        return "image"
+    if base.endswith("/reference-to-video"):
+        return "reference"
+    return None
+
+
+def _seedance_model_for_mode(model_id: str, mode: str) -> str:
+    family_base = _seedance_family_base(model_id)
+    if not family_base:
+        return normalize_model_id(model_id).split(":", 1)[0].strip()
+    if mode == "text":
+        return f"{family_base}/text-to-video"
+    if mode == "image":
+        return f"{family_base}/image-to-video"
+    if mode == "reference":
+        return f"{family_base}/reference-to-video"
+    return family_base
 
 
 def _infer_media_mime(path_or_url: str, default_mime: str) -> str:
@@ -1195,6 +1242,13 @@ def _coerce_sedeo_int(value: Any) -> Optional[int]:
     return None
 
 
+def _seedance_asset_name(image_url: str) -> str:
+    parsed_path = urlparse(image_url).path or ""
+    candidate = os.path.basename(parsed_path).strip() or "seedance-image"
+    encoded = candidate.encode("utf-8", errors="ignore")[:64]
+    return encoded.decode("utf-8", errors="ignore") or "seedance-image"
+
+
 def _apply_sedeo_options_to_payload(
     payload: Dict[str, Any],
     *,
@@ -1225,7 +1279,7 @@ def _apply_sedeo_options_to_payload(
     payload["ratio"] = ratio
 
     duration_default = 5
-    duration_allowed = set(range(4, 16)) if model_name == "atlascloud/sedeo-2.0" else set(range(4, 13))
+    duration_allowed = set(range(4, 16))
     duration_value = _coerce_sedeo_int(opts.get("duration"))
     if duration_value == -1 or duration_value in duration_allowed:
         payload["duration"] = duration_value
@@ -1234,16 +1288,18 @@ def _apply_sedeo_options_to_payload(
 
     payload["generate_audio"] = _coerce_sedeo_bool(opts.get("generate_audio"), True)
     payload["watermark"] = _coerce_sedeo_bool(opts.get("watermark"), False)
+    payload["return_last_frame"] = _coerce_sedeo_bool(opts.get("return_last_frame"), False)
 
-    if model_name == "atlascloud/sedeo-2.0-fast":
-        payload["draft_mode"] = _coerce_sedeo_bool(opts.get("draft_mode"), False)
+    if model_name == "bytedance/seedance-2.0/text-to-video" and is_text_only:
+        payload["web_search"] = _coerce_sedeo_bool(opts.get("web_search"), False)
 
-    if model_name == "atlascloud/sedeo-2.0" and is_text_only:
-        tools_val = opts.get("tools")
-        if isinstance(tools_val, list) and tools_val:
-            payload["tools"] = tools_val
-        elif _coerce_sedeo_bool(opts.get("web_search"), False):
-            payload["tools"] = [{"type": "web_search"}]
+    if model_name.endswith("/reference-to-video"):
+        ref_audio = opts.get("reference_audio")
+        if isinstance(ref_audio, str) and ref_audio.strip():
+            payload["reference_audio"] = _encode_media_reference_for_sedeo(
+                ref_audio.strip(),
+                default_mime="audio/mpeg",
+            )
 
 
 def _unwrap_atlas_task_data(raw: Any) -> Dict[str, Any]:
@@ -1261,46 +1317,175 @@ def _unwrap_atlas_task_data(raw: Any) -> Dict[str, Any]:
     return raw
 
 
-def _raise_sedeo_task_error(data: Dict[str, Any], fallback_message: str) -> None:
-    error_text = str(data.get("error") or data.get("message") or fallback_message or "generation failed").strip()
-    raise RuntimeError(f"AtlasCloud Sedeo task failed: {error_text}")
-
-
-def _run_sedeo_task(payload: Dict[str, Any]) -> Dict[str, Any]:
-    url = f"{_ATLASCLOUD_BASE_URL}/api/v1/model/sedeo/tasks"
-    headers = _build_headers()
+def _parse_atlas_json_response(resp: requests.Response, *, context: str) -> Dict[str, Any]:
     try:
-        resp = requests.post(url, json=payload, headers=headers, timeout=60)
+        raw = resp.json() or {}
+        return raw if isinstance(raw, dict) else {}
     except Exception as e:
-        raise RuntimeError(f"AtlasCloud Sedeo request failed: {e}")
+        try:
+            text = resp.text if isinstance(resp.text, str) else str(resp.text)
+        except Exception:
+            text = ""
+
+        stripped = text.lstrip("\ufeff\r\n\t ")
+        for opener, closer in (("{", "}"), ("[", "]")):
+            start = stripped.find(opener)
+            end = stripped.rfind(closer)
+            if start == -1 or end == -1 or end < start:
+                continue
+            candidate = stripped[start : end + 1]
+            try:
+                parsed = json.loads(candidate)
+            except Exception:
+                continue
+            if isinstance(parsed, dict):
+                logger.warning(
+                    "[atlascloud] %s response included non-JSON prefix/suffix; recovered body parse",
+                    context,
+                )
+                return parsed
+            break
+
+        snippet = stripped[:500] if isinstance(stripped, str) else str(stripped)
+        logger.warning(
+            "[atlascloud] %s returned non-JSON response: status=%s body=%s",
+            context,
+            resp.status_code,
+            snippet,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"{context} error {resp.status_code}: {_extract_error_text(resp)}")
+        raise RuntimeError(f"{context} returned non-JSON response: {e}")
+
+
+def _raise_sedeo_task_error(data: Dict[str, Any], fallback_message: str) -> None:
+    error_text = str(
+        data.get("error")
+        or data.get("message")
+        or data.get("error_message")
+        or fallback_message
+        or "generation failed"
+    ).strip()
+    raise RuntimeError(f"AtlasCloud Seedance request failed: {error_text}")
+
+
+def _register_seedance_portrait_asset(image_url: str) -> str:
+    if not isinstance(image_url, str) or not image_url:
+        raise RuntimeError("Missing AtlasCloud Seedance image input")
+    if image_url.startswith("asset://"):
+        return image_url
+    if not (image_url.startswith("http://") or image_url.startswith("https://")):
+        raise RuntimeError(
+            "AtlasCloud Seedance image inputs must be public URLs so they can be uploaded to the Portrait Library"
+        )
+    cached = _SEEDANCE_ASSET_CACHE.get(image_url)
+    if isinstance(cached, str) and cached:
+        return cached
+
+    headers = _build_headers()
+    create_url = f"{_ATLASCLOUD_CONSOLE_BASE_URL}/api/v1/sd/assets"
+    try:
+        resp = requests.post(
+            create_url,
+            json={"url": image_url, "name": _seedance_asset_name(image_url)},
+            headers=headers,
+            timeout=DEFAULT_HTTP_TIMEOUT_SEC,
+        )
+    except Exception as e:
+        raise RuntimeError(f"AtlasCloud portrait asset request failed: {e}")
 
     try:
         raw = resp.json() or {}
     except Exception as e:
-        raise RuntimeError(f"AtlasCloud Sedeo returned non-JSON response: {e}")
+        raise RuntimeError(f"AtlasCloud portrait asset returned non-JSON response: {e}")
 
     data = _unwrap_atlas_task_data(raw)
-    if resp.status_code >= 400 and not data:
+    if resp.status_code >= 400:
         text = _extract_error_text(resp)
-        raise RuntimeError(f"AtlasCloud Sedeo error {resp.status_code}: {text}")
+        raise RuntimeError(f"AtlasCloud portrait asset error {resp.status_code}: {text}")
 
-    status = str(data.get("status") or "").lower()
-    if status == "completed":
+    asset_id = str(data.get("id") or "").strip()
+    ark_asset_id = str(data.get("ark_asset_id") or "").strip()
+    status = str(data.get("status") or "").strip().lower()
+    if status == "active" and ark_asset_id:
+        asset_ref = f"asset://{ark_asset_id}"
+        _SEEDANCE_ASSET_CACHE[image_url] = asset_ref
+        return asset_ref
+    if not asset_id:
+        raise RuntimeError("AtlasCloud portrait asset request did not return an asset id")
+
+    poll_url = f"{_ATLASCLOUD_CONSOLE_BASE_URL}/api/v1/sd/assets/{asset_id}"
+    start_ts = time.time()
+    deadline_ts = start_ts + float(IMAGE_POLL_TIMEOUT_SEC)
+    while time.time() < deadline_ts:
+        try:
+            poll_resp = requests.get(poll_url, headers=headers, timeout=DEFAULT_HTTP_TIMEOUT_SEC)
+        except Exception:
+            time.sleep(2.0)
+            continue
+
+        try:
+            poll_raw = poll_resp.json() or {}
+        except Exception as e:
+            raise RuntimeError(f"AtlasCloud portrait asset poll returned non-JSON response: {e}")
+
+        poll_data = _unwrap_atlas_task_data(poll_raw)
+        if poll_resp.status_code >= 400:
+            text = _extract_error_text(poll_resp)
+            raise RuntimeError(f"AtlasCloud portrait asset poll error {poll_resp.status_code}: {text}")
+
+        poll_status = str(poll_data.get("status") or "").strip().lower()
+        poll_ark_asset_id = str(poll_data.get("ark_asset_id") or "").strip()
+        if poll_status == "active" and poll_ark_asset_id:
+            asset_ref = f"asset://{poll_ark_asset_id}"
+            _SEEDANCE_ASSET_CACHE[image_url] = asset_ref
+            return asset_ref
+        if poll_status == "failed":
+            _raise_sedeo_task_error(
+                poll_data,
+                str(poll_raw.get("message") or poll_data.get("error_message") or "portrait asset preprocessing failed"),
+            )
+        time.sleep(2.0)
+
+    raise RuntimeError("AtlasCloud portrait asset did not become active in time")
+
+
+def _run_seedance_prediction(payload: Dict[str, Any]) -> Dict[str, Any]:
+    request_id = str(uuid.uuid4())
+    url = f"{_ATLASCLOUD_BASE_URL}/api/v1/model/prediction/{request_id}"
+    headers = _build_headers()
+    try:
+        resp = requests.post(url, json=payload, headers=headers, timeout=60)
+    except Exception as e:
+        raise RuntimeError(f"AtlasCloud Seedance request failed: {e}")
+
+    raw = _parse_atlas_json_response(resp, context="AtlasCloud Seedance request")
+
+    data = _unwrap_atlas_task_data(raw)
+    if resp.status_code >= 400:
+        text = _extract_error_text(resp)
+        raise RuntimeError(f"AtlasCloud Seedance error {resp.status_code}: {text}")
+
+    status = str(data.get("status") or "").strip().lower()
+    if status in {"completed", "succeeded"}:
         return data
-    if status in {"failed", "timeout"}:
+    if status in {"failed", "timeout", "error"}:
         _raise_sedeo_task_error(data, str(raw.get("message") or ""))
 
-    task_id = str(data.get("id") or "").strip()
+    try:
+        out = data.get("output") or data.get("outputs")
+        if out:
+            return data
+    except Exception:
+        pass
+
+    pred_id = str(data.get("id") or request_id).strip() or request_id
     urls = data.get("urls") or {}
-    get_url = None
+    result_url: Optional[str] = None
     if isinstance(urls, dict):
-        get_candidate = urls.get("get")
-        if isinstance(get_candidate, str) and get_candidate.strip():
-            get_url = get_candidate.strip()
-    if not get_url and task_id:
-        get_url = f"{_ATLASCLOUD_BASE_URL}/api/v1/model/sedeo/tasks/{task_id}"
-    if not get_url:
-        raise RuntimeError("AtlasCloud Sedeo task did not return a poll URL or task id")
+        ru = urls.get("result") or urls.get("prediction")
+        if isinstance(ru, str) and ru.strip():
+            result_url = ru.strip()
 
     model_name = str(payload.get("model") or "").split(":", 1)[0].strip().lower()
     try:
@@ -1323,33 +1508,51 @@ def _run_sedeo_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     while time.time() < deadline_ts:
         attempt += 1
         try:
-            poll_resp = requests.get(get_url, headers=headers, timeout=60)
+            if result_url:
+                poll_resp = requests.get(result_url, headers=headers, timeout=60)
+            else:
+                poll_resp = requests.get(
+                    f"{_ATLASCLOUD_BASE_URL}/api/v1/model/prediction/{pred_id}",
+                    headers=headers,
+                    timeout=60,
+                )
         except Exception:
             time.sleep(delay_s)
             continue
 
-        try:
-            poll_raw = poll_resp.json() or {}
-        except Exception as e:
-            raise RuntimeError(f"AtlasCloud Sedeo poll returned non-JSON response: {e}")
+        poll_raw = _parse_atlas_json_response(poll_resp, context="AtlasCloud Seedance poll")
 
         poll_data = _unwrap_atlas_task_data(poll_raw)
-        poll_status = str(poll_data.get("status") or "").lower()
-        if poll_status == "completed":
+        if poll_resp.status_code >= 400:
+            text = _extract_error_text(poll_resp)
+            raise RuntimeError(f"AtlasCloud Seedance poll error {poll_resp.status_code}: {text}")
+
+        poll_status = str(poll_data.get("status") or "").strip().lower()
+        if poll_status in {"completed", "succeeded"}:
             return poll_data
-        if poll_status in {"failed", "timeout"}:
+        if poll_status in {"failed", "timeout", "error"}:
             _raise_sedeo_task_error(poll_data, str(poll_raw.get("message") or ""))
 
-        if poll_resp.status_code >= 400 and poll_status not in {"processing", "running", "queued"}:
-            text = _extract_error_text(poll_resp)
-            raise RuntimeError(f"AtlasCloud Sedeo poll error {poll_resp.status_code}: {text}")
+        try:
+            out = poll_data.get("output") or poll_data.get("outputs")
+            if out:
+                return poll_data
+        except Exception:
+            pass
 
         time.sleep(delay_s)
 
     elapsed = max(0.0, time.time() - start_ts)
     raise RuntimeError(
-        f"AtlasCloud Sedeo task did not complete in time (model={model_name or 'unknown'} elapsed={elapsed:.1f}s timeout={poll_timeout_sec}s attempts={attempt})"
+        f"AtlasCloud Seedance prediction did not complete in time (model={model_name or 'unknown'} elapsed={elapsed:.1f}s timeout={poll_timeout_sec}s attempts={attempt})"
     )
+
+
+def _run_sedeo_task(payload: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        return _run_seedance_prediction(payload)
+    except Exception as e:
+        raise RuntimeError(str(e))
 
 
 def _build_sedeo_payload(
@@ -1363,62 +1566,70 @@ def _build_sedeo_payload(
     options: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     model_name = normalize_model_id(model_id).split(":", 1)[0].strip()
-    content: List[Dict[str, Any]] = []
-    reference_image_paths: List[str] = []
-
+    requested_mode = _seedance_requested_mode(model_name)
     prompt_text = (prompt or "").strip()
-    if prompt_text:
-        content.append({"type": "text", "text": prompt_text})
+    reference_images: List[str] = []
+
+    if requested_mode == "text" or (
+        not init_image_path and not end_image_path and not extra_image_paths and not reference_video_path
+    ):
+        concrete_model = _seedance_model_for_mode(model_name, "text")
+        payload = {"model": concrete_model, "prompt": prompt_text}
+        _apply_sedeo_options_to_payload(
+            payload,
+            model_name=concrete_model.lower(),
+            options=options,
+            is_text_only=True,
+        )
+        return payload
+
+    use_reference_mode = requested_mode == "reference" or bool(extra_image_paths or reference_video_path)
+
+    if requested_mode in {None, "image"} and init_image_path and not use_reference_mode:
+        concrete_model = _seedance_model_for_mode(model_name, "image")
+        payload = {
+            "model": concrete_model,
+            "image": _register_seedance_portrait_asset(init_image_path),
+        }
+        if end_image_path:
+            payload["last_image"] = _register_seedance_portrait_asset(end_image_path)
+        if prompt_text:
+            payload["prompt"] = prompt_text
+        _apply_sedeo_options_to_payload(
+            payload,
+            model_name=concrete_model.lower(),
+            options=options,
+            is_text_only=False,
+        )
+        return payload
 
     if init_image_path:
-        content.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": _encode_media_reference_for_sedeo(init_image_path, default_mime="image/png")},
-                "role": "first_frame",
-            }
-        )
-
-    if end_image_path and not extra_image_paths:
-        content.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": _encode_media_reference_for_sedeo(end_image_path, default_mime="image/png")},
-                "role": "last_frame",
-            }
-        )
-    elif end_image_path:
-        reference_image_paths.append(end_image_path)
-
+        reference_images.append(_register_seedance_portrait_asset(init_image_path))
+    if end_image_path:
+        reference_images.append(_register_seedance_portrait_asset(end_image_path))
     for ref_path in extra_image_paths or []:
-        reference_image_paths.append(ref_path)
-
-    for ref_path in reference_image_paths[:9]:
         if not isinstance(ref_path, str) or not ref_path:
             continue
-        content.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": _encode_media_reference_for_sedeo(ref_path, default_mime="image/png")},
-                "role": "reference_image",
-            }
-        )
+        reference_images.append(_register_seedance_portrait_asset(ref_path))
 
+    concrete_model = _seedance_model_for_mode(model_name, "reference")
+    payload = {"model": concrete_model}
+    if reference_images:
+        payload["reference_images"] = reference_images[:9]
     if reference_video_path:
-        content.append(
-            {
-                "type": "video_url",
-                "video_url": {"url": _encode_media_reference_for_sedeo(reference_video_path, default_mime="video/mp4")},
-                "role": "reference_video",
-            }
-        )
-
-    if not content:
-        raise RuntimeError("AtlasCloud Sedeo requires at least one prompt, image, or reference video input")
-
-    payload: Dict[str, Any] = {"model": model_name, "content": content}
-    is_text_only = bool(prompt_text) and not init_image_path and not end_image_path and not extra_image_paths and not reference_video_path
-    _apply_sedeo_options_to_payload(payload, model_name=model_name.lower(), options=options, is_text_only=is_text_only)
+        payload["reference_videos"] = [
+            _encode_media_reference_for_sedeo(reference_video_path, default_mime="video/mp4")
+        ]
+    if prompt_text:
+        payload["prompt"] = prompt_text
+    if not payload.get("reference_images") and not payload.get("reference_videos"):
+        raise RuntimeError("AtlasCloud Seedance reference-to-video requires reference images or reference videos")
+    _apply_sedeo_options_to_payload(
+        payload,
+        model_name=concrete_model.lower(),
+        options=options,
+        is_text_only=False,
+    )
     return payload
 
 

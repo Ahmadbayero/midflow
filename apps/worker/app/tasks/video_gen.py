@@ -56,6 +56,51 @@ def _resolve_video_image_input(
     return ensure_local_path(resolved, suffix=_safe_image_suffix(raw_path))
 
 
+def _is_atlascloud_seedance_model(model_id: Optional[str]) -> bool:
+    base_model = str(model_id or "").strip().split(":", 1)[0].lower()
+    return base_model in {
+        "atlascloud/sedeo-2.0",
+        "atlascloud/sedeo-2.0-fast",
+        "bytedance/seedance-2.0",
+        "bytedance/seedance-2.0/text-to-video",
+        "bytedance/seedance-2.0/image-to-video",
+        "bytedance/seedance-2.0/reference-to-video",
+        "bytedance/seedance-2.0-fast",
+        "bytedance/seedance-2.0-fast/text-to-video",
+        "bytedance/seedance-2.0-fast/image-to-video",
+        "bytedance/seedance-2.0-fast/reference-to-video",
+    }
+
+
+def _resolve_atlascloud_image_input(
+    raw_path: Optional[str],
+    *,
+    model_id: Optional[str],
+    owner_id: Optional[str],
+    workflow_id: Optional[str],
+    step_id: Optional[str],
+) -> Optional[str]:
+    if not isinstance(raw_path, str) or not raw_path:
+        return None
+    resolved = _to_abs(raw_path)
+    if not isinstance(resolved, str) or not resolved:
+        return resolved
+    if resolved.startswith("/storage/v1/") or resolved.startswith("storage/v1/"):
+        return resolve_supabase_url(resolved) or resolved
+    if resolved.startswith("http://") or resolved.startswith("https://"):
+        return resolved
+    if _is_atlascloud_seedance_model(model_id):
+        uploaded = _upload_and_get_url(
+            resolved,
+            owner_id=owner_id,
+            workflow_id=workflow_id,
+            step_id=step_id,
+        )
+        if uploaded:
+            return uploaded
+    return resolved
+
+
 def _probe_video_size(path: str) -> Tuple[Optional[int], Optional[int]]:
     """Best-effort probe of a video's width/height using ffmpeg.
 
@@ -635,12 +680,13 @@ def video_gen_image_to_video_batch_task(
             if init_raw:
                 init_path = init_raw
                 if prov == "atlascloud":
-                    # AtlasCloud Kling v3.0 Pro expects image inputs as URLs.
-                    init_path = _to_abs(init_raw)
-                    if isinstance(init_path, str) and (
-                        init_path.startswith("/storage/v1/") or init_path.startswith("storage/v1/")
-                    ):
-                        init_path = resolve_supabase_url(init_path) or init_path
+                    init_path = _resolve_atlascloud_image_input(
+                        init_raw,
+                        model_id=model_id,
+                        owner_id=owner_id,
+                        workflow_id=workflow_id,
+                        step_id=step_id,
+                    )
                 else:
                     # Allow remote/Supabase paths by resolving them to a local temp file
                     # when necessary via ensure_local_path. Local static paths still go
@@ -663,11 +709,13 @@ def video_gen_image_to_video_batch_task(
             end_raw = it.get("end_image_path") or it.get("end_image_uri")
             if end_raw:
                 if prov == "atlascloud":
-                    end_path = _to_abs(end_raw)
-                    if isinstance(end_path, str) and (
-                        end_path.startswith("/storage/v1/") or end_path.startswith("storage/v1/")
-                    ):
-                        end_path = resolve_supabase_url(end_path) or end_path
+                    end_path = _resolve_atlascloud_image_input(
+                        end_raw,
+                        model_id=model_id,
+                        owner_id=owner_id,
+                        workflow_id=workflow_id,
+                        step_id=step_id,
+                    )
                 else:
                     try:
                         end_path = _resolve_video_image_input(
@@ -689,11 +737,20 @@ def video_gen_image_to_video_batch_task(
                         if not isinstance(r, str) or not r:
                             continue
                         try:
-                            p = _resolve_video_image_input(
-                                r,
-                                provider_id=provider_id,
-                                model_id=model_id,
-                            )
+                            if prov == "atlascloud":
+                                p = _resolve_atlascloud_image_input(
+                                    r,
+                                    model_id=model_id,
+                                    owner_id=owner_id,
+                                    workflow_id=workflow_id,
+                                    step_id=step_id,
+                                )
+                            else:
+                                p = _resolve_video_image_input(
+                                    r,
+                                    provider_id=provider_id,
+                                    model_id=model_id,
+                                )
                         except Exception:
                             p = _to_abs(r)
                         extra_paths.append(p)
@@ -877,11 +934,20 @@ def video_gen_image_to_video_sequential_task(
             init_img_raw = it.get("init_image_path") or it.get("init_image_uri") or it.get("image_path")
             if init_img_raw:
                 try:
-                    init_img_path = _resolve_video_image_input(
-                        init_img_raw,
-                        provider_id=provider_id,
-                        model_id=model_id,
-                    )
+                    if prov == "atlascloud":
+                        init_img_path = _resolve_atlascloud_image_input(
+                            init_img_raw,
+                            model_id=model_id,
+                            owner_id=owner_id,
+                            workflow_id=workflow_id,
+                            step_id=step_id,
+                        )
+                    else:
+                        init_img_path = _resolve_video_image_input(
+                            init_img_raw,
+                            provider_id=provider_id,
+                            model_id=model_id,
+                        )
                 except Exception:
                     init_img_path = _to_abs(init_img_raw)
             else:

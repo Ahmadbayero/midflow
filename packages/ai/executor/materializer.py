@@ -4516,7 +4516,13 @@ def execute_plan_v2_dag(
                                                             it2.get("reference_video_uri")
                                                         )
                                                         if not init_raw and not (
-                                                            model_eff in {"atlascloud/sedeo-2.0", "atlascloud/sedeo-2.0-fast"}
+                                                            model_eff
+                                                            in {
+                                                                "atlascloud/sedeo-2.0",
+                                                                "atlascloud/sedeo-2.0-fast",
+                                                                "bytedance/seedance-2.0/reference-to-video",
+                                                                "bytedance/seedance-2.0-fast/reference-to-video",
+                                                            }
                                                             and has_reference_media
                                                         ):
                                                             it2["init_image_uri"] = asset_uri

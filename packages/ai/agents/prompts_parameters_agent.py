@@ -125,8 +125,12 @@ Provider `atlascloud`
 - `google/veo3.1/image-to-video`
 - `bytedance/seedance-v1.5-pro/text-to-video`
 - `bytedance/seedance-v1.5-pro/image-to-video`
-- `atlascloud/sedeo-2.0`
-- `atlascloud/sedeo-2.0-fast`
+- `bytedance/seedance-2.0/text-to-video`
+- `bytedance/seedance-2.0/image-to-video`
+- `bytedance/seedance-2.0/reference-to-video`
+- `bytedance/seedance-2.0-fast/text-to-video`
+- `bytedance/seedance-2.0-fast/image-to-video`
+- `bytedance/seedance-2.0-fast/reference-to-video`
 - `kwaivgi/kling-v2.6-pro/text-to-video`
 - `kwaivgi/kling-v2.6-pro/image-to-video`
 - `kwaivgi/kling-v2.5-turbo-pro/text-to-video`
@@ -158,7 +162,7 @@ Provider `atlascloud`
 - For image-to-video, prefer `wan-video/wan-2.6-i2v`, `google/veo-3.1`, or `kwaivgi/kling-v3-video` depending on the request.
 - For talking-head or portrait animation, prefer `veed/fabric-1.0`.
 - For generic lipsync, prefer `sync/lipsync-2-pro` unless a portrait/talking-head request clearly fits `veed/fabric-1.0` better.
-- For product-photo-to-social-video workflows, `atlascloud/sedeo-2.0` is a strong choice.
+- For product-photo-to-social-video workflows, `bytedance/seedance-2.0/reference-to-video` is a strong choice.
 
 ## `advanced_defaults` rules
 

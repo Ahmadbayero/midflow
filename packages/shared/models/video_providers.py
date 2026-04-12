@@ -294,18 +294,52 @@ def list_providers() -> List[Dict[str, Any]]:
                         "video_style_type": "A",
                     },
                     {
-                        "id": "atlascloud/sedeo-2.0",
-                        "name": "Seedance 2.0 (AtlasCloud)",
-                        "modes": ["text_to_video", "image_to_video"],
+                        "id": "bytedance/seedance-2.0/text-to-video",
+                        "name": "Seedance 2.0 T2V (ByteDance, AtlasCloud)",
+                        "modes": ["text_to_video"],
+                        "default_for": [],
+                        "image_input": "none",
+                        "video_style_type": "C",
+                    },
+                    {
+                        "id": "bytedance/seedance-2.0/image-to-video",
+                        "name": "Seedance 2.0 I2V (ByteDance, AtlasCloud)",
+                        "modes": ["image_to_video"],
+                        "default_for": [],
+                        "image_input": "required",
+                        "video_style_type": "A",
+                        "type_a_multi_image_mode": "first_last_only",
+                    },
+                    {
+                        "id": "bytedance/seedance-2.0/reference-to-video",
+                        "name": "Seedance 2.0 R2V (ByteDance, AtlasCloud)",
+                        "modes": ["image_to_video"],
                         "default_for": [],
                         "image_input": "optional",
                         "video_style_type": "A",
                         "type_a_multi_image_mode": "reference_images_only",
                     },
                     {
-                        "id": "atlascloud/sedeo-2.0-fast",
-                        "name": "Seedance 2.0 Fast (AtlasCloud)",
-                        "modes": ["text_to_video", "image_to_video"],
+                        "id": "bytedance/seedance-2.0-fast/text-to-video",
+                        "name": "Seedance 2.0 Fast T2V (ByteDance, AtlasCloud)",
+                        "modes": ["text_to_video"],
+                        "default_for": [],
+                        "image_input": "none",
+                        "video_style_type": "C",
+                    },
+                    {
+                        "id": "bytedance/seedance-2.0-fast/image-to-video",
+                        "name": "Seedance 2.0 Fast I2V (ByteDance, AtlasCloud)",
+                        "modes": ["image_to_video"],
+                        "default_for": [],
+                        "image_input": "required",
+                        "video_style_type": "A",
+                        "type_a_multi_image_mode": "first_last_only",
+                    },
+                    {
+                        "id": "bytedance/seedance-2.0-fast/reference-to-video",
+                        "name": "Seedance 2.0 Fast R2V (ByteDance, AtlasCloud)",
+                        "modes": ["image_to_video"],
                         "default_for": [],
                         "image_input": "optional",
                         "video_style_type": "A",
@@ -459,6 +493,12 @@ def default_model_for_mode(mode: str) -> Dict[str, str] | None:
 def _get_video_model_metadata(provider_id: str, model_id: str) -> Dict[str, Any] | None:
     if not provider_id or not model_id:
         return None
+    lookup_model_id = model_id
+    if provider_id == "atlascloud":
+        lookup_model_id = {
+            "atlascloud/sedeo-2.0": "bytedance/seedance-2.0/reference-to-video",
+            "atlascloud/sedeo-2.0-fast": "bytedance/seedance-2.0-fast/reference-to-video",
+        }.get(model_id, model_id)
     providers = list_providers()
     for prov in providers:
         if not isinstance(prov, dict):
@@ -471,7 +511,7 @@ def _get_video_model_metadata(provider_id: str, model_id: str) -> Dict[str, Any]
         for m in models:
             if not isinstance(m, dict):
                 continue
-            if m.get("id") == model_id:
+            if m.get("id") == lookup_model_id:
                 return m
     return None
 
@@ -496,8 +536,7 @@ def get_type_a_multi_image_mode_for_model(provider_id: str, model_id: str) -> st
         }:
             base_model_id = str(model_id or "").split(":", 1)[0]
             if mode == "first_last_and_reference_images" and base_model_id not in {
-                "atlascloud/sedeo-2.0",
-                "atlascloud/sedeo-2.0-fast",
+                "kwaivgi/kling-v3-omni-video",
             }:
                 return "first_last_only"
             return mode

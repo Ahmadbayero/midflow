@@ -5795,6 +5795,7 @@ export default function WorkflowPage() {
                       isActionLoading={!!uploadingStates[step.id]}
                       actionError={stepExecutionErrors[step.id] || uploadErrors[step.id] || null}
                       executionStatus={stepExecutionStatus[step.id] || null}
+                      resultsPanelColumnCount={selectedStepId === step.id ? resultsCount : 0}
                       hoveredPromptIndex={selectedStepId === step.id ? hoveredPromptIndex : null}
                     />
                   );
@@ -5836,6 +5837,7 @@ export default function WorkflowPage() {
                     actionError={stepExecutionErrors[selectedStep.id] || uploadErrors[selectedStep.id] || null}
                     executionStatus={stepExecutionStatus[selectedStep.id] || null}
                     hidePreview={true}
+                    resultsPanelColumnCount={resultsCount}
                     hoveredPromptIndex={hoveredPromptIndex}
                   />
                 ) : null

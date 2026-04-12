@@ -484,6 +484,8 @@ export interface StepCardProps {
   executionStatus?: 'running' | 'success' | 'error' | null;
   /** When true, hides the Before/After preview section (for 3-column layout) */
   hidePreview?: boolean;
+  /** Effective right-side results panel column count (0-3) */
+  resultsPanelColumnCount?: number;
   /** Index of the prompt line currently being hovered in results panel */
   hoveredPromptIndex?: number | null;
 }
@@ -522,6 +524,7 @@ export function StepCard({
   actionError: _actionError,
   executionStatus,
   hidePreview = false,
+  resultsPanelColumnCount = 0,
   hoveredPromptIndex,
 }: StepCardProps): React.ReactElement {
   const _typeOptions = useMemo(() => (
@@ -537,6 +540,7 @@ export function StepCard({
   const [description, setDescription] = useState(normalizeStepDescription(step));
   // const [uploadedPreviews, setUploadedPreviews] = useState<string[]>([]); // Removed, will use allUploadedMediaFiles directly
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const shouldSplitTopControlRows = hidePreview && resultsPanelColumnCount === 3;
   const [previewIndex, setPreviewIndex] = useState(0);
   const [previewGroupKey, setPreviewGroupKey] = useState<string | null>(null);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
@@ -2450,7 +2454,7 @@ export function StepCard({
                           dense={isVideoLipsyncStep}
                         />
                       </div>
-                      {aspectRatioOptions.length > 0 && (
+                      {!shouldSplitTopControlRows && aspectRatioOptions.length > 0 && (
                         <div className="shrink-0" style={{ width: '5.5rem' }}>
                           <RichSelect
                           id={`aspect-ratio-${step.id}`}
@@ -2462,7 +2466,7 @@ export function StepCard({
                         />
                         </div>
                       )}
-                      {durationParam && durationOptions.length > 0 && (
+                      {!shouldSplitTopControlRows && durationParam && durationOptions.length > 0 && (
                         <div className="shrink-0" style={{ width: '5rem' }}>
                           <RichSelect
                           id={`duration-${step.id}`}
@@ -2474,7 +2478,7 @@ export function StepCard({
                         />
                         </div>
                       )}
-                      {resolutionParam && resolutionOptions.length > 0 && (
+                      {!shouldSplitTopControlRows && resolutionParam && resolutionOptions.length > 0 && (
                         <div className="shrink-0" style={{ width: resolutionControlWidth }}>
                           <RichSelect
                           id={`resolution-${step.id}`}
@@ -2486,7 +2490,7 @@ export function StepCard({
                         />
                         </div>
                       )}
-                      {resolutionParam && resolutionOptions.length === 0 && selectedResolutionValue && (
+                      {!shouldSplitTopControlRows && resolutionParam && resolutionOptions.length === 0 && selectedResolutionValue && (
                         <div className="shrink-0" style={{ width: resolutionControlWidth }}>
                           <input
                             id={`resolution-${step.id}`}
@@ -2499,7 +2503,7 @@ export function StepCard({
                           />
                         </div>
                       )}
-                      {outputQualityParam && outputQualityOptions.length > 0 && selectedOutputQualityValue && (
+                      {!shouldSplitTopControlRows && outputQualityParam && outputQualityOptions.length > 0 && selectedOutputQualityValue && (
                         <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
                           <RichSelect
                           id={`output-quality-${step.id}`}
@@ -2511,7 +2515,7 @@ export function StepCard({
                         />
                         </div>
                       )}
-                      {outputQualityParam && outputQualityOptions.length === 0 && selectedOutputQualityValue && (
+                      {!shouldSplitTopControlRows && outputQualityParam && outputQualityOptions.length === 0 && selectedOutputQualityValue && (
                         <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
                           <input
                             id={`output-quality-${step.id}`}
@@ -2521,12 +2525,12 @@ export function StepCard({
                             max={typeof (outputQualityParam as any)?.maximum === 'number' ? (outputQualityParam as any).maximum : undefined}
                             onChange={(e) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), e.target.value)}
                             placeholder="Quality"
-                            className="h-[60px] w-full rounded-2xl px-3 text-sm focus:outline-none focus:ring-violet-400/60"
+                            className="h-[50px] w-full rounded-2xl px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
                             style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
                           />
                         </div>
                       )}
-                      {shouldShowAdvancedButton && (
+                      {!shouldSplitTopControlRows && shouldShowAdvancedButton && (
                         <button
                           type="button"
                           onClick={() => setIsAdvancedOpen(true)}
@@ -2540,6 +2544,191 @@ export function StepCard({
                     </div>
                   </div>
                 </div>
+                {shouldSplitTopControlRows && (aspectRatioOptions.length > 0 || (durationParam && durationOptions.length > 0) || (resolutionParam && (resolutionOptions.length > 0 || selectedResolutionValue)) || (outputQualityParam && selectedOutputQualityValue) || shouldShowAdvancedButton) && (
+                  shouldSplitTopControlRows ? (
+                  <div className="flex flex-wrap items-stretch gap-2">
+                    {aspectRatioOptions.length > 0 && (
+                      <div className="flex-1 min-w-[5.5rem]">
+                        <RichSelect
+                        id={`aspect-ratio-${step.id}`}
+                        value={selectedAspectRatioValue}
+                        onChange={(nextValue) => onInputChange('aspect_ratio', nextValue)}
+                        options={aspectRatioDropdownOptions}
+                        placeholder="Aspect ratio"
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {durationParam && durationOptions.length > 0 && (
+                      <div className="flex-1 min-w-[5rem]">
+                        <RichSelect
+                        id={`duration-${step.id}`}
+                        value={selectedDurationValue}
+                        onChange={(nextValue) => onInputChange(String((durationParam as any).key || 'duration'), nextValue)}
+                        options={durationDropdownOptions}
+                        placeholder="Duration"
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {resolutionParam && resolutionOptions.length > 0 && (
+                      <div className="flex-1" style={{ minWidth: resolutionControlWidth }}>
+                        <RichSelect
+                        id={`resolution-${step.id}`}
+                        value={selectedResolutionValue}
+                        onChange={(nextValue) => onInputChange(String((resolutionParam as any).key || 'resolution'), nextValue)}
+                        options={resolutionDropdownOptions}
+                        placeholder={resolutionControlTitle}
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {resolutionParam && resolutionOptions.length === 0 && selectedResolutionValue && (
+                      <div className="flex-1" style={{ minWidth: resolutionControlWidth }}>
+                        <input
+                          id={`resolution-${step.id}`}
+                          type="text"
+                          value={selectedResolutionValue}
+                          onChange={(e) => onInputChange(String((resolutionParam as any).key || 'resolution'), e.target.value)}
+                          placeholder={resolutionControlTitle}
+                          className="w-full min-h-[50px] rounded-2xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
+                          style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                        />
+                      </div>
+                    )}
+                    {outputQualityParam && outputQualityOptions.length > 0 && selectedOutputQualityValue && (
+                      <div className="flex-1" style={{ minWidth: outputQualityControlWidth }}>
+                        <RichSelect
+                        id={`output-quality-${step.id}`}
+                        value={selectedOutputQualityValue}
+                        onChange={(nextValue) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), nextValue)}
+                        options={outputQualityDropdownOptions}
+                        placeholder="Quality"
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {outputQualityParam && outputQualityOptions.length === 0 && selectedOutputQualityValue && (
+                      <div className="flex-1" style={{ minWidth: outputQualityControlWidth }}>
+                        <input
+                          id={`output-quality-${step.id}`}
+                          type="number"
+                          value={selectedOutputQualityValue}
+                          min={typeof (outputQualityParam as any)?.minimum === 'number' ? (outputQualityParam as any).minimum : undefined}
+                          max={typeof (outputQualityParam as any)?.maximum === 'number' ? (outputQualityParam as any).maximum : undefined}
+                          onChange={(e) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), e.target.value)}
+                          placeholder="Quality"
+                          className="h-[50px] w-full rounded-2xl px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
+                          style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                        />
+                      </div>
+                    )}
+                    {shouldShowAdvancedButton && (
+                      <div className="flex-1 min-w-[2.75rem]">
+                        <button
+                          type="button"
+                          onClick={() => setIsAdvancedOpen(true)}
+                          className="editor-btn-secondary text-xs flex h-full min-h-[50px] w-full items-center justify-center"
+                          style={{ padding: 0, background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                          title="Advanced settings"
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  ) : (
+                  <div className="flex items-stretch gap-2 min-w-0">
+                    {aspectRatioOptions.length > 0 && (
+                      <div className="shrink-0" style={{ width: '5.5rem' }}>
+                        <RichSelect
+                        id={`aspect-ratio-${step.id}`}
+                        value={selectedAspectRatioValue}
+                        onChange={(nextValue) => onInputChange('aspect_ratio', nextValue)}
+                        options={aspectRatioDropdownOptions}
+                        placeholder="Aspect ratio"
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {durationParam && durationOptions.length > 0 && (
+                      <div className="flex-1 min-w-[5rem]">
+                        <RichSelect
+                        id={`duration-${step.id}`}
+                        value={selectedDurationValue}
+                        onChange={(nextValue) => onInputChange(String((durationParam as any).key || 'duration'), nextValue)}
+                        options={durationDropdownOptions}
+                        placeholder="Duration"
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {resolutionParam && resolutionOptions.length > 0 && (
+                      <div className="flex-1" style={{ minWidth: resolutionControlWidth }}>
+                        <RichSelect
+                        id={`resolution-${step.id}`}
+                        value={selectedResolutionValue}
+                        onChange={(nextValue) => onInputChange(String((resolutionParam as any).key || 'resolution'), nextValue)}
+                        options={resolutionDropdownOptions}
+                        placeholder={resolutionControlTitle}
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {resolutionParam && resolutionOptions.length === 0 && selectedResolutionValue && (
+                      <div className="flex-1" style={{ minWidth: resolutionControlWidth }}>
+                        <input
+                          id={`resolution-${step.id}`}
+                          type="text"
+                          value={selectedResolutionValue}
+                          onChange={(e) => onInputChange(String((resolutionParam as any).key || 'resolution'), e.target.value)}
+                          placeholder={resolutionControlTitle}
+                          className="w-full min-h-[50px] rounded-2xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
+                          style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                        />
+                      </div>
+                    )}
+                    {outputQualityParam && outputQualityOptions.length > 0 && selectedOutputQualityValue && (
+                      <div className="flex-1" style={{ minWidth: outputQualityControlWidth }}>
+                        <RichSelect
+                        id={`output-quality-${step.id}`}
+                        value={selectedOutputQualityValue}
+                        onChange={(nextValue) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), nextValue)}
+                        options={outputQualityDropdownOptions}
+                        placeholder="Quality"
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {outputQualityParam && outputQualityOptions.length === 0 && selectedOutputQualityValue && (
+                      <div className="flex-1" style={{ minWidth: outputQualityControlWidth }}>
+                        <input
+                          id={`output-quality-${step.id}`}
+                          type="number"
+                          value={selectedOutputQualityValue}
+                          min={typeof (outputQualityParam as any)?.minimum === 'number' ? (outputQualityParam as any).minimum : undefined}
+                          max={typeof (outputQualityParam as any)?.maximum === 'number' ? (outputQualityParam as any).maximum : undefined}
+                          onChange={(e) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), e.target.value)}
+                          placeholder="Quality"
+                          className="h-[50px] w-full rounded-2xl px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
+                          style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                        />
+                      </div>
+                    )}
+                    {shouldShowAdvancedButton && (
+                      <button
+                        type="button"
+                        onClick={() => setIsAdvancedOpen(true)}
+                        className="editor-btn-secondary text-xs shrink-0 flex items-center justify-center"
+                        style={{ width: '2.75rem', padding: 0, background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                        title="Advanced settings"
+                      >
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+                      </button>
+                    )}
+                  </div>
+                  )
+                )}
               </div>
               {!isVideoLipsyncStep && wantsPrompt && promptParamKeys.length > 0 && (
                 <div className="space-y-4 mt-4">
@@ -2760,15 +2949,24 @@ export function StepCard({
                                     key={idx}
                                     className="rounded-lg transition-all duration-200"
                                     style={{
-                                      background: isExcluded ? 'var(--editor-bg-secondary)' : 'var(--editor-bg-tertiary)',
+                                      background: isHighlighted
+                                        ? 'var(--editor-accent-subtle)'
+                                        : isExcluded
+                                          ? 'var(--editor-bg-secondary)'
+                                          : 'var(--editor-bg-tertiary)',
                                       opacity: isExcluded ? 0.7 : 1,
+                                      boxShadow: isHighlighted ? '0 0 0 1px rgba(167, 139, 250, 0.35), 0 0 0 4px rgba(167, 139, 250, 0.12)' : 'none',
+                                      transform: isHighlighted ? 'translateY(-1px)' : 'translateY(0)',
                                     }}
                                   >
                                     {/* Header with number badge and control buttons */}
                                     <div className="flex items-center justify-between px-3 pt-2 pb-1">
                                       <span
                                         className="flex-shrink-0 w-6 h-6 flex items-center justify-center rounded-full text-xs font-medium"
-                                        style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-muted)' }}
+                                        style={{
+                                          background: isHighlighted ? 'var(--editor-text-primary)' : 'var(--editor-bg-secondary)',
+                                          color: isHighlighted ? 'var(--editor-bg-primary)' : 'var(--editor-text-muted)',
+                                        }}
                                       >
                                         {idx + 1}
                                       </span>
@@ -3309,7 +3507,7 @@ export function StepCard({
                           dense={isVideoLipsyncStep}
                         />
                       </div>
-                      {aspectRatioOptions.length > 0 && (
+                      {!shouldSplitTopControlRows && aspectRatioOptions.length > 0 && (
                         <div className="shrink-0" style={{ width: '5.5rem' }}>
                           <RichSelect
                           id={`aspect-ratio-${step.id}`}
@@ -3321,7 +3519,7 @@ export function StepCard({
                         />
                         </div>
                       )}
-                      {durationParam && durationOptions.length > 0 && (
+                      {!shouldSplitTopControlRows && durationParam && durationOptions.length > 0 && (
                         <div className="shrink-0" style={{ width: '5rem' }}>
                           <RichSelect
                           id={`duration-${step.id}`}
@@ -3333,7 +3531,7 @@ export function StepCard({
                         />
                         </div>
                       )}
-                      {resolutionParam && resolutionOptions.length > 0 && (
+                      {!shouldSplitTopControlRows && resolutionParam && resolutionOptions.length > 0 && (
                         <div className="shrink-0" style={{ width: resolutionControlWidth }}>
                           <RichSelect
                           id={`resolution-${step.id}`}
@@ -3345,7 +3543,7 @@ export function StepCard({
                         />
                         </div>
                       )}
-                      {resolutionParam && resolutionOptions.length === 0 && selectedResolutionValue && (
+                      {!shouldSplitTopControlRows && resolutionParam && resolutionOptions.length === 0 && selectedResolutionValue && (
                         <div className="shrink-0" style={{ width: resolutionControlWidth }}>
                           <input
                             id={`resolution-${step.id}`}
@@ -3358,7 +3556,7 @@ export function StepCard({
                           />
                         </div>
                       )}
-                      {outputQualityParam && outputQualityOptions.length > 0 && selectedOutputQualityValue && (
+                      {!shouldSplitTopControlRows && outputQualityParam && outputQualityOptions.length > 0 && selectedOutputQualityValue && (
                         <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
                           <RichSelect
                           id={`output-quality-${step.id}`}
@@ -3370,7 +3568,7 @@ export function StepCard({
                         />
                         </div>
                       )}
-                      {outputQualityParam && outputQualityOptions.length === 0 && selectedOutputQualityValue && (
+                      {!shouldSplitTopControlRows && outputQualityParam && outputQualityOptions.length === 0 && selectedOutputQualityValue && (
                         <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
                           <input
                             id={`output-quality-${step.id}`}
@@ -3385,7 +3583,7 @@ export function StepCard({
                           />
                         </div>
                       )}
-                      {shouldShowAdvancedButton && (
+                      {!shouldSplitTopControlRows && shouldShowAdvancedButton && (
                         <button
                           type="button"
                           onClick={() => setIsAdvancedOpen(true)}
@@ -3399,6 +3597,99 @@ export function StepCard({
                     </div>
                   </div>
                 </div>
+                {shouldSplitTopControlRows && (aspectRatioOptions.length > 0 || (durationParam && durationOptions.length > 0) || (resolutionParam && (resolutionOptions.length > 0 || selectedResolutionValue)) || (outputQualityParam && selectedOutputQualityValue) || shouldShowAdvancedButton) && (
+                  <div className="flex flex-wrap items-stretch gap-2">
+                    {aspectRatioOptions.length > 0 && (
+                      <div className="flex-1 min-w-[5.5rem]">
+                        <RichSelect
+                        id={`aspect-ratio-${step.id}`}
+                        value={selectedAspectRatioValue}
+                        onChange={(nextValue) => onInputChange('aspect_ratio', nextValue)}
+                        options={aspectRatioDropdownOptions}
+                        placeholder="Aspect ratio"
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {durationParam && durationOptions.length > 0 && (
+                      <div className="shrink-0" style={{ width: '5rem' }}>
+                        <RichSelect
+                        id={`duration-${step.id}`}
+                        value={selectedDurationValue}
+                        onChange={(nextValue) => onInputChange(String((durationParam as any).key || 'duration'), nextValue)}
+                        options={durationDropdownOptions}
+                        placeholder="Duration"
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {resolutionParam && resolutionOptions.length > 0 && (
+                      <div className="shrink-0" style={{ width: resolutionControlWidth }}>
+                        <RichSelect
+                        id={`resolution-${step.id}`}
+                        value={selectedResolutionValue}
+                        onChange={(nextValue) => onInputChange(String((resolutionParam as any).key || 'resolution'), nextValue)}
+                        options={resolutionDropdownOptions}
+                        placeholder={resolutionControlTitle}
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {resolutionParam && resolutionOptions.length === 0 && selectedResolutionValue && (
+                      <div className="shrink-0" style={{ width: resolutionControlWidth }}>
+                        <input
+                          id={`resolution-${step.id}`}
+                          type="text"
+                          value={selectedResolutionValue}
+                          onChange={(e) => onInputChange(String((resolutionParam as any).key || 'resolution'), e.target.value)}
+                          placeholder={resolutionControlTitle}
+                          className="w-full min-h-[50px] rounded-2xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
+                          style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                        />
+                      </div>
+                    )}
+                    {outputQualityParam && outputQualityOptions.length > 0 && selectedOutputQualityValue && (
+                      <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
+                        <RichSelect
+                        id={`output-quality-${step.id}`}
+                        value={selectedOutputQualityValue}
+                        onChange={(nextValue) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), nextValue)}
+                        options={outputQualityDropdownOptions}
+                        placeholder="Quality"
+                        dense={true}
+                      />
+                      </div>
+                    )}
+                    {outputQualityParam && outputQualityOptions.length === 0 && selectedOutputQualityValue && (
+                      <div className="shrink-0" style={{ width: outputQualityControlWidth }}>
+                        <input
+                          id={`output-quality-${step.id}`}
+                          type="number"
+                          value={selectedOutputQualityValue}
+                          min={typeof (outputQualityParam as any)?.minimum === 'number' ? (outputQualityParam as any).minimum : undefined}
+                          max={typeof (outputQualityParam as any)?.maximum === 'number' ? (outputQualityParam as any).maximum : undefined}
+                          onChange={(e) => onInputChange(String((outputQualityParam as any).key || 'output_quality'), e.target.value)}
+                          placeholder="Quality"
+                          className="h-[50px] w-full rounded-2xl px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-400/60"
+                          style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                        />
+                      </div>
+                    )}
+                    {shouldShowAdvancedButton && (
+                      <div className="flex-1 min-w-[2.75rem]">
+                        <button
+                          type="button"
+                          onClick={() => setIsAdvancedOpen(true)}
+                          className="editor-btn-secondary text-xs flex h-full min-h-[50px] w-full items-center justify-center"
+                          style={{ padding: 0, background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}
+                          title="Advanced settings"
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div>
                   <label htmlFor={`prompt-${step.id}`} className="editor-label">Prompt</label>
                   <textarea

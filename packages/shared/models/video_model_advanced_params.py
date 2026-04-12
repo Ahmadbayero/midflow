@@ -1807,19 +1807,24 @@ ATLASCLOUD_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
         {
             "key": "character_orientation",
             "type": "string",
-            "description": "The duration of the generated media in seconds.",
+            "description": (
+                "Generate the orientation of the characters in the video. "
+                "'image': orientation matches the reference image. "
+                "'video': orientation matches the reference video."
+            ),
             "enum": ["image", "video"],
+            "default": "image",
         },
         {
             "key": "keep_original_sound",
             "type": "boolean",
-            "description": "Whether to retain the original video sound",
+            "description": "Whether to keep the original sound of the video.",
             "default": True,
         },
     ],
 
-    # atlascloud/sedeo-2.0 (AtlasCloud)
-    "atlascloud/sedeo-2.0": [
+    # bytedance/seedance-2.0 (AtlasCloud)
+    "bytedance/seedance-2.0": [
         {
             "key": "duration",
             "type": "integer",
@@ -1859,15 +1864,21 @@ ATLASCLOUD_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "description": "Enable AtlasCloud web search enhancement for text-to-video only.",
             "default": False,
         },
+        {
+            "key": "return_last_frame",
+            "type": "boolean",
+            "description": "Whether to return the last frame as a separate image.",
+            "default": False,
+        },
     ],
 
-    # atlascloud/sedeo-2.0-fast (AtlasCloud)
-    "atlascloud/sedeo-2.0-fast": [
+    # bytedance/seedance-2.0-fast (AtlasCloud)
+    "bytedance/seedance-2.0-fast": [
         {
             "key": "duration",
             "type": "integer",
             "description": "The duration of the generated media in seconds.",
-            "enum": [-1, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+            "enum": [-1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             "default": 5,
         },
         {
@@ -1897,9 +1908,9 @@ ATLASCLOUD_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "default": False,
         },
         {
-            "key": "draft_mode",
+            "key": "return_last_frame",
             "type": "boolean",
-            "description": "Enable lower-quality draft generation for preview workflows.",
+            "description": "Whether to return the last frame as a separate image.",
             "default": False,
         },
     ],
@@ -2087,12 +2098,14 @@ def get_video_model_advanced_params(provider_id: str, model_id: str) -> List[Dic
             return REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS.get(base, [])
         if provider_id == "atlascloud":
             base = {
-                "bytedance/seedance-2.0": "atlascloud/sedeo-2.0",
-                "bytedance/seedance-2.0/text-to-video": "atlascloud/sedeo-2.0",
-                "bytedance/seedance-2.0/image-to-video": "atlascloud/sedeo-2.0",
-                "bytedance/seedance-2.0-fast": "atlascloud/sedeo-2.0-fast",
-                "bytedance/seedance-2.0-fast/text-to-video": "atlascloud/sedeo-2.0-fast",
-                "bytedance/seedance-2.0-fast/image-to-video": "atlascloud/sedeo-2.0-fast",
+                "atlascloud/sedeo-2.0": "bytedance/seedance-2.0",
+                "bytedance/seedance-2.0/text-to-video": "bytedance/seedance-2.0",
+                "bytedance/seedance-2.0/image-to-video": "bytedance/seedance-2.0",
+                "bytedance/seedance-2.0/reference-to-video": "bytedance/seedance-2.0",
+                "atlascloud/sedeo-2.0-fast": "bytedance/seedance-2.0-fast",
+                "bytedance/seedance-2.0-fast/text-to-video": "bytedance/seedance-2.0-fast",
+                "bytedance/seedance-2.0-fast/image-to-video": "bytedance/seedance-2.0-fast",
+                "bytedance/seedance-2.0-fast/reference-to-video": "bytedance/seedance-2.0-fast",
             }.get(base, base)
             return ATLASCLOUD_VIDEO_MODEL_ADVANCED_PARAMS.get(base, [])
     except Exception:

@@ -398,6 +398,116 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
         },
     ],
 
+    "bytedance/seedance-2.0": [
+        {
+            "key": "seed",
+            "type": "integer",
+            "description": "Random seed. Set for reproducible generation.",
+        },
+        {
+            "key": "duration",
+            "type": "integer",
+            "description": "Video duration in seconds. Set to -1 for intelligent duration.",
+            "enum": [-1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            "default": 5,
+        },
+        {
+            "key": "resolution",
+            "type": "string",
+            "description": "Video resolution.",
+            "enum": ["480p", "720p"],
+            "default": "720p",
+        },
+        {
+            "key": "aspect_ratio",
+            "type": "string",
+            "description": "Video aspect ratio.",
+            "enum": ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"],
+            "default": "16:9",
+        },
+        {
+            "key": "generate_audio",
+            "type": "boolean",
+            "description": "Generate synchronized audio with the video.",
+            "default": True,
+        },
+        {
+            "key": "last_frame_image",
+            "type": "string",
+            "description": "Optional last frame image. Requires a first frame image and cannot be combined with reference images.",
+        },
+        {
+            "key": "reference_images",
+            "type": "array",
+            "description": "Reference images for consistency, style guidance, and composition. Cannot be combined with first/last frame images.",
+        },
+        {
+            "key": "reference_videos",
+            "type": "array",
+            "description": "Reference videos for motion transfer, style reference, and editing.",
+        },
+        {
+            "key": "reference_audios",
+            "type": "array",
+            "description": "Reference audio files for audio-driven generation and lip-sync.",
+        },
+    ],
+
+    "bytedance/seedance-2.0-fast": [
+        {
+            "key": "seed",
+            "type": "integer",
+            "description": "Random seed. Set for reproducible generation.",
+        },
+        {
+            "key": "duration",
+            "type": "integer",
+            "description": "Video duration in seconds. Set to -1 for intelligent duration.",
+            "enum": [-1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            "default": 5,
+        },
+        {
+            "key": "resolution",
+            "type": "string",
+            "description": "Video resolution.",
+            "enum": ["480p", "720p"],
+            "default": "720p",
+        },
+        {
+            "key": "aspect_ratio",
+            "type": "string",
+            "description": "Video aspect ratio.",
+            "enum": ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"],
+            "default": "16:9",
+        },
+        {
+            "key": "generate_audio",
+            "type": "boolean",
+            "description": "Generate synchronized audio with the video.",
+            "default": True,
+        },
+        {
+            "key": "last_frame_image",
+            "type": "string",
+            "description": "Optional last frame image. Requires a first frame image and cannot be combined with reference images.",
+        },
+        {
+            "key": "reference_images",
+            "type": "array",
+            "description": "Reference images for consistency, style guidance, and composition. Cannot be combined with first/last frame images.",
+        },
+        {
+            "key": "reference_videos",
+            "type": "array",
+            "description": "Reference videos for motion transfer, style reference, and editing.",
+        },
+        {
+            "key": "reference_audios",
+            "type": "array",
+            "description": "Reference audio files for audio-driven generation and lip-sync.",
+        },
+    ],
+
     # bytedance/seedance-1-pro-fast (Replicate)
     "bytedance/seedance-1-pro-fast": [
         {

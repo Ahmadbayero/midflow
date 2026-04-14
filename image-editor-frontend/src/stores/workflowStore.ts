@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { Step, WorkflowRequestPayload } from '../types/workflow';
 import { UploadedMediaFile } from '../types/media'; // Use UploadedMediaFile from types/media
 import { generateWorkflow } from '../services/workflowService';
+import { normalizeWorkflowSteps } from '@/lib/workflowStepPresentation';
 
 // Node status enum for PlanV2 graph execution
 export type NodeStatus = 'idle' | 'running' | 'success' | 'error' | 'skipped';
@@ -100,8 +101,9 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
   addRefinementRequest: (request) => set((state) => ({ refinementRequests: request?.trim() ? [...state.refinementRequests, request] : state.refinementRequests })),
   clearRefinementRequests: () => set({ refinementRequests: [] }),
   setSteps: (steps) => set((state) => {
+    const normalizedSteps = normalizeWorkflowSteps(steps || []);
     const nextValues: Record<string, Record<string, any>> = { ...(state.stepInputValues || {}) };
-    (steps || []).forEach(step => {
+    normalizedSteps.forEach(step => {
       const cur = { ...(nextValues[step.id] || {}) };
       if (Array.isArray(step.required_parameters) && step.required_parameters.length > 0) {
         step.required_parameters.forEach(param => {
@@ -121,7 +123,7 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
       }
       nextValues[step.id] = cur;
     });
-    return { steps, stepInputValues: nextValues, hasUnsavedChanges: true } as any;
+    return { steps: normalizedSteps, stepInputValues: nextValues, hasUnsavedChanges: true } as any;
   }),
   setError: (error) => {
     set({ error });
@@ -136,9 +138,10 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
   },
   clearWorkflow: () => set({ ...initialState }),
   loadInitialWorkflow: (data) => {
+    const normalizedSteps = normalizeWorkflowSteps(data.steps || []);
     // loadInitialWorkflow resets stepUploadedMediaFiles to ensure clean state
     const initialInputValues: Record<string, Record<string, any>> = {};
-    data.steps.forEach(step => {
+    normalizedSteps.forEach(step => {
       initialInputValues[step.id] = initialInputValues[step.id] || {};
       if (Array.isArray(step.required_parameters) && step.required_parameters.length > 0) {
         step.required_parameters.forEach(param => {
@@ -159,13 +162,13 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
     if (data.options && data.options.preserveMediaAndSelections) {
       // For persisted workflows loaded from the backend, keep media and selections as-is.
       // Heavy mask data has already been pruned on the server.
-      cleanedSteps = data.steps;
+      cleanedSteps = normalizedSteps;
     } else {
       // Clean up stale selections from loaded steps (selections with mediaIds from previous sessions)
       // Since stepUploadedMediaFiles is being cleared, any existing selections are stale
-      cleanedSteps = data.steps.map(step => {
+      cleanedSteps = normalizedSteps.map(step => {
         // Start with a copy and clear any generated media from previous runs
-        let s: any = { ...step };
+        const s: any = { ...step };
         if (Array.isArray(s.media) && s.media.length > 0) {
           s.media = [];
         }
@@ -230,9 +233,11 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
         throw new Error('No workflow steps were generated.');
       }
 
+      const normalizedSteps = normalizeWorkflowSteps(response.steps || []);
+
       // Initialize stepInputValues for the new workflow
       const initialStepInputValues: Record<string, Record<string, any>> = {};
-      response.steps.forEach(step => {
+      normalizedSteps.forEach(step => {
         initialStepInputValues[step.id] = initialStepInputValues[step.id] || {};
         if (Array.isArray(step.required_parameters) && step.required_parameters.length > 0) {
           step.required_parameters.forEach(param => {
@@ -253,7 +258,7 @@ export const useWorkflowStore = create<WorkflowState & WorkflowActions>((set, ge
       set({
         workflowId: response.workflow_id,
         workflowName: response.workflow_name,
-        steps: response.steps,
+        steps: normalizedSteps,
         initialRequest: request, // Update initialRequest to the one that generated these steps
         currentRequest: request, // Reset currentRequest to reflect the new plan's origin
         isLoading: false,

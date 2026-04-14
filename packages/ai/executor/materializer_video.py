@@ -357,33 +357,48 @@ def build_video_style_items_agg(
             if isinstance(p_txt, str) and p_txt:
                 it_vs["prompt"] = p_txt
 
-            explicit_init_set = False
+            explicit_conditioning_set = False
 
-            # Honor explicit image indexing when present.
             fi = clip.get("first_image_index")
             if isinstance(fi, int) and 0 <= fi < len(image_uris_vs):
                 it_vs["init_image_uri"] = image_uris_vs[fi]
-                explicit_init_set = True
+                explicit_conditioning_set = True
 
-            # Style type B may encode per-clip source images via image_indices.
-            if not explicit_init_set and st_vs == "B":
+            if st_vs == "A":
+                li = clip.get("last_image_index")
+                if isinstance(li, int) and 0 <= li < len(image_uris_vs):
+                    it_vs["end_image_uri"] = image_uris_vs[li]
+                    explicit_conditioning_set = True
+
+                refs = clip.get("reference_image_indices") or []
+                ref_uris: List[str] = []
+                if isinstance(refs, list):
+                    for r_i in refs:
+                        if isinstance(r_i, int) and 0 <= r_i < len(image_uris_vs):
+                            ref_uris.append(image_uris_vs[r_i])
+                if ref_uris:
+                    it_vs["ref_image_uris"] = ref_uris
+                    explicit_conditioning_set = True
+
+                if video_uris_vs:
+                    it_vs["reference_video_uri"] = video_uris_vs[0]
+                    explicit_conditioning_set = True
+
+            if not explicit_conditioning_set and st_vs == "B":
                 img_indices = clip.get("image_indices") or []
                 if isinstance(img_indices, list) and img_indices:
                     first_idx = img_indices[0]
                     if isinstance(first_idx, int) and 0 <= first_idx < len(image_uris_vs):
                         it_vs["init_image_uri"] = image_uris_vs[first_idx]
-                        explicit_init_set = True
+                        explicit_conditioning_set = True
 
-            if not explicit_init_set:
+            if not explicit_conditioning_set:
                 if idx_vs == 0:
-                    # First clip can start from the provided image, or (when
-                    # no image exists) from text-only generation.
                     if image_uris_vs:
                         it_vs["init_image_uri"] = image_uris_vs[0]
                     else:
                         it_vs["text_only"] = True
                 else:
-                    # Chain from the previous generated clip keyframe.
                     it_vs["init_from_prev"] = True
 
             items_tmp.append(it_vs)

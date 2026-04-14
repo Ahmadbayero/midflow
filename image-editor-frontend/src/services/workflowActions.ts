@@ -396,11 +396,20 @@ function inferSpecKindForStep(step: Step, index: number, allSteps: Step[]): Work
   }
 
   if (step.component_type === 'button_action') {
+    const hasImagePromptSchema =
+      paramKeys.includes('provider_id') &&
+      paramKeys.includes('model_id') &&
+      paramKeys.includes('prompt') &&
+      step.media_type !== 'video'
     if (
       title.includes('generate image') ||
       title.includes('generate images') ||
       title.includes('create image') ||
-      title.includes('text to image')
+      title.includes('text to image') ||
+      title.includes('generate') ||
+      desc.includes('generate') ||
+      desc.includes('create') ||
+      idLower.includes('generate')
     ) {
       return 'generate'
     }
@@ -411,6 +420,9 @@ function inferSpecKindForStep(step: Step, index: number, allSteps: Step[]): Work
     if (title.includes('blend') || desc.includes('blend') || desc.includes('composite')) return 'blend'
     if (title.includes('apply styles') || title.includes('style') || desc.includes('style') || idLower.includes('style')) {
       return 'style'
+    }
+    if (hasImagePromptSchema) {
+      return 'generate'
     }
     return hasUploadBefore ? 'style' : 'generate'
   }

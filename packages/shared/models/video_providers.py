@@ -89,6 +89,24 @@ def list_providers() -> List[Dict[str, Any]]:
                         "video_style_type": "A",
                     },
                     {
+                        "id": "bytedance/seedance-2.0",
+                        "name": "Seedance 2.0 (ByteDance)",
+                        "modes": ["text_to_video", "image_to_video"],
+                        "default_for": [],
+                        "image_input": "optional",
+                        "video_style_type": "A",
+                        "type_a_multi_image_mode": "reference_images_only",
+                    },
+                    {
+                        "id": "bytedance/seedance-2.0-fast",
+                        "name": "Seedance 2.0 Fast (ByteDance)",
+                        "modes": ["text_to_video", "image_to_video"],
+                        "default_for": [],
+                        "image_input": "optional",
+                        "video_style_type": "A",
+                        "type_a_multi_image_mode": "reference_images_only",
+                    },
+                    {
                         "id": "bytedance/seedance-1-pro-fast",
                         "name": "Seedance 1 Pro Fast (ByteDance)",
                         "modes": ["text_to_video", "image_to_video"],
@@ -579,8 +597,43 @@ def plan_video_style_execution(
                 summary = f"Will generate {m} chained videos from prompts only."
             elif k == 1:
                 for pi in range(m):
-                    clips.append({"prompt_index": pi})
+                    clips.append(
+                        {
+                            "prompt_index": pi,
+                            "first_image_index": 0,
+                            "last_image_index": None,
+                            "reference_image_indices": [],
+                        }
+                    )
                 summary = f"Will generate {m} chained videos starting from image 1."
+            elif type_a_mode == "reference_images_only":
+                if k == 2:
+                    for pi in range(m):
+                        clips.append(
+                            {
+                                "prompt_index": pi,
+                                "first_image_index": 0,
+                                "last_image_index": 1,
+                                "reference_image_indices": [],
+                            }
+                        )
+                    summary = (
+                        f"Will generate {m} chained videos using image 1 as first frame and image 2 as last frame."
+                    )
+                else:
+                    ref_indices = list(range(k))
+                    for pi in range(m):
+                        clips.append(
+                            {
+                                "prompt_index": pi,
+                                "first_image_index": None,
+                                "last_image_index": None,
+                                "reference_image_indices": ref_indices,
+                            }
+                        )
+                    summary = (
+                        f"Will generate {m} chained videos using the selected images as reference images."
+                    )
             else:
                 # Multi-image chained prompts for Type A models that accept
                 # first/last frames. We allow either the same number of

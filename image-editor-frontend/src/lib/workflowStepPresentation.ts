@@ -97,6 +97,60 @@ const DESCRIPTION_ALIASES: Record<WorkflowDisplayStepKind, string[]> = {
   download: ['download all generated images as a batch.', 'download all generated results in one place.'],
 }
 
+const DEFAULT_REQUIRED_PARAMETERS: Partial<Record<WorkflowDisplayStepKind, Array<{ key: string; label: string; default_value?: string }>>> = {
+  analyze_video: [
+    { key: 'brand_description', label: 'Brand & Offer Description', default_value: '' },
+    { key: 'target_audience', label: 'Target Audience', default_value: '' },
+    { key: 'max_scenes', label: 'Max Scenes', default_value: '20' },
+  ],
+  generate: [
+    { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+    { key: 'model_id', label: 'Model', default_value: 'bytedance/seedream-4' },
+    { key: 'prompt', label: 'Prompt', default_value: '' },
+  ],
+  style: [
+    { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+    { key: 'model_id', label: 'Model', default_value: 'bytedance/seedream-4' },
+    { key: 'prompt', label: 'Prompt', default_value: '' },
+  ],
+  upscale: [
+    { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+    { key: 'model_id', label: 'Model', default_value: 'philz1337x/clarity-upscaler' },
+  ],
+  video_generate: [
+    { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+    { key: 'model_id', label: 'Model', default_value: 'google/veo-3.1-fast' },
+    { key: 'prompt', label: 'Prompt', default_value: '' },
+  ],
+  video_style: [
+    { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+    { key: 'model_id', label: 'Model', default_value: 'wan-video/wan-2.6-i2v' },
+    { key: 'prompt', label: 'Prompt', default_value: '' },
+  ],
+  video_character_replace: [
+    { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+    { key: 'model_id', label: 'Model', default_value: 'kwaivgi/kling-v2.6-motion-control' },
+    { key: 'prompt', label: 'Prompt', default_value: '' },
+  ],
+  video_lipsync: [
+    { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+    { key: 'model_id', label: 'Model', default_value: 'sync/lipsync-2-pro' },
+  ],
+  auto_caption: [
+    { key: 'provider_id', label: 'Provider ID', default_value: 'replicate' },
+    {
+      key: 'model_id',
+      label: 'Model ID',
+      default_value: 'shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504',
+    },
+  ],
+  tts: [
+    { key: 'voice_id', label: 'Voice ID', default_value: '' },
+    { key: 'model_id', label: 'Model ID', default_value: 'eleven_v3' },
+    { key: 'text', label: 'Script', default_value: '' },
+  ],
+}
+
 function normalizeText(value: string | null | undefined): string {
   return String(value || '')
     .replace(/\s*\(ai\)\s*$/i, '')
@@ -110,6 +164,53 @@ export function stripAiSuffix(value: string | null | undefined): string {
     .replace(/\s*\(ai\)\s*$/i, '')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+function normalizeRequiredParameters(step?: Partial<Step> | null): Step['required_parameters'] {
+  const rawParams = Array.isArray(step?.required_parameters) ? step?.required_parameters : []
+  const normalized = rawParams
+    .map((param) => {
+      if (typeof param === 'string') {
+        const key = String(param || '').trim()
+        return key ? { key, label: key, default_value: '' } : null
+      }
+      if (!param || typeof param !== 'object') return null
+      const key = String((param as any).key || '').trim()
+      if (!key) return null
+      return {
+        ...param,
+        key,
+        label: String((param as any).label || key).trim(),
+      }
+    })
+    .filter(Boolean) as Step['required_parameters']
+
+  const kind = inferWorkflowDisplayStepKind({ ...step, required_parameters: normalized })
+  const defaults = kind ? DEFAULT_REQUIRED_PARAMETERS[kind] || [] : []
+  if (!defaults.length) return normalized
+
+  const merged = normalized.map((param) => ({ ...param }))
+  defaults.forEach((fallback) => {
+    const index = merged.findIndex((param) => String(param?.key || '').trim().toLowerCase() === fallback.key)
+    if (index === -1) {
+      merged.push({ ...fallback })
+      return
+    }
+    const current = merged[index]
+    const currentLabel = String(current?.label || '').trim()
+    const currentDefault = current?.default_value
+    merged[index] = {
+      ...current,
+      key: String(current?.key || fallback.key).trim(),
+      label: currentLabel || fallback.label,
+      default_value:
+        currentDefault !== undefined && String(currentDefault).trim() !== ''
+          ? currentDefault
+          : fallback.default_value,
+    }
+  })
+
+  return merged
 }
 
 export function inferWorkflowDisplayStepKind(step?: Partial<Step> | null): WorkflowDisplayStepKind | null {
@@ -171,4 +272,24 @@ export function normalizeStepDescription(step?: Partial<Step> | null): string {
     return STEP_DESCRIPTIONS[kind]
   }
   return rawDescription
+}
+
+export function normalizeWorkflowStep(step?: Step | null): Step {
+  const next = { ...(step as Step) }
+  next.required_parameters = normalizeRequiredParameters(step)
+
+  const kind = inferWorkflowDisplayStepKind(next)
+  if (kind && ['video_generate', 'video_style', 'video_character_replace', 'video_lipsync', 'auto_caption'].includes(kind) && !next.media_type) {
+    next.media_type = 'video'
+  }
+  if (kind === 'tts' && !next.media_type) {
+    next.media_type = 'audio'
+  }
+
+  return next
+}
+
+export function normalizeWorkflowSteps(steps?: Step[] | null): Step[] {
+  if (!Array.isArray(steps)) return []
+  return steps.map((step) => normalizeWorkflowStep(step))
 }

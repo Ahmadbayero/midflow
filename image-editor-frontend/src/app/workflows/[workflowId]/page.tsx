@@ -2187,13 +2187,22 @@ export default function WorkflowPage() {
       }
 
       if (step.component_type === 'button_action') {
+        const hasImagePromptSchema =
+          paramKeys.includes('provider_id') &&
+          paramKeys.includes('model_id') &&
+          paramKeys.includes('prompt') &&
+          step.media_type !== 'video';
         const looksLikeGenerate =
           title.includes('generate image') ||
           title.includes('generate images') ||
           title.includes('create image') ||
-          title.includes('text to image');
+          title.includes('text to image') ||
+          title.includes('generate') ||
+          desc.includes('generate') ||
+          desc.includes('create') ||
+          idLower.includes('generate');
 
-        if (looksLikeGenerate) {
+        if (looksLikeGenerate || (hasImagePromptSchema && idLower.includes('generate'))) {
           return 'generate';
         }
 
@@ -2216,6 +2225,10 @@ export default function WorkflowPage() {
 
         if (looksLikeStyle) {
           return 'style';
+        }
+
+        if (hasImagePromptSchema && !looksLikeStyle) {
+          return 'generate';
         }
 
         return hasUploadBefore ? 'style' : 'generate';

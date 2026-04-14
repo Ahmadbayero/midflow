@@ -1660,6 +1660,7 @@ def generate_image_to_video_result(
     is_kling_v3_omni = base_model == "kwaivgi/kling-v3-omni-video"
     is_hailuo02_family = base_model in {"minimax/hailuo-02", "minimax/hailuo-02-fast"}
     is_seedance15_pro = base_model == "bytedance/seedance-1.5-pro"
+    is_seedance20_family = base_model in {"bytedance/seedance-2.0", "bytedance/seedance-2.0-fast"}
     is_wan_26_i2v = base_model == "wan-video/wan-2.6-i2v"
     inputs: Dict[str, Any] = {}
 
@@ -1758,6 +1759,20 @@ def generate_image_to_video_result(
             second = None
             extra_files = img_files[1:]
 
+        def _assign_primary_image_input() -> None:
+            img_spec = _select_image_field(props) if props else None
+            if img_spec and isinstance(img_spec, dict):
+                name = img_spec.get("name")
+                if name:
+                    inputs[name] = primary
+                else:
+                    inputs["image"] = primary
+            else:
+                inputs["image"] = primary
+                inputs["input_image"] = primary
+                inputs["prompt_image"] = primary
+                inputs["input_reference"] = primary
+
         # Schema-driven image mapping when possible
         if props:
             # Veo 3.1 base model: special handling for reference_images.
@@ -1848,6 +1863,24 @@ def generate_image_to_video_result(
                     except Exception:
                         pass
 
+            elif is_seedance20_family:
+                num_imgs = len(img_files)
+                if num_imgs <= 1:
+                    _assign_primary_image_input()
+                elif num_imgs == 2 and second is not None:
+                    _assign_primary_image_input()
+                    inputs["last_frame_image"] = second
+                else:
+                    if "reference_images" in props:
+                        try:
+                            inputs["reference_images"] = img_files[:9]
+                        except Exception:
+                            pass
+                    else:
+                        _assign_primary_image_input()
+                        if second is not None:
+                            inputs["last_frame_image"] = second
+
             elif is_seedance15_pro and second is not None:
                 img_spec = _select_image_field(props)
                 if img_spec and isinstance(img_spec, dict):
@@ -1928,6 +1961,17 @@ def generate_image_to_video_result(
                     except Exception:
                         pass
 
+            elif is_seedance20_family:
+                inputs["image"] = primary
+                if second is not None:
+                    inputs["last_frame_image"] = second
+                elif extra_files:
+                    try:
+                        inputs.pop("image", None)
+                        inputs["reference_images"] = img_files[:9]
+                    except Exception:
+                        inputs["image"] = primary
+
             elif is_seedance15_pro:
                 inputs["image"] = primary
                 if second is not None:
@@ -1978,13 +2022,22 @@ def generate_image_to_video_result(
             if isinstance(reference_video_path, str) and (
                 reference_video_path.startswith("http://") or reference_video_path.startswith("https://")
             ):
-                inputs["reference_video"] = reference_video_path
+                if is_seedance20_family:
+                    inputs["reference_videos"] = [reference_video_path]
+                else:
+                    inputs["reference_video"] = reference_video_path
             else:
                 try:
                     ref_vid_f = open(reference_video_path, "rb")
-                    inputs["reference_video"] = ref_vid_f
+                    if is_seedance20_family:
+                        inputs["reference_videos"] = [ref_vid_f]
+                    else:
+                        inputs["reference_video"] = ref_vid_f
                 except Exception:
-                    inputs["reference_video"] = reference_video_path
+                    if is_seedance20_family:
+                        inputs["reference_videos"] = [reference_video_path]
+                    else:
+                        inputs["reference_video"] = reference_video_path
 
         out = _replicate_run_with_retries(model_ref, inputs)
     finally:

@@ -53,6 +53,8 @@ _MODEL_COST_USD: Dict[ProviderModelKey, float] = {
 
     # Replicate video models (per second)
     ("replicate", "bytedance/seedance-1.5-pro"): 0.12,
+    ("replicate", "bytedance/seedance-2.0"): 0.12,
+    ("replicate", "bytedance/seedance-2.0-fast"): 0.12,
     ("replicate", "google/veo-3.1"): 0.40,
     ("replicate", "google/veo-3.1-fast"): 0.40,
     ("replicate", "wan-video/wan-2.6-t2v"): 0.15,
@@ -142,6 +144,8 @@ _MODEL_CREDITS_PER_UNIT: Dict[ProviderModelKey, int] = {
 
     # All configured video models are billed at 8 credits per second
     ("replicate", "bytedance/seedance-1.5-pro"): 4,
+    ("replicate", "bytedance/seedance-2.0"): 8,
+    ("replicate", "bytedance/seedance-2.0-fast"): 8,
     ("replicate", "google/veo-3.1"): 8,
     ("replicate", "google/veo-3.1-fast"): 8,
     ("replicate", "wan-video/wan-2.6-t2v"): 4,
@@ -165,10 +169,10 @@ _MODEL_CREDITS_PER_UNIT: Dict[ProviderModelKey, int] = {
     ("replicate", "shreejalmaharjan-27/tiktok-short-captions"): 4,
     ("atlascloud", "bytedance/seedance-v1.5-pro/text-to-video"): 8,
     ("atlascloud", "bytedance/seedance-v1.5-pro/image-to-video"): 8,
-    ("atlascloud", "bytedance/seedance-2.0"): 10,
-    ("atlascloud", "atlascloud/sedeo-2.0"): 10,
+    ("atlascloud", "bytedance/seedance-2.0"): 8,
+    ("atlascloud", "atlascloud/sedeo-2.0"): 8,
     ("atlascloud", "bytedance/seedance-2.0-fast"): 8,
-    ("atlascloud", "atlascloud/sedeo-2.0-fast"): 10,
+    ("atlascloud", "atlascloud/sedeo-2.0-fast"): 8,
     ("atlascloud", "alibaba/wan-2.6/text-to-video"): 4,
     ("atlascloud", "alibaba/wan-2.6/image-to-video"): 4,
     ("atlascloud", "alibaba/wan-2.6/image-to-video-flash"): 4,

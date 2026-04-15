@@ -9,6 +9,7 @@ import { Loader2, PlusCircle, Sparkles } from 'lucide-react'
 import { useAuth } from '@/context/AuthProvider'
 import { supabase } from '@/lib/supabaseClient'
 import { createWorkflowFromTask } from '@/services/workflowActions'
+import { createWorkflowShareLink } from '@/services/workflowService'
 import { resetAppState } from '@/utils/stateReset'
 import { SavedWorkflowsCard } from '@/components/dashboard/SavedWorkflowsCard'
 import { NewWorkflowDialog } from '@/components/dashboard/NewWorkflowDialog'
@@ -277,6 +278,24 @@ export default function DashboardPage() {
       return next
     })
   }, [authFetch])
+
+  const shareWorkflow = React.useCallback(async (workflowId: string) => {
+    const data = await createWorkflowShareLink(workflowId)
+    const shareUrl = typeof window !== 'undefined'
+      ? `${window.location.origin}${data.share_path}`
+      : data.share_path
+
+    if (typeof window !== 'undefined' && navigator?.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(shareUrl)
+        return
+      } catch {}
+    }
+
+    if (typeof window !== 'undefined') {
+      window.prompt('Copy this shared workflow link', shareUrl)
+    }
+  }, [])
 
   const renameWorkflow = React.useCallback(async (workflowId: string, newName: string) => {
     const res = await authFetch(`/api/workflows/${workflowId}`, {
@@ -692,6 +711,7 @@ export default function DashboardPage() {
               }}
               onDeleteWorkflow={deleteWorkflow}
               onRenameWorkflow={renameWorkflow}
+              onShareWorkflow={shareWorkflow}
             />
           </div>
 

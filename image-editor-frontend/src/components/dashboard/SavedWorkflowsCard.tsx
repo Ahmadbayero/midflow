@@ -1,7 +1,7 @@
 'use client'
 
 import React from 'react';
-import { Loader2, Play, Trash2, Pencil, Check, X } from 'lucide-react';
+import { Loader2, Play, Trash2, Pencil, Check, X, Share2 } from 'lucide-react';
 import { GlowingEffect } from '@/components/ui/glowing-effect';
 
 interface SavedWorkflow {
@@ -29,6 +29,7 @@ interface SavedWorkflowsCardProps {
   onOpenWorkflow: (workflowId: string) => void;
   onDeleteWorkflow?: (workflowId: string) => Promise<void>;
   onRenameWorkflow?: (workflowId: string, newName: string) => Promise<void>;
+  onShareWorkflow?: (workflowId: string) => Promise<void>;
 }
 
 const WORKFLOW_PREVIEW_CACHE_KEY = 'workflowPreviewCache.v1';
@@ -41,6 +42,7 @@ export function SavedWorkflowsCard({
   onOpenWorkflow,
   onDeleteWorkflow,
   onRenameWorkflow,
+  onShareWorkflow,
 }: SavedWorkflowsCardProps) {
   // Build a set of workflow IDs that have running tasks
   const runningWorkflowIds = React.useMemo(() => {
@@ -61,6 +63,8 @@ export function SavedWorkflowsCard({
   const [showAll, setShowAll] = React.useState(false);
   const [brokenPreviewById, setBrokenPreviewById] = React.useState<Record<string, Record<string, true>>>({});
   const [cachedPreviewById, setCachedPreviewById] = React.useState<Record<string, any>>({});
+  const [sharingId, setSharingId] = React.useState<string | null>(null);
+  const [sharedId, setSharedId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -127,6 +131,24 @@ export function SavedWorkflowsCard({
       setEditName('');
     } finally {
       setRenaming(false);
+    }
+  };
+
+  const handleShare = async (wfId: string) => {
+    if (!onShareWorkflow) return;
+    setSharingId(wfId);
+    try {
+      await onShareWorkflow(wfId);
+      setSharedId(wfId);
+      window.setTimeout(() => {
+        setSharedId(current => (current === wfId ? null : current));
+      }, 2500);
+    } catch (error: any) {
+      if (typeof window !== 'undefined') {
+        window.alert(error?.message || 'Failed to create share link');
+      }
+    } finally {
+      setSharingId(current => (current === wfId ? null : current));
     }
   };
   const sortedWorkflows = React.useMemo(() => {
@@ -422,6 +444,27 @@ export function SavedWorkflowsCard({
 
                 {editingId !== wf.id && (
                   <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
+                    {onShareWorkflow && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleShare(wf.id);
+                        }}
+                        disabled={sharingId === wf.id}
+                        className="p-2 rounded-lg opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity disabled:opacity-60"
+                        style={{ background: 'rgba(0,0,0,0.35)', color: 'white' }}
+                        title={sharedId === wf.id ? 'Share link copied' : 'Share'}
+                      >
+                        {sharingId === wf.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : sharedId === wf.id ? (
+                          <Check className="h-4 w-4" />
+                        ) : (
+                          <Share2 className="h-4 w-4" />
+                        )}
+                      </button>
+                    )}
                     {onRenameWorkflow && (
                       <button
                         type="button"

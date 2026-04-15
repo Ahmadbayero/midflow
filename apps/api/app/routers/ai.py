@@ -1046,7 +1046,12 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
                 "media_id": getattr(a, "media_id", None),
                 "image_uri": getattr(a, "image_uri", None),
             })
-    if not dataset_assets:
+    preserve_empty_dataset = False
+    try:
+        preserve_empty_dataset = bool((payload.run_ctx or {}).get("preserve_empty_dataset"))
+    except Exception:
+        preserve_empty_dataset = False
+    if not dataset_assets and not preserve_empty_dataset:
         try:
             workflow_id = str((payload.run_ctx or {}).get("workflow_id") or "").strip()
             if workflow_id:

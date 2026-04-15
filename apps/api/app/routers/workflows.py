@@ -3,6 +3,9 @@ import json
 import hashlib
 import logging
 import os
+import base64
+import hmac
+import time
 from urllib.parse import urlparse, unquote
 import tempfile
 import requests
@@ -252,6 +255,194 @@ def _serialize_preview_row(row: Any) -> Optional[Dict[str, Any]]:
         "src": src,
         "updated_at": row.get("updated_at") or row.get("created_at"),
     }
+
+
+def _json_clone(value: Any) -> Any:
+    try:
+        return json.loads(json.dumps(value))
+    except Exception:
+        return value
+
+
+def _workflow_share_secret() -> str:
+    for candidate in [
+        os.getenv("WORKFLOW_SHARE_SECRET"),
+        os.getenv("SUPABASE_JWT_SECRET"),
+        os.getenv("SUPABASE_SERVICE_ROLE_KEY"),
+        os.getenv("SUPABASE_KEY"),
+        os.getenv("SUPABASE_ANON_KEY"),
+        os.getenv("ADMIN_API_SECRET"),
+    ]:
+        secret = str(candidate or "").strip()
+        if secret:
+            return secret
+    raise HTTPException(status_code=500, detail="Workflow sharing is not configured")
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("utf-8").rstrip("=")
+
+
+def _b64url_decode(value: str) -> bytes:
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("Missing token segment")
+    padding = "=" * (-len(raw) % 4)
+    return base64.urlsafe_b64decode(raw + padding)
+
+
+def _create_workflow_share_token(workflow_id: str, owner_id: str) -> str:
+    payload = {
+        "v": 1,
+        "kind": "workflow_share",
+        "workflow_id": str(workflow_id or "").strip(),
+        "owner_id": str(owner_id or "").strip(),
+        "iat": int(time.time()),
+    }
+    payload_part = _b64url_encode(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    signature = hmac.new(_workflow_share_secret().encode("utf-8"), payload_part.encode("utf-8"), hashlib.sha256).digest()
+    return f"{payload_part}.{_b64url_encode(signature)}"
+
+
+def _parse_workflow_share_token(share_token: str) -> Dict[str, Any]:
+    raw = str(share_token or "").strip()
+    try:
+        payload_part, signature_part = raw.split(".", 1)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Shared workflow not found")
+    expected = hmac.new(_workflow_share_secret().encode("utf-8"), payload_part.encode("utf-8"), hashlib.sha256).digest()
+    try:
+        provided = _b64url_decode(signature_part)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Shared workflow not found")
+    if not hmac.compare_digest(expected, provided):
+        raise HTTPException(status_code=404, detail="Shared workflow not found")
+    try:
+        payload = json.loads(_b64url_decode(payload_part).decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=404, detail="Shared workflow not found")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=404, detail="Shared workflow not found")
+    if payload.get("kind") != "workflow_share" or int(payload.get("v") or 0) != 1:
+        raise HTTPException(status_code=404, detail="Shared workflow not found")
+    workflow_id = str(payload.get("workflow_id") or "").strip()
+    owner_id = str(payload.get("owner_id") or "").strip()
+    if not workflow_id or not owner_id:
+        raise HTTPException(status_code=404, detail="Shared workflow not found")
+    return payload
+
+
+def _get_workflow_or_404(workflow_id: str) -> Dict[str, Any]:
+    workflows = db_select_where("workflows", {"id": workflow_id})
+    if not workflows:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    workflow = workflows[0]
+    if not isinstance(workflow, dict):
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return workflow
+
+
+def _get_workflow_preview_row(workflow_id: str, owner_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        previews = db_select_where("workflow_previews", {"workflow_id": workflow_id, "owner_id": owner_id})
+    except Exception:
+        previews = []
+    if not previews:
+        return None
+    row = previews[0]
+    return row if isinstance(row, dict) else None
+
+
+def _sanitize_shared_workflow_steps(steps: Any) -> List[Any]:
+    if not isinstance(steps, list):
+        return []
+    out: List[Any] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            out.append(step)
+            continue
+        s = _json_clone(step) or {}
+        if not isinstance(s, dict):
+            out.append(step)
+            continue
+        s["media"] = []
+        if "selections" in s:
+            s["selections"] = []
+        if "preloaded_editor_selections" in s:
+            s["preloaded_editor_selections"] = []
+        for key in ["status", "task_id", "result_path", "output_data", "execution_results", "error"]:
+            s.pop(key, None)
+        out.append(s)
+    return out
+
+
+def _sanitize_shared_workflow_graph_spec(graph_spec: Any) -> Any:
+    spec = _json_clone(graph_spec or {})
+    if isinstance(spec, dict):
+        spec.pop("timeline", None)
+    return spec
+
+
+def _build_shared_workflow_payload(workflow: Dict[str, Any], owner_id: str) -> Dict[str, Any]:
+    preview = None
+    preview_row = _get_workflow_preview_row(str(workflow.get("id") or ""), owner_id)
+    if preview_row:
+        try:
+            preview = _serialize_preview_row(preview_row)
+        except Exception:
+            preview = None
+    request_payload = _json_clone(workflow.get("request"))
+    return {
+        "name": workflow.get("name") or "Untitled",
+        "request": request_payload,
+        "steps": _sanitize_shared_workflow_steps(workflow.get("steps") or []),
+        "graph_spec": _sanitize_shared_workflow_graph_spec(workflow.get("graph_spec") or {}),
+        "created_at": workflow.get("created_at"),
+        "preview": preview,
+    }
+
+
+def _duplicate_shared_workflow_for_owner(source_workflow: Dict[str, Any], source_owner_id: str, recipient_owner_id: str) -> Dict[str, Any]:
+    new_workflow_id = str(uuid.uuid4())
+    request_payload = _json_clone(source_workflow.get("request"))
+    if isinstance(request_payload, dict):
+        request_payload["shared_from_workflow_id"] = source_workflow.get("id")
+        request_payload["shared_from_owner_id"] = source_owner_id
+    duplicated = {
+        "id": new_workflow_id,
+        "owner_id": recipient_owner_id,
+        "name": f"{str(source_workflow.get('name') or 'Untitled').strip() or 'Untitled'} (Copy)",
+        "request": request_payload if request_payload is not None else "",
+        "steps": _sanitize_shared_workflow_steps(source_workflow.get("steps") or []),
+        "graph_spec": _sanitize_shared_workflow_graph_spec(source_workflow.get("graph_spec") or {}),
+        "created_at": now_iso(),
+    }
+    if db_enabled():
+        inserted = db_insert("workflows", duplicated)
+    else:
+        inserted = duplicated
+
+    preview_row = _get_workflow_preview_row(str(source_workflow.get("id") or ""), source_owner_id)
+    if preview_row:
+        preview_record = {
+            "workflow_id": new_workflow_id,
+            "owner_id": recipient_owner_id,
+            "kind": str(preview_row.get("kind") or "image").lower(),
+            "storage_ref": _normalize_storage_ref_obj(preview_row.get("storage_ref")),
+            "raw": _normalize_preview_raw(preview_row.get("raw")),
+            "updated_at": now_iso(),
+            "created_at": now_iso(),
+        }
+        if preview_record.get("storage_ref") or preview_record.get("raw"):
+            try:
+                db_delete_where("workflow_previews", {"workflow_id": new_workflow_id, "owner_id": recipient_owner_id})
+            except Exception:
+                pass
+            try:
+                db_insert("workflow_previews", preview_record)
+            except Exception:
+                pass
+    return inserted if isinstance(inserted, dict) else duplicated
 
 
 def _get_supabase_key_for_signing() -> str:
@@ -818,6 +1009,83 @@ def _require_workflow_owner(workflow: Dict[str, Any], owner_id: str) -> None:
     wf_owner = workflow.get("owner_id")
     if not wf_owner or wf_owner != owner_id:
         raise HTTPException(status_code=403, detail="Forbidden")
+
+
+@router.post("/{workflow_id}/share")
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def create_workflow_share(
+    request: Request,
+    workflow_id: str,
+    authorization: Optional[str] = Header(default=None),
+    api_token: Optional[str] = Cookie(default=None),
+):
+    token = get_bearer_token(authorization)
+    if not token and api_token:
+        token = api_token
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    claims = verify_any_token(token)
+    owner_id = claims.get("sub") or None
+    if not owner_id:
+        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+
+    workflow = _get_workflow_or_404(workflow_id)
+    _require_workflow_owner(workflow, owner_id)
+
+    share_token = _create_workflow_share_token(workflow_id, owner_id)
+    return {
+        "workflow_id": workflow_id,
+        "share_token": share_token,
+        "share_path": f"/shared/{share_token}",
+    }
+
+
+@router.get("/shared/{share_token}")
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def get_shared_workflow(request: Request, share_token: str):
+    payload = _parse_workflow_share_token(share_token)
+    workflow_id = str(payload.get("workflow_id") or "").strip()
+    owner_id = str(payload.get("owner_id") or "").strip()
+    workflow = _get_workflow_or_404(workflow_id)
+    if str(workflow.get("owner_id") or "").strip() != owner_id:
+        raise HTTPException(status_code=404, detail="Shared workflow not found")
+
+    shared_payload = _build_shared_workflow_payload(workflow, owner_id)
+    return {
+        "share_token": share_token,
+        "workflow": shared_payload,
+        "requires_auth_to_import": True,
+        "requires_auth_to_run": True,
+    }
+
+
+@router.post("/shared/{share_token}/duplicate")
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def duplicate_shared_workflow(
+    request: Request,
+    share_token: str,
+    authorization: Optional[str] = Header(default=None),
+    api_token: Optional[str] = Cookie(default=None),
+):
+    token = get_bearer_token(authorization)
+    if not token and api_token:
+        token = api_token
+    if not token:
+        raise HTTPException(status_code=401, detail="Authentication required to import shared workflow")
+    claims = verify_any_token(token)
+    recipient_owner_id = claims.get("sub") or None
+    if not recipient_owner_id:
+        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+
+    payload = _parse_workflow_share_token(share_token)
+    workflow_id = str(payload.get("workflow_id") or "").strip()
+    source_owner_id = str(payload.get("owner_id") or "").strip()
+    source_workflow = _get_workflow_or_404(workflow_id)
+    if str(source_workflow.get("owner_id") or "").strip() != source_owner_id:
+        raise HTTPException(status_code=404, detail="Shared workflow not found")
+
+    duplicated = _duplicate_shared_workflow_for_owner(source_workflow, source_owner_id, recipient_owner_id)
+    return duplicated
 
 
 @router.get("/{workflow_id}")

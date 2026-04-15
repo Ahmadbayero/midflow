@@ -1320,6 +1320,9 @@ export default function WorkflowPage() {
         metadata: (m as any)?.metadata,
       } as UploadedMediaFile));
     }
+    if (s.component_type === 'button_action' || s.component_type === 'download') {
+      return [] as UploadedMediaFile[];
+    }
     return selectedStepId && stepUploadedMediaFiles[selectedStepId]
       ? Object.values(stepUploadedMediaFiles[selectedStepId])
       : [];
@@ -2092,6 +2095,62 @@ export default function WorkflowPage() {
       return false;
     }
   };
+
+  const stepShowsInputMediaList = useCallback((step?: Step | null): boolean => {
+    try {
+      if (!step || step.component_type !== 'button_action' || step.requires_editor_input) return false;
+
+      const title = String((step as any).title || '').toLowerCase();
+      const desc = String((step as any).description || '').toLowerCase();
+      const idLower = String((step as any).id || '').toLowerCase();
+      const req = Array.isArray((step as any)?.required_parameters) ? ((step as any).required_parameters as any[]) : [];
+      const paramKeys = new Set(req.map((p: any) => String(p?.key || '')).filter(Boolean));
+
+      const containsUgcStyleToken =
+        title.includes('ugc-style') ||
+        desc.includes('ugc-style') ||
+        idLower.includes('ugc-style');
+
+      const looksLikeStyle = !containsUgcStyleToken && (
+        title.includes('apply styles') ||
+        title.includes('style') ||
+        title.includes('stylize') ||
+        title.includes('blend') ||
+        title.includes('composite') ||
+        desc.includes('style') ||
+        desc.includes('stylize') ||
+        desc.includes('blend') ||
+        desc.includes('composite') ||
+        idLower.includes('style') ||
+        idLower.includes('stylize') ||
+        idLower.includes('blend') ||
+        idLower.includes('composite')
+      );
+
+      const isAutoCaptionStep =
+        title.includes('auto caption') ||
+        title.includes('auto-caption') ||
+        title.includes('subtitles') ||
+        title.includes('subtitle') ||
+        desc.includes('auto caption') ||
+        desc.includes('auto-caption') ||
+        desc.includes('subtitles') ||
+        desc.includes('subtitle');
+
+      const isVideoLipsyncStep =
+        title.includes('lip sync') ||
+        title.includes('lipsync') ||
+        desc.includes('lip sync') ||
+        desc.includes('lipsync') ||
+        idLower.includes('video_lipsync');
+
+      const isAnalysisStep = paramKeys.has('max_scenes') && (paramKeys.has('brand_description') || paramKeys.has('target_audience'));
+
+      return looksLikeStyle || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep;
+    } catch {
+      return false;
+    }
+  }, []);
 
   const buildWorkflowSpecFromSteps = (stepsOverride?: Step[]): WorkflowSpecPayload | null => {
     const stateNow = useWorkflowStore.getState() as any;
@@ -2926,15 +2985,6 @@ export default function WorkflowPage() {
     
     const nextSteps = [...steps];
     nextSteps[stepIdx] = { ...step, media: updated } as Step;
-    
-    const currentIdx = stepIdx;
-    const nextConsumerIdx = nextSteps.slice(currentIdx + 1).findIndex((s: Step) => (
-      // Next step that may consume images as inputs (generation/inpaint/editor),
-      // but NOT the download step which already aggregates selected outputs separately.
-      s.component_type === 'button_action' || !!s.requires_editor_input
-    ));
-    const absoluteNextConsumerIdx = nextConsumerIdx >= 0 ? (currentIdx + 1 + nextConsumerIdx) : -1;
-    const _selectedMedia = updated.filter((m: any) => (m as any)?.selected);
 
     // Update download step to reflect current selection state across all steps
     const downloadStepIdx = nextSteps.findIndex((s: Step) => s.component_type === 'download');
@@ -2966,60 +3016,37 @@ export default function WorkflowPage() {
       } as Step;
     }
 
-    try {
-      if (absoluteNextConsumerIdx !== -1) {
-        const nextConsumer = nextSteps[absoluteNextConsumerIdx];
-        
-        // Collect ALL currently selected media from ALL steps to sync to next consumer
-        // (not just from the step being toggled, to handle deselections correctly)
-        const allCurrentlySelected: any[] = [];
-        nextSteps.forEach((st: any, idx: number) => {
-          if (idx === downloadStepIdx || idx >= absoluteNextConsumerIdx) return;
-          const stepMedia = Array.isArray(st?.media) ? st.media : [];
-          const selectedInStep = stepMedia.filter((m: any) => !!m?.selected && !!m?.url);
-          allCurrentlySelected.push(...selectedInStep);
-        });
-        
-        const files = allCurrentlySelected.map((m: any) => ({
+    if (step.component_type === 'upload') {
+      try {
+        const mappedUploads: UploadedMediaFile[] = updated.map((m: any) => ({
           id: m.id || m.name,
-          file: new File([], m.name || (m.id || 'image.png'), { type: inferMimeTypeFromMedia(m) }),
+          file: new File([], m.name || (m.id || 'Upload'), { type: inferMimeTypeFromMedia(m) }),
           url: m.url,
-          name: m.name || (m.id || 'image.png'),
+          name: m.name || (m.id || 'Upload'),
           type: inferMimeTypeFromMedia(m),
           serverFilePath: m.serverFilePath || m.url,
-          gen_group: m.gen_group,
-          selected: true,
-          metadata: { ...(m.metadata || {}), source_before_url: m.before_url },
-        }));
-        
-        console.log(`[handleMediaToggleSelection] Syncing to next consumer "${nextConsumer.id}": ${files.length} selected items`);
-        
-        // Replace (not merge) the uploaded media for the next consumer step
-        if (files.length > 0) {
-          try { 
-            // Clear existing first, then add new selection
-            const store = useWorkflowStore.getState();
-            const currentUploaded = store.stepUploadedMediaFiles[nextConsumer.id] || {};
-            Object.keys(currentUploaded).forEach(key => {
-              store.removeUploadedMediaFile(nextConsumer.id, key);
-            });
-            addUploadedMediaFiles(nextConsumer.id, files as any);
-          } catch {}
-        } else {
-          // If nothing selected, clear the next consumer's inputs
-          try {
-            const store = useWorkflowStore.getState();
-            const currentUploaded = store.stepUploadedMediaFiles[nextConsumer.id] || {};
-            Object.keys(currentUploaded).forEach(key => {
-              store.removeUploadedMediaFile(nextConsumer.id, key);
-            });
-          } catch {}
-        }
-      }
-    } catch {}
+          before_url: m.before_url,
+          gen_group: (m as any)?.gen_group,
+          selected: (m as any)?.selected,
+          metadata: (m as any)?.metadata,
+        } as UploadedMediaFile));
+        addUploadedMediaFiles(step.id, mappedUploads);
+      } catch {}
+    }
     
     setWorkflowStoreSteps(nextSteps);
   };
+
+  const getSelectedUploadMediaIds = useCallback((uploadStepId: string): string[] => {
+    const uploadStep = steps.find(s => s.id === uploadStepId);
+    if (!uploadStep || uploadStep.component_type !== 'upload') return [];
+
+    const uploadMedia = Array.isArray((uploadStep as any).media) ? ((uploadStep as any).media as any[]) : [];
+    return uploadMedia
+      .filter((m: any) => m && m.selected === true)
+      .map((m: any) => String(m.id || m.media_id || ''))
+      .filter((id: string) => !!id);
+  }, [steps]);
 
   // Compute input media for a step from previous steps
   // This determines what media a processing step will receive as input
@@ -3044,6 +3071,7 @@ export default function WorkflowPage() {
     const paramKeys = new Set(req.map((p: any) => String(p?.key || '')).filter(Boolean));
     const isAnalysisStep = paramKeys.has('max_scenes') && (paramKeys.has('brand_description') || paramKeys.has('target_audience'));
     const isAudioStep = (currentStep as any)?.media_type === 'audio';
+    const aggregateAllUpstreamSelectedMedia = stepShowsInputMediaList(currentStep);
     const isAutoCaptionStep = currentStep && currentStep.component_type === 'button_action'
       && (
         titleLower.includes('auto caption') ||
@@ -3058,62 +3086,88 @@ export default function WorkflowPage() {
     
     let result: UploadedMediaFile[] = [];
     const seenIds = new Set<string>();
+
+    const directInputs = Object.values(stepUploadedMediaFiles[stepId] || {});
+    if (directInputs.length > 0 && !aggregateAllUpstreamSelectedMedia) {
+      for (const mediaFile of directInputs) {
+        if (!seenIds.has(mediaFile.id)) {
+          seenIds.add(mediaFile.id);
+          result.push(mediaFile);
+        }
+      }
+    }
     
     // Walk backwards to find input sources
-    for (let i = stepIdx - 1; i >= 0; i--) {
-      const prevStep = steps[i] as any;
+    if (result.length === 0 || aggregateAllUpstreamSelectedMedia) {
+      for (let i = stepIdx - 1; i >= 0; i--) {
+        const prevStep = steps[i] as any;
 
-      if (!isAnalysisStep && preferredSourceStepId && prevStep.id !== preferredSourceStepId) {
-        continue;
-      }
+        if (!isAnalysisStep && preferredSourceStepId && prevStep.id !== preferredSourceStepId) {
+          continue;
+        }
       
-      if (prevStep.component_type === 'upload') {
-        // Uploaded media from upload step
-        const uploadedMedia = stepUploadedMediaFiles[prevStep.id] || {};
-        for (const mediaFile of Object.values(uploadedMedia)) {
-          if (!seenIds.has(mediaFile.id)) {
-            seenIds.add(mediaFile.id);
-            result.push(mediaFile);
-          }
-        }
-        break; // Stop at first upload step
-      } else if (prevStep.component_type === 'button_action' && Array.isArray(prevStep.media) && prevStep.media.length > 0) {
-        // Output media from a previous processing step - only include SELECTED media.
-        // This matches the behavior of downloads steps which only show selected
-        // outputs, and keeps auto-caption aligned with the user's explicit
-        // selections in upstream steps.
-        const selectedMedia: any[] = prevStep.media.filter((m: any) => m && m.selected === true);
-
-        for (const m of selectedMedia) {
-          const id = m.id || m.name;
-          if (id && !seenIds.has(id) && (m.url || m.serverFilePath)) {
-            seenIds.add(id);
-            result.push({
-              id,
-              file: new File([], m.name || 'output.png', { type: inferMimeTypeFromMedia(m) }),
-              url: m.url || '',
-              name: m.name || 'output.png',
-              type: inferMimeTypeFromMedia(m),
-              serverFilePath: m.serverFilePath || m.url || '',
-              before_url: m.before_url,
-              selected: m.selected,
-              metadata: m.metadata,
-            });
-          }
-        }
-        // Continue looking for more sources if this step used selections from prior media
-      } else if (prevStep.requires_editor_input && Array.isArray(prevStep.selections) && prevStep.selections.length > 0) {
-        // Editor step with selections - find the media those selections reference
-        const mediaIds = new Set(prevStep.selections.map((s: any) => s.mediaId).filter(Boolean));
-        for (const mid of mediaIds) {
-          // Find this media in stepUploadedMediaFiles
-          for (const [_sid, mediaMap] of Object.entries(stepUploadedMediaFiles)) {
-            const mf = (mediaMap as Record<string, UploadedMediaFile>)[mid as string];
-            if (mf && !seenIds.has(mf.id)) {
-              seenIds.add(mf.id);
-              result.push(mf);
+        if (prevStep.component_type === 'upload') {
+          // Uploaded media only flows downstream when explicitly selected in the upload step.
+          const selectedUploadIds = new Set(getSelectedUploadMediaIds(prevStep.id));
+          const uploadedMedia = stepUploadedMediaFiles[prevStep.id] || {};
+          for (const mediaFile of Object.values(uploadedMedia)) {
+            if (!selectedUploadIds.has(String(mediaFile.id))) continue;
+            if (!seenIds.has(mediaFile.id)) {
+              seenIds.add(mediaFile.id);
+              result.push(mediaFile);
             }
           }
+          if (!aggregateAllUpstreamSelectedMedia) {
+            break; // Stop at first upload step for non-aggregating consumers.
+          }
+          continue;
+        } else if (prevStep.component_type === 'button_action' && Array.isArray(prevStep.media) && prevStep.media.length > 0) {
+          // Output media from a previous processing step - only include SELECTED media.
+          // This matches the behavior of downloads steps which only show selected
+          // outputs, and keeps auto-caption aligned with the user's explicit
+          // selections in upstream steps.
+          const selectedMedia: any[] = prevStep.media.filter((m: any) => m && m.selected === true);
+
+          for (const m of selectedMedia) {
+            const id = m.id || m.name;
+            if (id && !seenIds.has(id) && (m.url || m.serverFilePath)) {
+              seenIds.add(id);
+              result.push({
+                id,
+                file: new File([], m.name || 'output.png', { type: inferMimeTypeFromMedia(m) }),
+                url: m.url || '',
+                name: m.name || 'output.png',
+                type: inferMimeTypeFromMedia(m),
+                serverFilePath: m.serverFilePath || m.url || '',
+                before_url: m.before_url,
+                selected: m.selected,
+                metadata: m.metadata,
+              });
+            }
+          }
+          // Continue looking for more sources if this step used selections from prior media
+        } else if (prevStep.requires_editor_input && Array.isArray(prevStep.selections) && prevStep.selections.length > 0) {
+          // Editor step with selections - find the media those selections reference
+          const mediaIds = new Set(prevStep.selections.map((s: any) => s.mediaId).filter(Boolean));
+          for (const mid of mediaIds) {
+            // Find this media in stepUploadedMediaFiles
+            for (const [_sid, mediaMap] of Object.entries(stepUploadedMediaFiles)) {
+              const mf = (mediaMap as Record<string, UploadedMediaFile>)[mid as string];
+              if (mf && !seenIds.has(mf.id)) {
+                seenIds.add(mf.id);
+                result.push(mf);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (directInputs.length > 0 && aggregateAllUpstreamSelectedMedia && result.length === 0) {
+      for (const mediaFile of directInputs) {
+        if (!seenIds.has(mediaFile.id)) {
+          seenIds.add(mediaFile.id);
+          result.push(mediaFile);
         }
       }
     }
@@ -3159,7 +3213,7 @@ export default function WorkflowPage() {
     }
 
     return result;
-  }, [steps, stepUploadedMediaFiles, inputMediaOrderByStep]);
+  }, [steps, stepUploadedMediaFiles, inputMediaOrderByStep, getSelectedUploadMediaIds, stepShowsInputMediaList]);
 
   // Toggle exclusion of input media for a step
   const handleToggleInputMediaExclusion = useCallback((stepId: string, mediaId: string) => {
@@ -3312,8 +3366,7 @@ export default function WorkflowPage() {
             for (let i = idx - 1; i >= 0; i--) {
               const prev = steps[i];
               if (prev.component_type === 'upload') {
-                const m = stepUploadedMediaFiles[prev.id] || {};
-                const mids = Object.keys(m || {});
+                const mids = getSelectedUploadMediaIds(prev.id);
                 if (mids.length > 0) return new Set(mids);
               }
             }
@@ -3712,11 +3765,17 @@ export default function WorkflowPage() {
               };
             }))).filter(Boolean) as { media_id: string; image_uri: string; media_type?: 'image' | 'video' | 'audio'; audio_duration_seconds?: number }[];
 
-            if (assetsFromUi.length > 0) {
+            if (isVideoStep) {
               const prevCount = datasetAssets.length;
               datasetAssets = assetsFromUi;
               console.log(
-                `[handleActionClick] Composite/video step ${stepId}: building dataset assets from ALL UI input media: ${assetsFromUi.length} (was ${prevCount})`
+                `[handleActionClick] Video step ${stepId}: rebuilding dataset assets from currently included UI input media: ${assetsFromUi.length} (was ${prevCount})`
+              );
+            } else if (assetsFromUi.length > 0) {
+              const prevCount = datasetAssets.length;
+              datasetAssets = assetsFromUi;
+              console.log(
+                `[handleActionClick] Composite step ${stepId}: building dataset assets from ALL UI input media: ${assetsFromUi.length} (was ${prevCount})`
               );
             }
           } catch (e) {
@@ -4907,8 +4966,7 @@ export default function WorkflowPage() {
         for (let i = idx - 1; i >= 0; i--) {
           const prev = steps[i];
           if (prev.component_type === 'upload') {
-            const m = stepUploadedMediaFiles[prev.id] || {};
-            const mids = Object.keys(m || {});
+            const mids = getSelectedUploadMediaIds(prev.id);
             if (mids.length > 0) return new Set(mids);
           }
         }
@@ -5724,10 +5782,24 @@ export default function WorkflowPage() {
                   const hasStepMedia = Array.isArray((step as any).media) && (step as any).media.length > 0;
 
                   if (step.component_type === 'upload') {
-                    // Upload steps: show uploaded media for that step
-                    mediaFilesForStep = stepUploadedMediaFiles[step.id]
-                      ? Object.values(stepUploadedMediaFiles[step.id])
-                      : [];
+                    // Upload steps: prefer step.media so selection state stays in sync,
+                    // then fall back to the uploaded media pool.
+                    mediaFilesForStep = hasStepMedia
+                      ? (step.media as any[]).map((m: any) => ({
+                          id: m.id || m.name,
+                          file: new File([], m.name, { type: inferMimeTypeFromMedia(m) }),
+                          url: m.url,
+                          name: m.name,
+                          type: inferMimeTypeFromMedia(m),
+                          serverFilePath: m.serverFilePath,
+                          before_url: m.before_url,
+                          gen_group: (m as any)?.gen_group,
+                          selected: (m as any)?.selected,
+                          metadata: (m as any)?.metadata,
+                        } as UploadedMediaFile))
+                      : (stepUploadedMediaFiles[step.id]
+                          ? Object.values(stepUploadedMediaFiles[step.id])
+                          : []);
                   } else if (step.component_type === 'button_action' || step.component_type === 'download') {
                     // Generation / processing and download steps: show only media generated for that step
                     mediaFilesForStep = hasStepMedia

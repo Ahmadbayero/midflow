@@ -342,6 +342,28 @@ export interface SavedWorkflow {
   preview?: any;
 }
 
+export interface WorkflowShareLinkResponse {
+  workflow_id: string;
+  share_token: string;
+  share_path: string;
+}
+
+export interface SharedWorkflowPayload {
+  name: string;
+  request?: string | WorkflowRequestPayload;
+  steps: Step[];
+  graph_spec?: any;
+  created_at?: string;
+  preview?: any;
+}
+
+export interface SharedWorkflowResolveResponse {
+  share_token: string;
+  workflow: SharedWorkflowPayload;
+  requires_auth_to_import: boolean;
+  requires_auth_to_run: boolean;
+}
+
 export type WorkflowPreview = {
   kind: 'image' | 'video';
   raw?: string | null;
@@ -428,6 +450,51 @@ export async function updateWorkflow(workflowId: string, payload: SaveWorkflowPa
   } catch (error: any) {
     throw error;
   }
+}
+
+export async function createWorkflowShareLink(workflowId: string): Promise<WorkflowShareLinkResponse> {
+  const response = await authFetch(`/api/workflows/${encodeURIComponent(workflowId)}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  })
+  const text = await response.text()
+  let data: any
+  try { data = JSON.parse(text) } catch { data = { message: text } }
+  if (!response.ok) {
+    const message = data?.message || data?.detail || `Failed to create share link`
+    throw new HttpError(response.status, message, data)
+  }
+  return data as WorkflowShareLinkResponse
+}
+
+export async function getSharedWorkflow(shareToken: string): Promise<SharedWorkflowResolveResponse> {
+  const response = await fetch(`/api/shared-workflows/${encodeURIComponent(shareToken)}`, {
+    method: 'GET',
+    cache: 'no-store',
+  })
+  const text = await response.text()
+  let data: any
+  try { data = JSON.parse(text) } catch { data = { message: text } }
+  if (!response.ok) {
+    const message = data?.message || data?.detail || `Failed to load shared workflow`
+    throw new HttpError(response.status, message, data)
+  }
+  return data as SharedWorkflowResolveResponse
+}
+
+export async function duplicateSharedWorkflow(shareToken: string): Promise<SavedWorkflow> {
+  const response = await authFetch(`/api/shared-workflows/${encodeURIComponent(shareToken)}/duplicate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  })
+  const text = await response.text()
+  let data: any
+  try { data = JSON.parse(text) } catch { data = { message: text } }
+  if (!response.ok) {
+    const message = data?.message || data?.detail || `Failed to import shared workflow`
+    throw new HttpError(response.status, message, data)
+  }
+  return data as SavedWorkflow
 }
 
 export async function clearWorkflowData(workflowId: string): Promise<ClearWorkflowDataResponse> {
@@ -781,6 +848,9 @@ export async function executePlanV2WithSSE(
       workflow_id: params.workflowId,
       step_id: params.stepId,
     };
+    if (Array.isArray(params.datasetAssets) && params.datasetAssets.length === 0) {
+      run_ctx.preserve_empty_dataset = true;
+    }
     if (typeof params.intent === 'string' && params.intent.trim()) {
       run_ctx.intent = params.intent.trim();
     }

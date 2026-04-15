@@ -3633,11 +3633,6 @@ def execute_plan_v2_dag(
                 except Exception:
                     pass
 
-            # Fallback: if this is a blend tool with no scatter-derived
-            # parent_iters, but dataset_assets is non-empty (e.g., selected
-            # outputs from a previous step), build synthetic iteration
-            # contexts directly from dataset_assets so that the blend tool
-            # can aggregate all input image_uris in a single call.
             if (is_blend_tool or is_voice_changer_tool or is_lipsync_tool) and not parent_iters and dataset_assets:
                 try:
                     synth: List[Dict[str, Any]] = []
@@ -3659,6 +3654,29 @@ def execute_plan_v2_dag(
                         synth.append(item_ctx)
                     if synth:
                         parent_iters = synth
+                except Exception:
+                    pass
+
+            if (
+                is_video_tool
+                and not parent_iters
+                and not dataset_assets
+                and scatter is not None
+                and isinstance(full_tool_name, str)
+                and full_tool_name in {
+                    "video.gen.image_to_video_batch",
+                    "video.gen.image_to_video_sequential",
+                    "video.gen.text_to_video_batch",
+                }
+            ):
+                try:
+                    has_scatter_parent = False
+                    for pid in incoming.get(node.id, []) or []:
+                        if pid == scatter.id:
+                            has_scatter_parent = True
+                            break
+                    if has_scatter_parent:
+                        parent_iters = [{}]
                 except Exception:
                     pass
 

@@ -981,8 +981,77 @@ def video_gen_image_to_video_sequential_task(
                     except Exception:
                         pass
 
+            end_img_raw = it.get("end_image_path") or it.get("end_image_uri")
+            end_img_path: Optional[str] = None
+            if end_img_raw:
+                try:
+                    if prov == "atlascloud":
+                        end_img_path = _resolve_atlascloud_image_input(
+                            end_img_raw,
+                            model_id=model_id,
+                            owner_id=owner_id,
+                            workflow_id=workflow_id,
+                            step_id=step_id,
+                        )
+                    else:
+                        end_img_path = _resolve_video_image_input(
+                            end_img_raw,
+                            provider_id=provider_id,
+                            model_id=model_id,
+                        )
+                except Exception:
+                    end_img_path = _to_abs(end_img_raw)
+
+            ref_uris = it.get("ref_image_uris") or []
+            extra_paths: List[str] = []
+            try:
+                if isinstance(ref_uris, list):
+                    for r in ref_uris:
+                        if not isinstance(r, str) or not r:
+                            continue
+                        try:
+                            if prov == "atlascloud":
+                                p = _resolve_atlascloud_image_input(
+                                    r,
+                                    model_id=model_id,
+                                    owner_id=owner_id,
+                                    workflow_id=workflow_id,
+                                    step_id=step_id,
+                                )
+                            else:
+                                p = _resolve_video_image_input(
+                                    r,
+                                    provider_id=provider_id,
+                                    model_id=model_id,
+                                )
+                        except Exception:
+                            p = _to_abs(r)
+                        extra_paths.append(p)
+            except Exception:
+                extra_paths = []
+
+            reference_video_raw = it.get("reference_video_path") or it.get("reference_video_uri")
+            if reference_video_raw:
+                if prov == "atlascloud":
+                    reference_video_path = _to_abs(reference_video_raw)
+                    if isinstance(reference_video_path, str) and (
+                        reference_video_path.startswith("/storage/v1/") or reference_video_path.startswith("storage/v1/")
+                    ):
+                        reference_video_path = resolve_supabase_url(reference_video_path) or reference_video_path
+                else:
+                    try:
+                        reference_video_path = _to_abs(reference_video_raw)
+                        reference_video_path = ensure_local_path(
+                            reference_video_path,
+                            suffix=os.path.splitext(str(reference_video_raw))[1] or ".mp4",
+                        )
+                    except Exception:
+                        reference_video_path = _to_abs(reference_video_raw)
+            else:
+                reference_video_path = None
+
             text_only = bool(it.get("text_only"))
-            if not init_img_path and not text_only:
+            if not init_img_path and not text_only and not extra_paths and not reference_video_path:
                 raise RuntimeError("Missing init image for image-to-video sequential item")
 
             if text_only and not init_img_path:
@@ -1004,9 +1073,11 @@ def video_gen_image_to_video_sequential_task(
                 data = generate_image_to_video(
                     model_id=model_id,
                     init_image_path=init_img_path,
-                    end_image_path=None,
+                    end_image_path=end_img_path,
                     prompt=it_prompt or None,
                     options=it_options,
+                    extra_image_paths=extra_paths or None,
+                    reference_video_path=reference_video_path,
                 )
             with open(out_path, "wb") as f:
                 f.write(data)

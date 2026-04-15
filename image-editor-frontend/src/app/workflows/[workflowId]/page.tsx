@@ -5529,7 +5529,7 @@ export default function WorkflowPage() {
 
           {/* Editor Section - on the LEFT when open */}
           {isEditorOpen && editorMediaFile && currentEditorStep && (
-            <div className="w-full md:w-[70%] h-full" style={{ background: 'var(--editor-bg-primary)' }}>
+            <div className="w-full lg:w-[70%] h-full min-h-0" style={{ background: 'var(--editor-bg-primary)' }}>
               <ModernEditor 
                 mediaFile={editorMediaFile}
                 currentStepId={currentEditorStep?.id || ''}
@@ -5715,8 +5715,8 @@ export default function WorkflowPage() {
           {/* Right content area - MediaLibraryPanel when editor is open, workflow steps otherwise */}
           {isEditorOpen && editorMediaFile && currentEditorStep ? (
             <div 
-              className="relative hidden md:flex w-[30%] h-full backdrop-blur-sm flex-col overflow-hidden"
-              style={{ background: 'color-mix(in srgb, var(--editor-bg-primary) 90%, transparent)', borderLeft: '1px solid var(--editor-border)' }}
+              className="relative order-first flex w-full lg:order-none lg:w-[30%] h-auto max-h-[12.5rem] lg:h-full lg:max-h-none shrink-0 backdrop-blur-sm flex-col overflow-hidden border-b lg:border-b-0"
+              style={{ background: 'color-mix(in srgb, var(--editor-bg-primary) 90%, transparent)', borderColor: 'var(--editor-border)', borderLeft: '1px solid var(--editor-border)' }}
             >
               <GlowingEffect
                 spread={24}
@@ -5725,7 +5725,7 @@ export default function WorkflowPage() {
                 borderWidth={1}
                 movementDuration={0.22}
               />
-              <div className="relative z-10 flex-1 overflow-y-auto">
+              <div className="relative z-10 flex-1 overflow-x-auto overflow-y-hidden lg:overflow-x-hidden lg:overflow-y-auto">
                 <MediaLibraryPanel 
                   steps={steps}
                   stepUploadedMediaFiles={stepUploadedMediaFiles}

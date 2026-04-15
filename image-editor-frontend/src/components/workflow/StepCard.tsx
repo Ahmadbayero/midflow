@@ -540,7 +540,8 @@ export function StepCard({
   const [description, setDescription] = useState(normalizeStepDescription(step));
   // const [uploadedPreviews, setUploadedPreviews] = useState<string[]>([]); // Removed, will use allUploadedMediaFiles directly
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
-  const shouldSplitTopControlRows = hidePreview && resultsPanelColumnCount === 3;
+  const topControlsContainerRef = useRef<HTMLDivElement | null>(null);
+  const [topControlsWidth, setTopControlsWidth] = useState(0);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [previewGroupKey, setPreviewGroupKey] = useState<string | null>(null);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
@@ -747,23 +748,14 @@ export function StepCard({
     () => (['button_action','input_text'].includes(step.component_type) && wantsProviderModel && !isTtsStep),
     [step.component_type, wantsProviderModel, isTtsStep]
   );
-  const promptCardCount = useMemo(() => {
-    if (!promptParamKeys.length) return 0;
-    // Count total prompt cards across all prompt parameters
-    return promptParamKeys.reduce((total, paramKey) => {
-      const rawValue = String(inputValues[paramKey] || '');
-      const lineCount = rawValue ? rawValue.split('\n').length : 1;
-      return total + lineCount;
-    }, 0);
-  }, [inputValues, promptParamKeys]);
-  
+
   // Track if the action button is out of viewport and the original dock bounds.
   const actionButtonRef = useRef<HTMLDivElement>(null);
   const [isButtonOutOfView, setIsButtonOutOfView] = useState(false);
   const [actionDockBounds, setActionDockBounds] = useState<{ left: number; width: number } | null>(null);
-  
+
   useEffect(() => {
-    if (step.component_type !== 'button_action' || promptCardCount < 3) {
+    if (step.component_type !== 'button_action') {
       setIsButtonOutOfView(false);
       setActionDockBounds(null);
       return;
@@ -771,46 +763,117 @@ export function StepCard({
 
     const el = actionButtonRef.current;
     if (!el) {
+      setIsButtonOutOfView(false);
       setActionDockBounds(null);
       return;
     }
 
-    const updateActionDockBounds = () => {
+    let frameId: number | null = null;
+
+    const updateActionDockState = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0) {
         setActionDockBounds({ left: rect.left, width: rect.width });
       }
+      const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+      const isVisible = rect.bottom > 0 && rect.top < viewportHeight;
+      setIsButtonOutOfView(!isVisible);
     };
 
-    updateActionDockBounds();
-    const rafId = window.requestAnimationFrame(() => {
-      updateActionDockBounds();
-    });
+    const scheduleActionDockUpdate = () => {
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId);
+      }
+      frameId = window.requestAnimationFrame(() => {
+        frameId = null;
+        updateActionDockState();
+      });
+    };
+
+    updateActionDockState();
+    scheduleActionDockUpdate();
 
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        setIsButtonOutOfView(!entry.isIntersecting);
-        updateActionDockBounds();
+      () => {
+        scheduleActionDockUpdate();
       },
-      { threshold: 0.1 }
+      { threshold: [0, 0.01, 0.1] }
     );
 
     observer.observe(el);
 
     const resizeObserver = new ResizeObserver(() => {
-      updateActionDockBounds();
+      scheduleActionDockUpdate();
     });
     resizeObserver.observe(el);
+    if (el.parentElement) {
+      resizeObserver.observe(el.parentElement);
+    }
 
-    window.addEventListener('resize', updateActionDockBounds);
+    window.addEventListener('resize', scheduleActionDockUpdate);
+    window.addEventListener('scroll', scheduleActionDockUpdate, true);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId);
+      }
       observer.disconnect();
       resizeObserver.disconnect();
-      window.removeEventListener('resize', updateActionDockBounds);
+      window.removeEventListener('resize', scheduleActionDockUpdate);
+      window.removeEventListener('scroll', scheduleActionDockUpdate, true);
     };
-  }, [step.id, step.component_type, promptCardCount]);
+  }, [step.id, step.component_type]);
+  useEffect(() => {
+    if (!showModelPicker) {
+      setTopControlsWidth(0);
+      return;
+    }
+
+    const el = topControlsContainerRef.current;
+    if (!el) {
+      return;
+    }
+
+    let frameId: number | null = null;
+
+    const updateTopControlsWidth = () => {
+      const nextWidth = el.getBoundingClientRect().width;
+      if (nextWidth > 0) {
+        setTopControlsWidth((prev) => (Math.abs(prev - nextWidth) < 1 ? prev : nextWidth));
+      }
+    };
+
+    const scheduleTopControlsWidthUpdate = () => {
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId);
+      }
+      frameId = window.requestAnimationFrame(() => {
+        frameId = null;
+        updateTopControlsWidth();
+      });
+    };
+
+    updateTopControlsWidth();
+    scheduleTopControlsWidthUpdate();
+
+    const resizeObserver = new ResizeObserver(() => {
+      scheduleTopControlsWidthUpdate();
+    });
+    resizeObserver.observe(el);
+    if (el.parentElement) {
+      resizeObserver.observe(el.parentElement);
+    }
+
+    window.addEventListener('resize', scheduleTopControlsWidthUpdate);
+
+    return () => {
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId);
+      }
+      resizeObserver.disconnect();
+      window.removeEventListener('resize', scheduleTopControlsWidthUpdate);
+    };
+  }, [showModelPicker, step.id, step.component_type]);
   const isVideoStep = (step as any)?.media_type === 'video';
   const isAudioStep = (step as any)?.media_type === 'audio';
 
@@ -1418,6 +1481,50 @@ export function StepCard({
   const shouldShowAdvancedButton = useMemo(() => {
     return (isVideoLipsyncStep || !isVideoStep) && Array.isArray(inlineAdvancedParams) && inlineAdvancedParams.length > 0;
   }, [inlineAdvancedParams, isVideoLipsyncStep, isVideoStep]);
+  const estimatedInlineTopControlsWidth = useMemo(() => {
+    let width = 150 + 280;
+    let extraControlCount = 0;
+
+    if (aspectRatioOptions.length > 0) {
+      width += 88;
+      extraControlCount += 1;
+    }
+    if (durationParam && durationOptions.length > 0) {
+      width += 80;
+      extraControlCount += 1;
+    }
+    if (resolutionParam && (resolutionOptions.length > 0 || selectedResolutionValue)) {
+      width += resolutionControlWidth === '7.25rem' ? 116 : 96;
+      extraControlCount += 1;
+    }
+    if (outputQualityParam && selectedOutputQualityValue) {
+      width += 88;
+      extraControlCount += 1;
+    }
+    if (shouldShowAdvancedButton) {
+      width += 44;
+      extraControlCount += 1;
+    }
+
+    width += Math.max(2, extraControlCount + 1) * 8;
+
+    return width + 24;
+  }, [
+    aspectRatioOptions,
+    durationOptions,
+    durationParam,
+    outputQualityParam,
+    resolutionOptions,
+    resolutionParam,
+    resolutionControlWidth,
+    selectedOutputQualityValue,
+    selectedResolutionValue,
+    shouldShowAdvancedButton,
+  ]);
+  const shouldSplitTopControlRows = hidePreview && (
+    resultsPanelColumnCount >= 2 ||
+    (topControlsWidth > 0 && topControlsWidth < estimatedInlineTopControlsWidth)
+  );
   const stepUploadedMediaFiles = useWorkflowStore(s => s.stepUploadedMediaFiles);
   const storeSteps = useWorkflowStore(s => s.steps);
   const setGraphDirty = useWorkflowStore(s => s.setGraphDirty);
@@ -2403,8 +2510,8 @@ export function StepCard({
             )}
             {showModelPicker && (
               <>
-              <div className="mb-4 grid grid-cols-1 gap-3">
-                <div className="grid grid-cols-1 md:grid-cols-[minmax(0,0.4fr)_minmax(0,1.2fr)] gap-3">
+              <div ref={topControlsContainerRef} className="mb-4 grid grid-cols-1 gap-3">
+                <div className="grid grid-cols-[minmax(8rem,0.42fr)_minmax(0,1fr)] items-start gap-3">
                   <div>
                     {/* <label htmlFor={`provider-${step.id}`} className="editor-label">Provider</label> */}
                     <RichSelect
@@ -3456,8 +3563,8 @@ export function StepCard({
         return (
           <div className="space-y-4 mt-4">
             {showModelPicker && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-[minmax(0,0.4fr)_minmax(0,1.2fr)] gap-3">
+              <div ref={topControlsContainerRef} className="space-y-4">
+                <div className="grid grid-cols-[minmax(8rem,0.42fr)_minmax(0,1fr)] items-start gap-3">
                   <div>
                     <label htmlFor={`provider-${step.id}`} className="editor-label">Provider</label>
                     <RichSelect

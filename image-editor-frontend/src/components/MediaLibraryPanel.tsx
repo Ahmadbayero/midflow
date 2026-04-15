@@ -206,7 +206,8 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
   };
 
   return (
-    <div className="h-full overflow-y-auto scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent p-3 md:p-4 space-y-4">
+    <div className="h-full overflow-x-auto overflow-y-hidden lg:overflow-x-hidden lg:overflow-y-auto scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent p-3 md:p-4">
+      <div className="flex min-w-max gap-4 lg:block lg:min-w-0">
       {stepsWithMedia.map((step, stepIndex) => {
         // Combine uploaded media and generated media, deduplicating by underlying asset
         const uploadedMedia = Object.values(stepUploadedMediaFiles[step.id] || {});
@@ -238,11 +239,11 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
         if (allMediaInStep.length === 0) return null;
 
         return (
-          <div key={step.id} className="mb-4">
-            <h4 className="text-sm font-semibold mb-2 px-3 sticky top-0 backdrop-blur-sm py-2 z-10 border-b" style={{ color: 'var(--editor-text-primary)', background: 'color-mix(in srgb, var(--editor-bg-primary) 95%, transparent)', borderColor: 'var(--editor-border)' }}>
+          <div key={step.id} className="mb-0 min-w-[12rem] shrink-0 lg:mb-4 lg:min-w-0 lg:shrink">
+            <h4 className="text-sm font-semibold mb-2 px-3 py-2 z-10 border-b lg:sticky lg:top-0 lg:backdrop-blur-sm" style={{ color: 'var(--editor-text-primary)', background: 'color-mix(in srgb, var(--editor-bg-primary) 95%, transparent)', borderColor: 'var(--editor-border)' }}>
               {step.title || `Step ${steps.findIndex(s => s.id === step.id) + 1}`}
             </h4>
-            <div className="grid grid-cols-2 gap-3 px-3">
+            <div className="grid grid-flow-col auto-cols-[4.75rem] gap-3 px-3 sm:auto-cols-[5.5rem] lg:grid-cols-2 lg:grid-flow-row lg:auto-cols-auto">
               {allMediaInStep.map((media) => {
                 // 'media' here is an UploadedMediaFile object (from upload or converted from generated)
                 const isCurrentlyActive = activeMedia?.stepId === step.id && activeMedia?.mediaId === media.id;
@@ -364,11 +365,12 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
               })}
             </div>
             {stepIndex < stepsWithMedia.length - 1 && (
-              <hr className="my-4" style={{ borderColor: 'var(--editor-border)' }} />
+              <hr className="my-4 hidden lg:block" style={{ borderColor: 'var(--editor-border)' }} />
             )}
           </div>
         );
       })}
+      </div>
     </div>
   );
 };

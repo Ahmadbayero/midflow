@@ -49,6 +49,11 @@ type ActiveVisualTransitionPreview = {
   incoming: TimelinePreviewClip;
 };
 
+const formatSpeedMultiplier = (speed: number): string => {
+  if (!Number.isFinite(speed) || speed <= 0) return '1.00';
+  return speed.toFixed(2);
+};
+
 const SELECTION_TASK_DEFAULTS: Record<SelectionTaskOption, string> = {
   remove_background: 'Remove the background and keep the selected subject clean.',
   custom: 'Describe exactly how to edit the selected area.',
@@ -2209,6 +2214,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
       // Cycle speed in 0.1x increments: 0.5 -> 0.6 -> ... -> 3.0 -> 0.5
       let nextSpeed = currentSpeed + 0.1;
       if (nextSpeed > 3.0) nextSpeed = 0.5;
+      nextSpeed = Math.round(nextSpeed * 100) / 100;
       
       // Adjust duration to keep source content length constant
       // SourceDuration = Duration * Speed
@@ -3003,7 +3009,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                         const t = timeline.tracks.find((tr: any) => String(tr.id) === selectedClip.trackId);
                         const c = t?.clips?.find((cl: any) => String(cl.id) === selectedClip.clipId);
                         const s = c?.speed || 1.0;
-                        return s === 1.0 ? '' : `${s}x`;
+                        return s === 1.0 ? '' : `${formatSpeedMultiplier(s)}x`;
                       })()}
                     </button>
                     <button

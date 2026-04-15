@@ -4,7 +4,6 @@ import React, { useEffect, useRef, useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
 import Header from '@/components/Header';
-import PublicBetaBanner from '@/components/PublicBetaBanner';
 import SiteFooter from '@/components/SiteFooter';
 import { useAuth } from '@/context/AuthProvider';
 import { resetAppState } from '@/utils/stateReset';
@@ -21,7 +20,6 @@ import {
 import { listTemplates } from '@/services/templateService';
 import { Template } from '@/types/workflow';
 
-const HERO_BETA_BANNER_DISMISSED_KEY = 'midflow.hero_beta_banner.dismissed';
 const SECTION_IDS = ['hero', 'showcase', 'features', 'final'] as const;
 type HomeSectionId = (typeof SECTION_IDS)[number];
 type HeroMediaKind = 'video' | 'image';
@@ -244,7 +242,6 @@ const HomePage = () => {
     final: false,
   });
   const [heroMediaTiles, setHeroMediaTiles] = useState<HeroMediaTile[]>([]);
-  const [showHeroBetaBanner, setShowHeroBetaBanner] = useState<boolean>(true);
   const [showcaseScrollProgress, setShowcaseScrollProgress] = useState(0);
   const isSignedIn = !loading && !!user && !isAnonymous;
 
@@ -266,16 +263,6 @@ const HomePage = () => {
       }
     }
   }, [searchParams]);
-
-  useEffect(() => {
-    try {
-      if (typeof window === 'undefined') return;
-      const dismissed = window.localStorage.getItem(HERO_BETA_BANNER_DISMISSED_KEY);
-      if (dismissed === 'true') {
-        setShowHeroBetaBanner(false);
-      }
-    } catch {}
-  }, []);
 
   const handleReset = () => {
     resetAppState();
@@ -556,25 +543,10 @@ const HomePage = () => {
                 Build AI image and video<br className="hidden sm:block" />
                 <span style={{ color: 'var(--editor-accent)' }}>workflows in one place</span>
               </h1>
-
               <p className="text-base sm:text-lg md:text-xl max-w-2xl mx-auto leading-relaxed px-2" style={{ color: 'var(--editor-text-muted)' }}>
                 MidFlow is an AI workflow builder for creators and teams. Generate, edit, stylize, lip-sync, caption, and export content in structured pipelines from one app.
               </p>
             </div>
-
-            {showHeroBetaBanner ? (
-              <PublicBetaBanner
-                className="mx-auto mb-6 max-w-3xl"
-                description="You’re using an early version of MidFlow on its official home. Expect rapid improvements, occasional rough edges, and frequent workflow upgrades as we harden the experience."
-                dismissLabel="Hide"
-                onDismiss={() => {
-                  setShowHeroBetaBanner(false);
-                  try {
-                    window.localStorage.setItem(HERO_BETA_BANNER_DISMISSED_KEY, 'true');
-                  } catch {}
-                }}
-              />
-            ) : null}
 
             <div className="transition-all duration-700 ease-out" style={{ transitionDelay: revealedSections.hero ? '120ms' : '0ms' }}>
               <TaskInputForm />

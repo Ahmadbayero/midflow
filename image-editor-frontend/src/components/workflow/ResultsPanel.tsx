@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Step } from '../../types/workflow';
 import { UploadedMediaFile } from '../../types/media';
@@ -27,7 +27,6 @@ export function ResultsPanel({
 }: ResultsPanelProps): React.ReactElement {
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
-  const [previewGroupKey, setPreviewGroupKey] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
 
   const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
@@ -220,27 +219,106 @@ export function ResultsPanel({
     return 'grid-cols-1';
   }, [effectiveColumnCount]);
 
-  const previewMediaGroup = useMemo(() => {
-    const found = previewGroups.find(([k]) => k === previewGroupKey);
-    return found ? (found[1] || []) : [];
-  }, [previewGroups, previewGroupKey]);
+  const previewItems = useMemo(() => {
+    return previewGroups.flatMap(([gkey, items], groupIndex) => {
+      const firstItem = items[0];
+      const groupMeta = (firstItem as any)?.metadata;
+      return items.map((media: any, itemIndex: number) => ({
+        groupKey: String(gkey),
+        groupIndex,
+        itemIndex,
+        media,
+        groupMeta,
+      }));
+    });
+  }, [previewGroups]);
+
+  const currentPreviewEntry = useMemo(() => {
+    return previewItems[previewIndex] ?? null;
+  }, [previewIndex, previewItems]);
+
+  const currentPreviewItem = currentPreviewEntry?.media ?? null;
+
+  useEffect(() => {
+    if (previewItems.length === 0) {
+      if (isPreviewOpen) {
+        setIsPreviewOpen(false);
+      }
+      if (previewIndex !== 0) {
+        setPreviewIndex(0);
+      }
+      return;
+    }
+
+    if (previewIndex >= previewItems.length) {
+      setPreviewIndex(0);
+    }
+  }, [isPreviewOpen, previewIndex, previewItems.length]);
+
+  const openPreviewAtIndex = (index: number) => {
+    if (index < 0 || index >= previewItems.length) return;
+    setPreviewIndex(index);
+    setIsPreviewOpen(true);
+  };
+
+  const goToPreviousPreview = useCallback(() => {
+    const len = previewItems.length;
+    if (len === 0) return;
+    setPreviewIndex((i) => (i - 1 + len) % len);
+  }, [previewItems.length]);
+
+  const goToNextPreview = useCallback(() => {
+    const len = previewItems.length;
+    if (len === 0) return;
+    setPreviewIndex((i) => (i + 1) % len);
+  }, [previewItems.length]);
+
+  const allItems = useMemo(() => {
+    return previewItems.map((entry) => entry.media);
+  }, [previewItems]);
+
+  const totalPreviewItems = previewItems.length;
+
+  const currentPreviewPosition = totalPreviewItems > 0 ? previewIndex + 1 : 0;
+
+  const currentPreviewModelBadge = useMemo(() => {
+    if (!currentPreviewItem) return '';
+    return formatModelBadge((currentPreviewItem as any)?.metadata?.model_id || (currentPreviewEntry as any)?.groupMeta?.model_id);
+  }, [currentPreviewEntry, currentPreviewItem]);
+
+  const currentPreviewKind = useMemo(() => {
+    const current = currentPreviewItem as any;
+    if (!current) {
+      return { isVideo: false, isAudio: false };
+    }
+
+    const typeLower = String(current?.type || '').toLowerCase();
+    const pathLower = String(current?.serverFilePath || current?.uri || current?.url || current?.name || '').toLowerCase();
+    const looksVideoByExt = pathLower.endsWith('.mp4') || pathLower.endsWith('.webm') || pathLower.endsWith('.mov');
+    const looksAudioByExt = pathLower.endsWith('.mp3') || pathLower.endsWith('.wav') || pathLower.endsWith('.m4a') || pathLower.endsWith('.ogg');
+
+    return {
+      isVideo: isVideoStep || typeLower.startsWith('video') || looksVideoByExt,
+      isAudio: isAudioStep || typeLower.startsWith('audio') || looksAudioByExt,
+    };
+  }, [currentPreviewItem, isAudioStep, isVideoStep]);
 
   useEffect(() => {
     if (!isPreviewOpen) return;
     const onKey = (e: any) => {
-      const len = previewMediaGroup.length;
+      const len = previewItems.length;
       if (len === 0) return;
       if (e.key === 'ArrowRight') {
-        setPreviewIndex((i) => (i + 1) % len);
+        goToNextPreview();
       } else if (e.key === 'ArrowLeft') {
-        setPreviewIndex((i) => (i - 1 + len) % len);
+        goToPreviousPreview();
       } else if (e.key === 'Escape') {
         setIsPreviewOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isPreviewOpen, previewMediaGroup.length]);
+  }, [goToNextPreview, goToPreviousPreview, isPreviewOpen, previewItems.length]);
 
   if (!step) {
     return (
@@ -275,7 +353,6 @@ export function ResultsPanel({
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold" style={{ color: 'var(--editor-text-primary)' }}>Results</h3>
           {(() => {
-            const allItems = previewGroups.flatMap(([_, items]) => items);
             const selectedCount = allItems.filter((m: any) => (m as any)?.selected).length;
             const totalCount = allItems.length;
             if (selectedCount > 0) {
@@ -295,11 +372,9 @@ export function ResultsPanel({
       
       <div className="flex-1 overflow-y-auto scrollbar-hide">
         <div className={`grid ${gridColumnsClass}`}>
-          {previewGroups.flatMap(([gkey, items], gi) => {
-            const firstItem = items[0];
-            const meta = (firstItem as any)?.metadata;
-            return items.map((m: any, i: number) => {
-              const modelBadge = formatModelBadge((m as any)?.metadata?.model_id || meta?.model_id);
+          {previewItems.map((entry, globalIndex) => {
+            const { groupKey: gkey, groupIndex: gi, media: m, itemIndex: i, groupMeta } = entry;
+              const modelBadge = formatModelBadge((m as any)?.metadata?.model_id || (groupMeta as any)?.model_id);
               const typeLower = String((m as any)?.type || '').toLowerCase();
               const pathLower = String((m as any)?.serverFilePath || (m as any)?.uri || (m as any)?.url || (m as any)?.name || '').toLowerCase();
               const looksVideoByExt = pathLower.endsWith('.mp4') || pathLower.endsWith('.webm') || pathLower.endsWith('.mov');
@@ -338,7 +413,7 @@ export function ResultsPanel({
                     </div>
                     <div className="flex items-center justify-center gap-1.5 px-2 pb-2">
                       <button
-                        onClick={() => { setPreviewGroupKey(String(gkey)); setPreviewIndex(i); setIsPreviewOpen(true); }}
+                        onClick={() => openPreviewAtIndex(globalIndex)}
                         className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/15 text-white backdrop-blur-sm transition-all hover:bg-white/25"
                         title="View"
                       >
@@ -408,7 +483,7 @@ export function ResultsPanel({
 
                   <div
                     className={`grid grid-cols-1 ${(showBeforePreview && (m as any)?.before_url) ? 'md:grid-cols-2' : 'md:grid-cols-1'} cursor-pointer`}
-                    onClick={() => { setPreviewGroupKey(String(gkey)); setPreviewIndex(i); setIsPreviewOpen(true); }}
+                    onClick={() => openPreviewAtIndex(globalIndex)}
                   >
                     {(showBeforePreview && (m as any)?.before_url) && (
                       <div className="p-1 h-40 xl:h-48" style={{ background: 'transparent' }} data-before-col>
@@ -469,20 +544,19 @@ export function ResultsPanel({
                   </div>
                 </div>
               );
-            });
-          })}
+            })}
         </div>
       </div>
 
       {/* Fullscreen preview modal */}
-      {mounted && isPreviewOpen && previewMediaGroup.length > 0 &&
+      {mounted && isPreviewOpen && currentPreviewItem &&
         createPortal(
           <div className="fixed inset-0 z-50">
             <div className="absolute inset-0 bg-black/90 backdrop-blur-sm" onClick={() => setIsPreviewOpen(false)} />
             <div className="absolute inset-0 flex items-center justify-center p-1 md:p-2">
               <div className="relative w-[96vw] max-w-[2000px] h-[94vh]">
                 <div 
-                  className={`relative overflow-hidden grid grid-cols-1 ${(showBeforePreview && ((previewMediaGroup[previewIndex] as any)?.before_url)) ? 'md:grid-cols-2' : 'md:grid-cols-1'} gap-4 h-full min-h-0 rounded-2xl p-4 md:p-6`}
+                  className={`relative overflow-hidden grid grid-cols-1 ${(showBeforePreview && ((currentPreviewItem as any)?.before_url)) ? 'md:grid-cols-2' : 'md:grid-cols-1'} gap-4 h-full min-h-0 rounded-2xl p-4 md:p-6`}
                   style={{ background: '#050507', border: '1px solid var(--editor-border)' }}
                 >
                   <GlowingEffect
@@ -492,10 +566,10 @@ export function ResultsPanel({
                     borderWidth={1.5}
                     movementDuration={0.22}
                   />
-                  {(showBeforePreview && ((previewMediaGroup[previewIndex] as any)?.before_url)) && (
+                  {(showBeforePreview && ((currentPreviewItem as any)?.before_url)) && (
                     <div className="relative w-full h-full min-h-0 rounded-xl overflow-hidden" style={{ background: 'transparent' }} data-before-col>
                       <img
-                        src={resolveMediaUrl((previewMediaGroup[previewIndex] as any)?.before_url)}
+                        src={resolveMediaUrl((currentPreviewItem as any)?.before_url)}
                         alt="Before"
                         className="w-full h-full object-contain"
                         onError={(e) => {
@@ -517,15 +591,19 @@ export function ResultsPanel({
                     </div>
                   )}
                   <div className="relative w-full h-full min-h-0 rounded-xl overflow-hidden" style={{ background: 'transparent' }}>
-                    <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
+                    <div className="absolute top-3 left-3 z-10 flex items-center gap-2 flex-wrap">
+                      <span className="text-xs px-3 py-1.5 rounded-full bg-black/35 backdrop-blur-sm text-white/80 font-medium">{currentPreviewPosition} / {totalPreviewItems}</span>
+                      <span className="text-xs px-3 py-1.5 rounded-full bg-black/35 backdrop-blur-sm text-white/80 font-medium">Gen {(currentPreviewEntry?.groupIndex ?? 0) + 1}</span>
+                      {currentPreviewModelBadge && (
+                        <span className="max-w-[60vw] truncate text-xs px-3 py-1.5 rounded-full bg-black/35 backdrop-blur-sm text-white/80 font-medium">{currentPreviewModelBadge}</span>
+                      )}
+                    </div>
+                    <div className="absolute top-14 left-3 z-10 flex items-center gap-2">
                       <span className="text-xs px-3 py-1.5 rounded-full bg-gradient-to-r from-violet-500/80 to-fuchsia-500/80 backdrop-blur-sm text-white font-medium">After</span>
                     </div>
                     {(() => {
-                      const current: any = previewMediaGroup[previewIndex] as any;
-                      const tLower = String(current?.type || '').toLowerCase();
-                      const isVideoPreviewItem = isVideoStep || tLower.startsWith('video');
-                      const isAudioPreviewItem = isAudioStep || tLower.startsWith('audio');
-                      if (isVideoPreviewItem) {
+                      const current: any = currentPreviewItem as any;
+                      if (currentPreviewKind.isVideo) {
                         return (
                           <video
                             src={resolveMediaUrl(preferredMediaSrc(current))}
@@ -539,7 +617,7 @@ export function ResultsPanel({
                           />
                         );
                       }
-                      if (isAudioPreviewItem) {
+                      if (currentPreviewKind.isAudio) {
                         return (
                           <div className="absolute inset-0 w-full h-full flex flex-col items-center justify-center gap-4">
                             <audio
@@ -568,14 +646,14 @@ export function ResultsPanel({
                 </div>
                 <button
                   className="absolute left-4 top-1/2 -translate-y-1/2 p-3 bg-white/10 hover:bg-white/20 text-white rounded-full backdrop-blur-sm border border-white/10 transition-all"
-                  onClick={(e) => { e.stopPropagation(); const len = previewMediaGroup.length; if (len) setPreviewIndex((i) => (i - 1 + len) % len); }}
+                  onClick={(e) => { e.stopPropagation(); goToPreviousPreview(); }}
                   aria-label="Previous"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
                 </button>
                 <button
                   className="absolute right-4 top-1/2 -translate-y-1/2 p-3 bg-white/10 hover:bg-white/20 text-white rounded-full backdrop-blur-sm border border-white/10 transition-all"
-                  onClick={(e) => { e.stopPropagation(); const len = previewMediaGroup.length; if (len) setPreviewIndex((i) => (i + 1) % len); }}
+                  onClick={(e) => { e.stopPropagation(); goToNextPreview(); }}
                   aria-label="Next"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>

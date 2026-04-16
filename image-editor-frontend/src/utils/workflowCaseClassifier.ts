@@ -3,21 +3,22 @@ import type { WorkflowStepKind } from '@/services/workflowService';
 
 // Stable identifiers for the subset of compiler-supported workflow cases
 export type WorkflowCaseId =
+  | 'ANALYZE_ONLY'
   | 'IMAGE_GENERATE_STYLE'
+  | 'IMAGE_GENERATE_STYLE_VIDEO_GENERATE'
+  | 'IMAGE_GENERATE_STYLE_VIDEO_STYLE'
   | 'IMAGE_STYLE_ONLY'
+  | 'IMAGE_STYLE_VIDEO_GENERATE'
+  | 'IMAGE_STYLE_VIDEO_STYLE'
   | 'IMAGE_GENERATE_BLEND'
   | 'IMAGE_UPSCALE_ONLY'
   | 'IMAGE_GENERATE_UPSCALE'
   | 'IMAGE_GENERATE_ONLY'
-  | 'MIXED_GENERATE_STYLE_VIDEO_GENERATE'
-  | 'MIXED_GENERATE_STYLE_VIDEO_STYLE'
-  | 'MIXED_STYLE_VIDEO_GENERATE'
-  | 'MIXED_GENERATE_BLEND_VIDEO_GENERATE'
-  | 'MIXED_GENERATE_BLEND_VIDEO_STYLE'
-  | 'MIXED_GENERATE_VIDEO_GENERATE'
-  | 'MIXED_GENERATE_VIDEO_STYLE_EXPLAINER_A'
-  | 'MIXED_STYLE_VIDEO_STYLE'
-  | 'MIXED_GENERATE_TTS_VIDEO_STYLE_EXPLAINER_B'
+  | 'IMAGE_GENERATE_BLEND_VIDEO_GENERATE'
+  | 'IMAGE_GENERATE_BLEND_VIDEO_STYLE'
+  | 'IMAGE_GENERATE_VIDEO_GENERATE'
+  | 'IMAGE_GENERATE_VIDEO_STYLE'
+  | 'IMAGE_GENERATE_TTS_VIDEO_GENERATE'
   | 'VIDEO_GENERATE_ONLY'
   | 'VIDEO_STYLE_ONLY'
   | 'VIDEO_AUTO_CAPTION_ONLY'
@@ -81,14 +82,54 @@ export function inferWorkflowStepKind(
       idLower.includes('video_character_replace') ||
       desc.includes('character replacement');
 
+    const isLipSync =
+      title.includes('lip sync') ||
+      title.includes('lipsync') ||
+      idLower.includes('video_lipsync') ||
+      idLower.includes('lipsync') ||
+      desc.includes('lip sync') ||
+      desc.includes('lipsync');
+
     if (isCharacterReplacement) {
       return 'video_style';
+    }
+
+    if (isLipSync) {
+      return 'video_style';
+    }
+
+    const looksLikeVideoStyle =
+      title.includes('style video') ||
+      title.includes('animate') ||
+      desc.includes('stylize') ||
+      desc.includes('animate') ||
+      idLower.includes('video_style');
+
+    const looksLikeVideoGenerate =
+      title.includes('generate video') ||
+      title.includes('text to video') ||
+      desc.includes('generate video') ||
+      desc.includes('text to video') ||
+      idLower.includes('video_generate');
+
+    if (looksLikeVideoStyle) {
+      return 'video_style';
+    }
+
+    if (looksLikeVideoGenerate) {
+      return 'video_generate';
     }
 
     return hasUploadBefore ? 'video_style' : 'video_generate';
   }
 
   if (step.component_type === 'button_action') {
+    const looksLikeStyle =
+      title.includes('apply styles') ||
+      title.includes('style') ||
+      desc.includes('style') ||
+      idLower.includes('style');
+
     const hasImagePromptSchema =
       paramKeys.includes('provider_id') &&
       paramKeys.includes('model_id') &&
@@ -103,6 +144,10 @@ export function inferWorkflowStepKind(
       desc.includes('generate') ||
       desc.includes('create') ||
       idLower.includes('generate');
+
+    if (looksLikeStyle) {
+      return 'style';
+    }
 
     if (looksLikeGenerate || (hasImagePromptSchema && idLower.includes('generate'))) {
       return 'generate';
@@ -129,16 +174,6 @@ export function inferWorkflowStepKind(
       return 'blend';
     }
 
-    const looksLikeStyle =
-      title.includes('apply styles') ||
-      title.includes('style') ||
-      desc.includes('style') ||
-      idLower.includes('style');
-
-    if (looksLikeStyle) {
-      return 'style';
-    }
-
     if (hasImagePromptSchema && !looksLikeStyle) {
       return 'generate';
     }
@@ -161,9 +196,11 @@ export function classifyWorkflowCaseFromSteps(steps: Step[]): WorkflowCaseId | n
   if (sourceSteps.length === 0) return null;
 
   const counts: Partial<Record<WorkflowStepKind, number>> = {};
+  const classifiedKinds: WorkflowStepKind[] = [];
 
   sourceSteps.forEach((step, index) => {
     const kind = inferWorkflowStepKind(step, index, sourceSteps);
+    classifiedKinds.push(kind);
     const prev = counts[kind] || 0;
     counts[kind] = prev + 1;
   });
@@ -171,6 +208,7 @@ export function classifyWorkflowCaseFromSteps(steps: Step[]): WorkflowCaseId | n
   const hasKind = (k: WorkflowStepKind): boolean => (counts[k] || 0) > 0;
 
   const hasUpload = hasKind('upload');
+  const hasAnalyzeVideo = hasKind('analyze_video');
   const hasGenerate = hasKind('generate');
   const hasStyle = hasKind('style');
   const hasBlend = hasKind('blend');
@@ -179,8 +217,6 @@ export function classifyWorkflowCaseFromSteps(steps: Step[]): WorkflowCaseId | n
   const hasVideoStyle = hasKind('video_style');
   const hasAutoCaption = hasKind('auto_caption');
   const hasTts = hasKind('tts');
-
-  const hasVideoOrAudioCore = hasVideoGenerate || hasVideoStyle || hasAutoCaption || hasTts;
 
   const singletonKinds: WorkflowStepKind[] = [
     'generate',
@@ -200,102 +236,66 @@ export function classifyWorkflowCaseFromSteps(steps: Step[]): WorkflowCaseId | n
     }
   }
 
-  if (!hasVideoOrAudioCore) {
-    if (
-      hasGenerate &&
-      hasStyle &&
-      !hasBlend &&
-      !hasUpscale
-    ) {
-      return 'IMAGE_GENERATE_STYLE';
-    }
-
-    if (
-      hasGenerate &&
-      hasBlend &&
-      !hasStyle &&
-      !hasUpscale
-    ) {
-      return 'IMAGE_GENERATE_BLEND';
-    }
-
-    if (
-      hasGenerate &&
-      hasUpscale &&
-      !hasStyle &&
-      !hasBlend
-    ) {
-      return 'IMAGE_GENERATE_UPSCALE';
-    }
-
-    if (
-      hasStyle &&
-      !hasGenerate &&
-      !hasBlend &&
-      !hasUpscale
-    ) {
-      return 'IMAGE_STYLE_ONLY';
-    }
-
-    if (
-      hasUpscale &&
-      !hasGenerate &&
-      !hasStyle &&
-      !hasBlend
-    ) {
-      return 'IMAGE_UPSCALE_ONLY';
-    }
-
-    if (
-      hasGenerate &&
-      !hasStyle &&
-      !hasBlend &&
-      !hasUpscale &&
-      !hasUpload
-    ) {
-      return 'IMAGE_GENERATE_ONLY';
-    }
-
-    return null;
-  }
+  const styleSteps = sourceSteps.filter((_, index) => classifiedKinds[index] === 'style');
+  const allStyleStepsAreAnalysisLike =
+    styleSteps.length > 0 &&
+    styleSteps.every((step) => {
+      const title = String(step.title || '').toLowerCase();
+      const desc = String(step.description || '').toLowerCase();
+      return (
+        title.includes('analyze video') ||
+        desc.includes('analyze video') ||
+        title.includes('analyze reference') ||
+        desc.includes('analyze reference')
+      );
+    });
 
   if (
-    hasGenerate &&
-    hasTts &&
-    hasVideoStyle &&
-    !hasUpload &&
+    hasAnalyzeVideo &&
+    !hasGenerate &&
     !hasStyle &&
     !hasBlend &&
     !hasUpscale &&
     !hasVideoGenerate &&
-    !hasAutoCaption
-  ) {
-    return 'MIXED_GENERATE_TTS_VIDEO_STYLE_EXPLAINER_B';
-  }
-
-  if (
-    hasGenerate &&
-    hasStyle &&
-    hasVideoGenerate &&
-    !hasUpload &&
-    !hasBlend &&
-    !hasUpscale &&
     !hasVideoStyle &&
+    !hasAutoCaption &&
     !hasTts
   ) {
-    return 'MIXED_GENERATE_STYLE_VIDEO_GENERATE';
+    return 'ANALYZE_ONLY';
   }
 
   if (
     hasGenerate &&
     hasStyle &&
-    hasVideoStyle &&
-    !hasUpload &&
     !hasBlend &&
     !hasUpscale &&
-    !hasVideoGenerate
+    !hasVideoGenerate &&
+    !hasVideoStyle &&
+    !hasAutoCaption &&
+    !hasTts
   ) {
-    return 'MIXED_GENERATE_STYLE_VIDEO_STYLE';
+    return 'IMAGE_GENERATE_STYLE';
+  }
+
+  if (
+    hasGenerate &&
+    hasVideoGenerate &&
+    hasStyle &&
+    !hasBlend &&
+    !hasUpscale
+  ) {
+    return 'IMAGE_GENERATE_STYLE_VIDEO_GENERATE';
+  }
+
+  if (
+    hasStyle &&
+    hasVideoStyle &&
+    hasGenerate &&
+    !hasVideoGenerate &&
+    !hasBlend &&
+    !hasUpscale
+  ) {
+    return 'IMAGE_GENERATE_STYLE_VIDEO_STYLE';
   }
 
   if (
@@ -305,9 +305,28 @@ export function classifyWorkflowCaseFromSteps(steps: Step[]): WorkflowCaseId | n
     !hasBlend &&
     !hasUpscale &&
     !hasVideoStyle &&
+    !hasAutoCaption &&
     !hasTts
   ) {
-    return 'MIXED_STYLE_VIDEO_GENERATE';
+    return 'IMAGE_STYLE_VIDEO_GENERATE';
+  }
+
+  if (hasStyle && !hasVideoGenerate && !hasVideoStyle) {
+    return 'IMAGE_STYLE_ONLY';
+  }
+
+  if (
+    hasGenerate &&
+    !hasStyle &&
+    !hasBlend &&
+    !hasUpscale &&
+    !hasVideoGenerate &&
+    !hasVideoStyle &&
+    !hasAutoCaption &&
+    !hasTts &&
+    !hasUpload
+  ) {
+    return 'IMAGE_GENERATE_ONLY';
   }
 
   if (
@@ -318,7 +337,18 @@ export function classifyWorkflowCaseFromSteps(steps: Step[]): WorkflowCaseId | n
     !hasUpscale &&
     !hasVideoStyle
   ) {
-    return 'MIXED_GENERATE_BLEND_VIDEO_GENERATE';
+    return 'IMAGE_GENERATE_BLEND_VIDEO_GENERATE';
+  }
+
+  if (
+    hasGenerate &&
+    hasBlend &&
+    !hasStyle &&
+    !hasUpscale &&
+    !hasVideoGenerate &&
+    !hasVideoStyle
+  ) {
+    return 'IMAGE_GENERATE_BLEND';
   }
 
   if (
@@ -329,66 +359,80 @@ export function classifyWorkflowCaseFromSteps(steps: Step[]): WorkflowCaseId | n
     !hasUpscale &&
     !hasVideoGenerate
   ) {
-    return 'MIXED_GENERATE_BLEND_VIDEO_STYLE';
+    return 'IMAGE_GENERATE_BLEND_VIDEO_STYLE';
   }
 
   if (
     hasGenerate &&
-    hasVideoGenerate &&
-    !hasStyle &&
-    !hasBlend &&
-    !hasUpscale &&
-    !hasVideoStyle
-  ) {
-    return 'MIXED_GENERATE_VIDEO_GENERATE';
-  }
-
-  if (
-    hasGenerate &&
+    hasBlend &&
     hasVideoStyle &&
-    !hasStyle &&
-    !hasBlend &&
-    !hasUpscale &&
-    !hasVideoGenerate
-  ) {
-    return 'MIXED_GENERATE_VIDEO_STYLE_EXPLAINER_A';
-  }
-
-  if (
     hasStyle &&
-    hasVideoStyle &&
-    !hasGenerate &&
-    !hasBlend &&
     !hasUpscale &&
     !hasVideoGenerate &&
-    !hasAutoCaption &&
-    !hasTts
+    allStyleStepsAreAnalysisLike
   ) {
-    return 'MIXED_STYLE_VIDEO_STYLE';
+    return 'IMAGE_GENERATE_BLEND_VIDEO_STYLE';
+  }
+
+  if (hasUpscale && !hasStyle && !hasGenerate && !hasBlend) {
+    return 'IMAGE_UPSCALE_ONLY';
+  }
+
+  if (hasGenerate && hasUpscale && !hasStyle && !hasBlend) {
+    return 'IMAGE_GENERATE_UPSCALE';
   }
 
   if (
+    hasGenerate &&
     hasVideoGenerate &&
-    !hasGenerate &&
     !hasStyle &&
     !hasBlend &&
     !hasUpscale &&
     !hasVideoStyle &&
-    !hasAutoCaption &&
     !hasTts
+  ) {
+    return 'IMAGE_GENERATE_VIDEO_GENERATE';
+  }
+
+  if (
+    hasVideoGenerate &&
+    !hasGenerate &&
+    !hasStyle &&
+    !hasBlend &&
+    !hasUpscale &&
+    !hasVideoStyle
   ) {
     return 'VIDEO_GENERATE_ONLY';
   }
 
   if (
+    hasGenerate &&
     hasVideoStyle &&
-    !hasGenerate &&
     !hasStyle &&
     !hasBlend &&
     !hasUpscale &&
+    !hasVideoGenerate
+  ) {
+    return 'IMAGE_GENERATE_VIDEO_STYLE';
+  }
+
+  if (
+    hasStyle &&
+    hasVideoStyle &&
+    !hasGenerate &&
+    !hasBlend &&
+    !hasUpscale &&
+    !hasVideoGenerate
+  ) {
+    return 'IMAGE_STYLE_VIDEO_STYLE';
+  }
+
+  if (
+    hasVideoStyle &&
     !hasVideoGenerate &&
-    !hasAutoCaption &&
-    !hasTts
+    !hasStyle &&
+    !hasBlend &&
+    !hasUpscale
   ) {
     return 'VIDEO_STYLE_ONLY';
   }
@@ -404,6 +448,20 @@ export function classifyWorkflowCaseFromSteps(steps: Step[]): WorkflowCaseId | n
     !hasTts
   ) {
     return 'VIDEO_AUTO_CAPTION_ONLY';
+  }
+
+  if (
+    hasGenerate &&
+    hasTts &&
+    hasVideoGenerate &&
+    !hasUpload &&
+    !hasStyle &&
+    !hasBlend &&
+    !hasUpscale &&
+    !hasVideoStyle &&
+    !hasAutoCaption
+  ) {
+    return 'IMAGE_GENERATE_TTS_VIDEO_GENERATE';
   }
 
   if (

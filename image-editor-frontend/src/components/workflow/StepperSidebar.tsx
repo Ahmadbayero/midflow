@@ -289,7 +289,7 @@ export default function StepperSidebar({
                     style={{ color: 'var(--editor-text-primary)' }}
                   >
                     <div className="h-8 w-8 rounded-lg flex items-center justify-center" style={{ background: 'var(--editor-bg-tertiary)' }}><ImageIcon className="h-4 w-4" style={{ color: 'var(--editor-text-muted)' }} /></div>
-                    <div className="flex flex-col text-left"><span className="font-medium">Apply Styles</span><span className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Apply styles to uploaded media</span></div>
+                    <div className="flex flex-col text-left"><span className="font-medium">Apply Styles</span><span className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Apply styles to uploaded or generated images</span></div>
                   </button>
                   <button
                     type="button"
@@ -666,7 +666,7 @@ export default function StepperSidebar({
                   </div>
                   <div className="flex flex-col text-left">
                     <span className="font-medium">Apply Styles</span>
-                    <span className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Apply styles to uploaded media</span>
+                    <span className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Apply styles to uploaded or generated images</span>
                   </div>
                 </button>
                 <button

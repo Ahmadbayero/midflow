@@ -48,7 +48,7 @@ export const MANUAL_TOOL_PRESETS: ManualToolPreset[] = [
   {
     kind: 'style',
     label: 'Apply Styles',
-    description: 'Apply styles to uploaded media',
+    description: 'Apply styles to uploaded or generated images',
     workflowName: 'Stylize Images Workflow',
     sequence: ['upload', 'style', 'download'],
   },

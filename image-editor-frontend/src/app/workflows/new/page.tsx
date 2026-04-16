@@ -28,7 +28,7 @@ export default function NewWorkflowBuilderPage() {
   const router = useRouter();
   const [workflowName, setWorkflowName] = useState('Manual Workflow');
   const [styleTitle, setStyleTitle] = useState('Apply Styles (AI)');
-  const [styleDescription, setStyleDescription] = useState('Generate styled versions of your uploaded images.');
+  const [styleDescription, setStyleDescription] = useState('Generate styled versions of uploaded or generated images.');
   const [prompt, setPrompt] = useState('Generate 2 different styles of my images.');
   const [providerId, setProviderId] = useState('replicate');
   const [modelId, setModelId] = useState('bytedance/seedream-4');

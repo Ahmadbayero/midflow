@@ -2246,6 +2246,12 @@ export default function WorkflowPage() {
       }
 
       if (step.component_type === 'button_action') {
+        const looksLikeStyle =
+          title.includes('apply styles') ||
+          title.includes('style') ||
+          desc.includes('style') ||
+          idLower.includes('style');
+
         const hasImagePromptSchema =
           paramKeys.includes('provider_id') &&
           paramKeys.includes('model_id') &&
@@ -2260,6 +2266,10 @@ export default function WorkflowPage() {
           desc.includes('generate') ||
           desc.includes('create') ||
           idLower.includes('generate');
+
+        if (looksLikeStyle) {
+          return 'style';
+        }
 
         if (looksLikeGenerate || (hasImagePromptSchema && idLower.includes('generate'))) {
           return 'generate';
@@ -2276,16 +2286,6 @@ export default function WorkflowPage() {
         }
         if (title.includes('upscale') || desc.includes('upscale') || (desc.includes('enhance') && desc.includes('resolution'))) return 'upscale';
         if (title.includes('blend') || desc.includes('blend') || desc.includes('composite')) return 'blend';
-        const looksLikeStyle =
-          title.includes('apply styles') ||
-          title.includes('style') ||
-          desc.includes('style') ||
-          idLower.includes('style');
-
-        if (looksLikeStyle) {
-          return 'style';
-        }
-
         if (hasImagePromptSchema && !looksLikeStyle) {
           return 'generate';
         }
@@ -3694,7 +3694,7 @@ export default function WorkflowPage() {
           const selectedPrev = prevMedia.filter((m: any) => !!(m?.selected));
           if (selectedPrev.length > 0) {
             const assetsFromPrevSelected = selectedPrev.map((m: any, j: number) => {
-              const srcUrl = m?.url || m?.before_url || m?.original_url;
+              const srcUrl = m?.serverFilePath || m?.url || m?.before_url || m?.original_url;
               const image_uri = toStaticUri(srcUrl);
               if (!image_uri) return null;
               const mid = String(m?.id || m?.media_id || datasetAssets[j]?.media_id || `output_${j}`);
@@ -3710,7 +3710,7 @@ export default function WorkflowPage() {
           
           if (datasetAssets.length === 0) {
             const assetsFromPrevAll = prevMedia.map((m: any, j: number) => {
-              const srcUrl = m?.url || m?.before_url || m?.original_url;
+              const srcUrl = m?.serverFilePath || m?.url || m?.before_url || m?.original_url;
               const image_uri = toStaticUri(srcUrl);
               if (!image_uri) return null;
               const mid = String(m?.id || m?.media_id || datasetAssets[j]?.media_id || `output_${j}`);
@@ -4165,8 +4165,41 @@ export default function WorkflowPage() {
         // we should ensure datasetAssets is empty unless we are performing a
         // specific regeneration. This prevents the backend from seeing
         // upstream upload assets and confusing them for init_images.
-        if (!isVideoStep && !isAudioStep && !usesScatterForStep && !isCompositeStep && !options?.regenTargetMediaId) {
+        // Detect steps that inherently require an init_image (style, upscale)
+        // so we never accidentally blank their dataset assets even if the
+        // scatter-edge detection is stale.
+        const isLikelyInitImageStep = titleLower.includes('style') || titleLower.includes('upscale');
+        console.log(`[handleActionClick] Pre-execute check: stepId=${stepId} usesScatter=${usesScatterForStep} isVideo=${isVideoStep} isAudio=${isAudioStep} isComposite=${isCompositeStep} isLikelyInitImage=${isLikelyInitImageStep} dataset=${datasetAssets.length} regen=${options?.regenTargetMediaId || 'none'}`);
+        if (!isVideoStep && !isAudioStep && !usesScatterForStep && !isLikelyInitImageStep && !isCompositeStep && !options?.regenTargetMediaId) {
           datasetAssets = [];
+        }
+
+        // Safety-net: if this step depends on the scatter node (or looks like
+        // a style/upscale step) but datasetAssets ended up empty (e.g.,
+        // upstream media lookup missed generated media on the first
+        // execution), try to populate from the UI-visible input media list.
+        // This ensures style/upscale steps that require an init_image always
+        // receive their selected input.
+        if ((usesScatterForStep || isLikelyInitImageStep) && datasetAssets.length === 0 && !options?.regenTargetMediaId) {
+          try {
+            const inputMedia = getInputMediaForStep(stepId);
+            const excludedSet = excludedInputMediaByStep[stepId];
+            const included = (inputMedia || []).filter((m: any) => !excludedSet || !excludedSet.has(m.id));
+            if (included.length > 0) {
+              datasetAssets = included.map((m: any) => {
+                const srcUrl = m?.serverFilePath || m?.url;
+                const image_uri = toStaticUri(srcUrl);
+                if (!image_uri) return null;
+                const mid = String(m.id || m.media_id);
+                const serverPath = toServerWebPath(srcUrl);
+                if (serverPath) beforeByMediaIdServerPath[mid] = serverPath;
+                return { media_id: mid, image_uri };
+              }).filter(Boolean) as { media_id: string; image_uri: string }[];
+              console.log(`[handleActionClick] Safety-net: populated ${datasetAssets.length} dataset assets from input media for scatter-dependent step ${stepId}`);
+            }
+          } catch (e) {
+            console.warn('[handleActionClick] Safety-net fallback for scatter-dependent step failed:', e);
+          }
         }
         // Execute via PlanV2
         const result = await executePlanV2Step({

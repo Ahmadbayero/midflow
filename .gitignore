@@ -62,6 +62,12 @@ htmlcov/
 playwright-report/
 test-results/
 
+# Worker static artifacts (uploads, temp files, processed outputs)
+apps/worker/static/uploads/
+apps/worker/static/temp/
+apps/worker/static/processed/
+apps/worker/static/exports/
+
 # Large model/weight files (keep scripts, ignore weights)
 **/*.ckpt
 **/*.pth

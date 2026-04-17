@@ -5,7 +5,6 @@ from urllib.parse import urlparse
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY")
-SUPABASE_JWT_SECRET = os.getenv("SUPABASE_JWT_SECRET")
 
 def _split_csv_env(name: str) -> list[str]:
     raw = os.getenv(name, "")

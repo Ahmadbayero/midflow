@@ -267,11 +267,8 @@ def _json_clone(value: Any) -> Any:
 def _workflow_share_secret() -> str:
     for candidate in [
         os.getenv("WORKFLOW_SHARE_SECRET"),
-        os.getenv("SUPABASE_JWT_SECRET"),
-        os.getenv("SUPABASE_SERVICE_ROLE_KEY"),
-        os.getenv("SUPABASE_KEY"),
-        os.getenv("SUPABASE_ANON_KEY"),
         os.getenv("ADMIN_API_SECRET"),
+        os.getenv("SUPABASE_SERVICE_ROLE_KEY"),
     ]:
         secret = str(candidate or "").strip()
         if secret:

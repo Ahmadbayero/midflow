@@ -57,13 +57,22 @@ services:
         NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
         NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL}
     restart: unless-stopped
-    env_file:
-      - ../.env.production
+    # SECURITY: Do NOT use env_file here — the frontend must never hold
+    # backend secrets.  Only expose the vars it actually needs at runtime.
     environment:
       NODE_ENV: production
       PORT: 3000
       HOSTNAME: 0.0.0.0
       INTERNAL_API_URL: ${INTERNAL_API_URL:-http://api:8000}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+      NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL}
+      NEXT_PUBLIC_HCAPTCHA_SITE_KEY: ${NEXT_PUBLIC_HCAPTCHA_SITE_KEY:-}
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Billing routes (ideally move these to backend API long-term)
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY}
+      ADMIN_API_SECRET: ${ADMIN_API_SECRET}
     depends_on:
       - api
     expose:

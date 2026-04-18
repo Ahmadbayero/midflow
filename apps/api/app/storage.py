@@ -19,6 +19,19 @@ except Exception:
     SUPABASE_URL = None
     SUPABASE_KEY = None
 
+
+def _supabase_headers(*, content_type: Optional[str] = None) -> Dict[str, str]:
+    key = str(SUPABASE_KEY or "").strip()
+    headers: Dict[str, str] = {}
+    if not key:
+        return headers
+    headers["apikey"] = key
+    if not key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {key}"
+    if content_type:
+        headers["Content-Type"] = content_type
+    return headers
+
 SUPABASE_STORAGE_PUBLIC = (
     os.getenv("SUPABASE_STORAGE_PUBLIC", "false").lower() in {"1", "true", "yes"}
 )
@@ -73,11 +86,8 @@ def upload_to_bucket(
                 key = f"users/{uid}/workflows/{wid}/steps/{sid}/{uuid.uuid4().hex}_{fname}"
         url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}/{key}"
         ctype = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
-        headers = {
-            "Authorization": f"Bearer {SUPABASE_KEY}",
-            "Content-Type": ctype,
-            "x-upsert": "true",
-        }
+        headers = _supabase_headers(content_type=ctype)
+        headers["x-upsert"] = "true"
         with open(file_path, "rb") as f:
             resp = requests.put(url, data=f, headers=headers, timeout=60)
         if resp.status_code not in (200, 201):
@@ -120,9 +130,7 @@ def delete_from_bucket(bucket: Optional[str], key: Optional[str]) -> bool:
         return False
     try:
         url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}/{key}"
-        headers = {
-            "Authorization": f"Bearer {SUPABASE_KEY}",
-        }
+        headers = _supabase_headers()
         resp = requests.delete(url, headers=headers, timeout=30)
         if resp.status_code in (200, 204):
             logger.info("[delete_from_bucket] Deleted: bucket=%s, key=%s", bucket, key)
@@ -143,10 +151,7 @@ def list_bucket_keys(bucket: Optional[str], prefix: Optional[str]) -> List[str]:
     seen_keys: set[str] = set()
     seen_prefixes: set[str] = set()
     pending_prefixes: List[str] = [str(prefix).strip().strip("/")]
-    headers = {
-        "Authorization": f"Bearer {SUPABASE_KEY}",
-        "Content-Type": "application/json",
-    }
+    headers = _supabase_headers(content_type="application/json")
     base_url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/list/{bucket}"
     while pending_prefixes:
         current_prefix = pending_prefixes.pop()
@@ -224,9 +229,7 @@ def read_json_from_bucket(bucket: Optional[str], key: Optional[str]) -> Optional
         return None
     try:
         url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}/{key}"
-        headers = {
-            "Authorization": f"Bearer {SUPABASE_KEY}",
-        }
+        headers = _supabase_headers()
         resp = requests.get(url, headers=headers, timeout=30)
         if resp.status_code != 200:
             return None

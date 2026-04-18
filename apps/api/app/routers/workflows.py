@@ -504,10 +504,11 @@ def _generate_signed_urls(bucket: str, object_paths: List[str], expires_in: int 
     if not paths:
         return {}
     headers = {
-        "Authorization": f"Bearer {supabase_key}",
         "apikey": supabase_key,
         "Content-Type": "application/json",
     }
+    if not supabase_key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {supabase_key}"
 
     def _normalize_signed(signed_url: Any) -> Optional[str]:
         try:

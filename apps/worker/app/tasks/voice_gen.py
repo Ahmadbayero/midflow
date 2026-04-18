@@ -70,10 +70,12 @@ def _upload_and_get_url(
         url = f"{supabase_url}/storage/v1/object/{bucket}/{key}"
         ctype = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
         headers = {
-            "Authorization": f"Bearer {supabase_key}",
+            "apikey": supabase_key,
             "Content-Type": ctype,
             "x-upsert": "true",
         }
+        if not supabase_key.startswith("sb_"):
+            headers["Authorization"] = f"Bearer {supabase_key}"
         with open(file_path, "rb") as f:
             resp = requests.put(url, data=f, headers=headers, timeout=120)
         if resp.status_code not in (200, 201):

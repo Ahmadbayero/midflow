@@ -1076,7 +1076,7 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "key": "generate_audio",
             "type": "boolean",
             "description": "Generate native audio. Mutually exclusive with reference video.",
-            "default": False,
+            "default": True,
         },
         {
             "key": "reference_video",

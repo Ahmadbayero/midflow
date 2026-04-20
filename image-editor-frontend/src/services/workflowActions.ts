@@ -64,7 +64,7 @@ export const MANUAL_TOOL_PRESETS: ManualToolPreset[] = [
     label: 'Style Video',
     description: 'Stylize or animate video content',
     workflowName: 'Style Video Workflow',
-    sequence: ['video_style', 'download'],
+    sequence: ['upload', 'video_style', 'download'],
   },
   {
     kind: 'video_character_replace',

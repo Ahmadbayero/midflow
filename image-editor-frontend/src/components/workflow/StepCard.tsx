@@ -92,26 +92,26 @@ function RichSelect({
     const width = Math.min(preferredWidth, window.innerWidth - viewportPadding * 2);
     const left = Math.min(Math.max(viewportPadding, rect.left), window.innerWidth - width - viewportPadding);
 
-    if (dense) {
-      // Simple: open directly below the trigger, capped height
-      const top = rect.bottom + menuGap;
-      const maxHeight = Math.min(360, window.innerHeight - top - viewportPadding);
-      setMenuStyle({ position: 'fixed', top, left, width, maxHeight, overflowY: 'auto' });
-      return;
-    }
+    const preferredMaxHeight = dense ? 360 : 440;
+    const minVisibleHeight = dense ? 160 : 220;
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - menuGap - viewportPadding);
+    const spaceAbove = Math.max(0, rect.top - menuGap - viewportPadding);
+    const openBelow = spaceBelow >= minVisibleHeight || spaceBelow >= spaceAbove;
 
-    // Floating: use almost the full viewport height for long lists (models/voices)
-    const maxHeight = Math.max(220, window.innerHeight - viewportPadding * 2);
-    let top = rect.bottom + menuGap;
-    if (top + maxHeight > window.innerHeight - viewportPadding) {
-      top = Math.max(viewportPadding, window.innerHeight - viewportPadding - maxHeight);
-    }
+    const maxHeight = Math.max(
+      120,
+      Math.min(preferredMaxHeight, openBelow ? spaceBelow : spaceAbove),
+    );
+    const top = openBelow
+      ? rect.bottom + menuGap
+      : Math.max(viewportPadding, rect.top - menuGap - maxHeight);
+
     setMenuStyle({
       position: 'fixed',
       top,
       left,
       width,
-      maxHeight: window.innerHeight - top - viewportPadding,
+      maxHeight,
       overflowY: 'auto',
     });
   }, [dense]);
@@ -1257,8 +1257,18 @@ export function StepCard({
     return [tagsStr, countLabel].filter(Boolean).join(' ');
   }, [getModelModeTags]);
 
+  const getLipsyncModelInputHint = useCallback((model: any): string => {
+    const modelId = String(model?.id || '').trim().toLowerCase();
+    if (modelId === 'veed/fabric-1.0') return '[image, audio]';
+    if (modelId === 'sync/lipsync-2-pro') return '[video, audio]';
+    return '';
+  }, []);
+
   const formatModelLabel = (model: any): string => {
     if (!model) return '';
+    const modelId = String(model?.id || '').trim().toLowerCase();
+    if (modelId === 'veed/fabric-1.0') return 'Fabric 1.0 (VEED)';
+    if (modelId === 'sync/lipsync-2-pro') return 'Lipsync 2 Pro';
     return String(model.name || model.id || '').trim() || 'Model';
   };
 
@@ -1317,7 +1327,7 @@ export function StepCard({
       items: group.items.map((model: any) => ({
         value: String(model?.id || ''),
         label: formatModelLabel(model),
-        description: getModelOptionDescription(model, provider),
+        description: getLipsyncModelInputHint(model) || getModelOptionDescription(model, provider),
         disabled: isModelDisabledForCurrentContext(model),
       })),
     }));
@@ -2418,9 +2428,20 @@ export function StepCard({
           return step.component_type === 'button_action' && looksLikeStyle;
         })();
 
-        const _isGenerateLikeForInputMedia = isManualStyleStepForInputMedia || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep;
+        const isCharacterReplacementStep = (() => {
+          const title = String(step.title || '').toLowerCase();
+          const desc = String(step.description || '').toLowerCase();
+          const idLower = String(step.id || '').toLowerCase();
+          return (
+            title.includes('character replacement') ||
+            desc.includes('character replacement') ||
+            idLower.includes('video_character_replace')
+          );
+        })();
 
-        const showInputMediaList = isManualStyleStepForInputMedia || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep;
+        const _isGenerateLikeForInputMedia = isManualStyleStepForInputMedia || isCharacterReplacementStep || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep;
+
+        const showInputMediaList = isManualStyleStepForInputMedia || isCharacterReplacementStep || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep;
 
         return (
           <div className="mt-4">
@@ -2558,7 +2579,6 @@ export function StepCard({
                           groups={modelDropdownGroups}
                           placeholder="Select a model"
                           className="min-w-0"
-                          dense={isVideoLipsyncStep}
                         />
                       </div>
                       {!shouldSplitTopControlRows && aspectRatioOptions.length > 0 && (

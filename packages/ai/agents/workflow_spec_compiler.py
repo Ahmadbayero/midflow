@@ -2878,15 +2878,29 @@ def build_plan_v2_from_spec(spec: WorkflowSpec, *, dataset_key: str = "dataset.a
         # Bind voice/model/text to this step's UI inputs via placeholders.
         tool_params.setdefault("voice_id", f"${{step.{tts_step.id}.voice_id}}")
         tool_params.setdefault("model_id", f"${{step.{tts_step.id}.model_id}}")
-        tool_params.setdefault("text", f"${{step.{tts_step.id}.text}}")
+        if tool_cfg.name != "voice.gen.speech_to_speech":
+            tool_params.setdefault("text", f"${{step.{tts_step.id}.text}}")
 
         # Default to a single output item when items not provided.
         if "items" not in tool_params:
-            tool_params["items"] = [
-                {
-                    "output_uri": f"static://processed/${{run.id}}/{tts_step.id}/${{uuid()}}/tts.mp3",
-                }
-            ]
+            if tool_cfg.name == "voice.gen.speech_to_speech":
+                tool_params["items"] = [
+                    {
+                        "input_uri": "${iter.asset_uri}",
+                        "output_uri": f"static://processed/${{run.id}}/{tts_step.id}/${{iter.media_id}}/converted.mp3",
+                    }
+                ]
+            else:
+                tool_params["items"] = [
+                    {
+                        "output_uri": f"static://processed/${{run.id}}/{tts_step.id}/${{uuid()}}/tts.mp3",
+                    }
+                ]
+
+        if tool_cfg.name == "voice.gen.speech_to_speech":
+            for it in tool_params.get("items", []):
+                if "input_uri" not in it:
+                    it["input_uri"] = "${iter.asset_uri}"
 
         # Clean up any explicit None values.
         tool_params["items"] = [

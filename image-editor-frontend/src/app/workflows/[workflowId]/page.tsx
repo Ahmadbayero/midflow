@@ -2144,9 +2144,14 @@ export default function WorkflowPage() {
         desc.includes('lipsync') ||
         idLower.includes('video_lipsync');
 
+      const isCharacterReplacementStep =
+        title.includes('character replacement') ||
+        desc.includes('character replacement') ||
+        idLower.includes('video_character_replace');
+
       const isAnalysisStep = paramKeys.has('max_scenes') && (paramKeys.has('brand_description') || paramKeys.has('target_audience'));
 
-      return looksLikeStyle || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep;
+      return looksLikeStyle || isVideoLipsyncStep || isCharacterReplacementStep || isAutoCaptionStep || isAnalysisStep;
     } catch {
       return false;
     }
@@ -3765,17 +3770,23 @@ export default function WorkflowPage() {
               };
             }))).filter(Boolean) as { media_id: string; image_uri: string; media_type?: 'image' | 'video' | 'audio'; audio_duration_seconds?: number }[];
 
+            const effectiveAssetsFromUi = (
+              isCompositeStep && !isVideoStep && !isAudioStep
+                ? assetsFromUi.filter(asset => !asset.media_type || asset.media_type === 'image')
+                : assetsFromUi
+            );
+
             if (isVideoStep) {
               const prevCount = datasetAssets.length;
-              datasetAssets = assetsFromUi;
+              datasetAssets = effectiveAssetsFromUi;
               console.log(
-                `[handleActionClick] Video step ${stepId}: rebuilding dataset assets from currently included UI input media: ${assetsFromUi.length} (was ${prevCount})`
+                `[handleActionClick] Video step ${stepId}: rebuilding dataset assets from currently included UI input media: ${effectiveAssetsFromUi.length} (was ${prevCount})`
               );
-            } else if (assetsFromUi.length > 0) {
+            } else if (effectiveAssetsFromUi.length > 0) {
               const prevCount = datasetAssets.length;
-              datasetAssets = assetsFromUi;
+              datasetAssets = effectiveAssetsFromUi;
               console.log(
-                `[handleActionClick] Composite step ${stepId}: building dataset assets from ALL UI input media: ${assetsFromUi.length} (was ${prevCount})`
+                `[handleActionClick] Composite step ${stepId}: building dataset assets from ALL UI input media: ${effectiveAssetsFromUi.length} (was ${prevCount})`
               );
             }
           } catch (e) {
@@ -4157,6 +4168,68 @@ export default function WorkflowPage() {
         // currentStepInputs we just normalized, so any live edits win over
         // stored/default values.
         stepInputsToSend[stepId] = _applyPromptLineFilter(stepId, currentStepInputs);
+
+        try {
+          const inputMediaForThisStep = getInputMediaForStep(stepId);
+          const excludedSet = excludedInputMediaByStep[stepId];
+          const includedInputMedia = (inputMediaForThisStep || []).filter((m: any) => !excludedSet || !excludedSet.has(m.id));
+          const currentStepInputsToSend = { ...(stepInputsToSend[stepId] || {}) };
+
+          const firstUriForType = (wantedType: 'image' | 'video' | 'audio'): string | null => {
+            for (const media of includedInputMedia) {
+              if (classifyMediaType(media) !== wantedType) continue;
+              const uri = toStaticUri((media as any)?.serverFilePath || (media as any)?.url || '');
+              if (uri) return uri;
+            }
+            return null;
+          };
+
+          const selectedImageUri = firstUriForType('image');
+          const selectedVideoUri = firstUriForType('video');
+          const selectedAudioUri = firstUriForType('audio');
+
+          if (isKlingVideoToVideoStep) {
+            if (selectedImageUri && currentStepInputsToSend['image_uri'] == null) {
+              currentStepInputsToSend['image_uri'] = selectedImageUri;
+            }
+            if (selectedVideoUri && currentStepInputsToSend['video_uri'] == null) {
+              currentStepInputsToSend['video_uri'] = selectedVideoUri;
+            }
+          }
+
+          if (isLipsyncVideoStep) {
+            if (selectedImageUri && currentStepInputsToSend['image_uri'] == null) {
+              currentStepInputsToSend['image_uri'] = selectedImageUri;
+            }
+            if (selectedVideoUri && currentStepInputsToSend['video_uri'] == null) {
+              currentStepInputsToSend['video_uri'] = selectedVideoUri;
+            }
+            if (selectedAudioUri && currentStepInputsToSend['audio_uri'] == null) {
+              currentStepInputsToSend['audio_uri'] = selectedAudioUri;
+            }
+          }
+
+          if (isVoiceChange) {
+            const selectedVoiceInputUri = selectedAudioUri || selectedVideoUri;
+            if (selectedVoiceInputUri && currentStepInputsToSend['input_uri'] == null) {
+              currentStepInputsToSend['input_uri'] = selectedVoiceInputUri;
+            }
+          }
+
+          if (isBlendModeStep || (isCompositeStep && !isVideoStep && !isAudioStep)) {
+            const selectedImageUris = includedInputMedia
+              .filter((media: any) => classifyMediaType(media) === 'image')
+              .map((media: any) => toStaticUri(media?.serverFilePath || media?.url || ''))
+              .filter((uri: string) => !!uri);
+            if (selectedImageUris.length > 0) {
+              currentStepInputsToSend['image_uris'] = selectedImageUris;
+            }
+          }
+
+          stepInputsToSend[stepId] = currentStepInputsToSend;
+        } catch (e) {
+          console.warn('[handleActionClick] Failed to enrich step inputs with selected media URIs:', e);
+        }
 
         // Capture the model_id used for this generation so UI rows stay stable even if the picker changes later
         const modelIdForGeneration: string = String(currentStepInputs['model_id'] || '').trim();

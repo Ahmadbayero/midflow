@@ -1,6 +1,22 @@
 {$APP_HOST} {
   encode zstd gzip
 
+  # ── Security headers (applied to every response) ──────────────
+  header {
+    # Mitigate XSS – allow inline scripts/styles required by Next.js
+    Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' blob: https:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self' https:;"
+    # Clickjacking protection (belt-and-suspenders with frame-ancestors)
+    X-Frame-Options "DENY"
+    # Force HTTPS on all future visits for 1 year
+    Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    # Limit referrer leakage to third parties
+    Referrer-Policy "strict-origin-when-cross-origin"
+    # Prevent MIME-type sniffing
+    X-Content-Type-Options "nosniff"
+    # Opt out of Google FLoC / Topics
+    Permissions-Policy "interest-cohort=()"
+  }
+
   @api path /v1/* /static/* /api/uploads/* /health
   handle @api {
     reverse_proxy api:8000

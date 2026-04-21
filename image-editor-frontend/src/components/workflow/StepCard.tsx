@@ -471,6 +471,7 @@ export interface StepCardProps {
   onFileDelete?: (fileId: string) => void; // To delete an uploaded file
   onMediaToggleSelection?: (mediaId: string) => void; // Toggle selection state for Fill outputs
   onActionClick: () => void;
+  onCancelExecution?: () => void;
   onOpenEditor?: () => void;
   onManualMaskCreation?: () => void; // For manual mask creation option
   validationError?: string; 
@@ -499,6 +500,7 @@ export function StepCard({
   onDelete,
   onChangeType: _onChangeType,
   onActionClick,
+  onCancelExecution,
   onOpenEditor,
   onManualMaskCreation,
   onFilesChange,
@@ -3202,70 +3204,89 @@ export function StepCard({
               )}
             {renderActionDock(
               <>
-                <button
-                  onClick={() => {
-                    const plan: any = videoStyleClientPlan;
-                    const hasPlanError =
-                      isVideoStyleStep && plan && plan.ok === false && typeof plan.error === 'string' && plan.error.length > 0;
-                    if (hasPlanError) {
-                      return;
+                {(isActionLoading || executionStatus === 'running') ? (
+                  <div className="flex gap-1.5 w-full">
+                    <button
+                      disabled
+                      className="flex-1 text-white font-semibold transition-all duration-200 editor-btn-primary loading-pulse opacity-90 disabled:cursor-not-allowed rounded-l-lg rounded-r-none"
+                    >
+                      <span className="flex items-center justify-center gap-2">
+                        <svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+                        </svg>
+                        <span>{normalizedTitle}...</span>
+                      </span>
+                    </button>
+                    {onCancelExecution && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); onCancelExecution(); }}
+                        className="px-3 text-white font-semibold transition-all duration-200 rounded-r-lg rounded-l-none hover:brightness-110"
+                        style={{ background: 'var(--editor-error, #ef4444)' }}
+                        title="Cancel execution (1 credit fee)"
+                      >
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                          <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => {
+                      const plan: any = videoStyleClientPlan;
+                      const hasPlanError =
+                        isVideoStyleStep && plan && plan.ok === false && typeof plan.error === 'string' && plan.error.length > 0;
+                      if (hasPlanError) {
+                        return;
+                      }
+
+                      const isComplexVideoStyle =
+                        isVideoStyleStep &&
+                        plan &&
+                        plan.ok &&
+                        typeof plan.promptCount === 'number' &&
+                        typeof plan.imageCount === 'number' &&
+                        plan.promptCount > 1 &&
+                        plan.imageCount > 1;
+
+                      if (isComplexVideoStyle) {
+                        setIsVideoStyleConfirmOpen(true);
+                        return;
+                      }
+
+                      onActionClick();
+                    }}
+                    disabled={
+                      isStepDisabled ||
+                      !!isActionLoading ||
+                      (isVideoStyleStep && videoStyleClientPlan !== null && videoStyleClientPlan.ok === false)
                     }
-
-                    const isComplexVideoStyle =
-                      isVideoStyleStep &&
-                      plan &&
-                      plan.ok &&
-                      typeof plan.promptCount === 'number' &&
-                      typeof plan.imageCount === 'number' &&
-                      plan.promptCount > 1 &&
-                      plan.imageCount > 1;
-
-                    if (isComplexVideoStyle) {
-                      setIsVideoStyleConfirmOpen(true);
-                      return;
+                    className={`w-full text-white font-semibold transition-all duration-200 disabled:cursor-not-allowed 
+                      ${executionStatus === 'success' ? 'editor-btn-success' : ''}
+                      ${executionStatus === 'error' ? 'editor-btn-danger' : ''}
+                      ${!executionStatus ? 'editor-btn-primary' : ''}`
                     }
-
-                    onActionClick();
-                  }}
-                  disabled={
-                    isStepDisabled ||
-                    !!isActionLoading ||
-                    executionStatus === 'running' ||
-                    (isVideoStyleStep && videoStyleClientPlan !== null && videoStyleClientPlan.ok === false)
-                  }
-                  className={`w-full text-white font-semibold transition-all duration-200 disabled:cursor-not-allowed 
-                    ${executionStatus === 'success' ? 'editor-btn-success' : ''}
-                    ${executionStatus === 'error' ? 'editor-btn-danger' : ''}
-                    ${!executionStatus || executionStatus === 'running' ? 'editor-btn-primary' : ''}
-                    ${executionStatus === 'running' || isActionLoading ? 'loading-pulse opacity-90' : ''}`
-                  }
-                >
-                  {isActionLoading || executionStatus === 'running' ? (
-                    <span className="flex items-center justify-center gap-2">
-                      <svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
-                      </svg>
-                      <span>{normalizedTitle}...</span>
-                    </span>
-                  ) : executionStatus === 'success' ? (
-                     <span className="flex items-center justify-center gap-2">
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                        <path fillRule="evenodd" d="M4 4a1 1 0 011 1v3a1 1 0 102 0V6.414l2.293 2.293a1 1 0 001.414-1.414L8.414 5H10a1 1 0 100-2H5a1 1 0 00-1 1zm12 12a1 1 0 01-1 1h-5a1 1 0 110-2h1.586l-2.293-2.293a1 1 0 011.414-1.414L14 13.586V12a1 1 0 112 0v4z" clipRule="evenodd" />
-                      </svg>
-                      <span>Generate Again</span>
-                    </span>
-                  ) : executionStatus === 'error' ? (
-                    <span className="flex items-center justify-center gap-2">
-                       <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                         <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-                       </svg>
-                      <span>Something went wrong - Retry?</span>
-                    </span>
-                  ) : (
-                    <span>{normalizedTitle}</span>
-                  )}
-                </button>
+                  >
+                    {executionStatus === 'success' ? (
+                      <span className="flex items-center justify-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                          <path fillRule="evenodd" d="M4 4a1 1 0 011 1v3a1 1 0 102 0V6.414l2.293 2.293a1 1 0 001.414-1.414L8.414 5H10a1 1 0 100-2H5a1 1 0 00-1 1zm12 12a1 1 0 01-1 1h-5a1 1 0 110-2h1.586l-2.293-2.293a1 1 0 011.414-1.414L14 13.586V12a1 1 0 112 0v4z" clipRule="evenodd" />
+                        </svg>
+                        <span>Generate Again</span>
+                      </span>
+                    ) : executionStatus === 'error' ? (
+                      <span className="flex items-center justify-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                          <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
+                        </svg>
+                        <span>Something went wrong - Retry?</span>
+                      </span>
+                    ) : (
+                      <span>{normalizedTitle}</span>
+                    )}
+                  </button>
+                )}
                 {(isActionLoading || executionStatus === 'running') && (
                   <p className="mt-2 text-xs" style={{ color: 'var(--editor-text-muted)' }}>Executing action. This may take a moment...</p>
                 )}

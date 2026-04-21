@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 import os
 import io
 import base64
@@ -663,7 +663,11 @@ def _download_first_image(output: Any) -> Optional[bytes]:
     return None
 
 
-def _replicate_run_with_retries(model_ref: str, inputs: Dict[str, Any]):
+def _replicate_run_with_retries(
+    model_ref: str,
+    inputs: Dict[str, Any],
+    should_cancel: Optional[Callable[[], bool]] = None,
+):
     try:
         proxy_keys = [
             "HTTP_PROXY",
@@ -699,10 +703,38 @@ def _replicate_run_with_retries(model_ref: str, inputs: Dict[str, Any]):
         # Allow a few more attempts to handle provider-side interruptions (e.g., code: PA)
         for attempt in range(5):
             try:
+                if should_cancel is not None:
+                    client_cls = getattr(replicate, "Client", None)
+                    if client_cls is not None:
+                        client = client_cls(api_token=_require_token())
+                        if ":" in model_ref:
+                            version = model_ref.split(":", 1)[1]
+                            prediction = client.predictions.create(version=version, input=inputs)
+                        else:
+                            prediction = client.predictions.create(model=model_ref, input=inputs)
+                        poll_interval = float(getattr(client, "poll_interval", 0.8) or 0.8)
+                        while prediction.status not in ["succeeded", "failed", "canceled"]:
+                            if should_cancel():
+                                try:
+                                    prediction.cancel()
+                                except Exception:
+                                    pass
+                                raise RuntimeError("Execution cancelled")
+                            time.sleep(poll_interval)
+                            prediction.reload()
+                        if prediction.status == "canceled":
+                            raise RuntimeError("Execution cancelled")
+                        if prediction.status == "failed":
+                            raise RuntimeError(
+                                str(prediction.error or prediction.logs or "Replicate prediction failed")
+                            )
+                        return prediction.output
                 return replicate.run(model_ref, input=inputs)  # type: ignore
             except Exception as e:
                 last_exc = e
                 msg = str(e).lower()
+                if "execution cancelled" in msg:
+                    raise
                 # Transient buckets: network/transient transport issues
                 transient = (
                     ("no address associated" in msg)
@@ -1039,6 +1071,7 @@ def generate_text_to_image(
     init_image_path: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
     strict_init: bool = False,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> bytes:
     """Call a Replicate text-to-image model and return PNG/JPEG bytes.
 
@@ -1143,7 +1176,7 @@ def generate_text_to_image(
         api_inputs = {k: v for k, v in inputs.items() if not k.startswith("_")}
         extra_files_for_cleanup = inputs.get("_extra_files_local", [])
         try:
-            out = _replicate_run_with_retries(model_ref, api_inputs)
+            out = _replicate_run_with_retries(model_ref, api_inputs, should_cancel=should_cancel)
         finally:
             try:
                 f = inputs.get("image") or inputs.get("input_image") or inputs.get("prompt_image")
@@ -1168,7 +1201,7 @@ def generate_text_to_image(
                 inputs = _build_inputs(with_image=bool(init_image_path))
                 api_inputs = {k: v for k, v in inputs.items() if not k.startswith("_")}
                 extra_files_for_cleanup = inputs.get("_extra_files_local", [])
-                out = _replicate_run_with_retries(f"{model_id}:{ver}", api_inputs)
+                out = _replicate_run_with_retries(f"{model_id}:{ver}", api_inputs, should_cancel=should_cancel)
             else:
                 raise
         # Retry without image conditioning if error likely due to unsupported image arg
@@ -1178,7 +1211,7 @@ def generate_text_to_image(
             inputs = _build_inputs(with_image=False)
             api_inputs = {k: v for k, v in inputs.items() if not k.startswith("_")}
             extra_files_for_cleanup = inputs.get("_extra_files_local", [])
-            out = _replicate_run_with_retries(model_ref, api_inputs)
+            out = _replicate_run_with_retries(model_ref, api_inputs, should_cancel=should_cancel)
         else:
             raise
 
@@ -2223,6 +2256,7 @@ def generate_multi_image_blend(
     image_paths: List[str],
     prompt: str,
     options: Optional[Dict[str, Any]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> bytes:
     """Call a Replicate model that can condition on multiple images.
 
@@ -2337,7 +2371,7 @@ def generate_multi_image_blend(
             except Exception:
                 pass
 
-        out = _replicate_run_with_retries(model_ref, inputs)
+        out = _replicate_run_with_retries(model_ref, inputs, should_cancel=should_cancel)
     finally:
         # Close all opened files
         try:

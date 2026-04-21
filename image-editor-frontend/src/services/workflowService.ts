@@ -175,7 +175,7 @@ export interface ElevenVoice {
 }
 
 // Auth helpers: ensure a Supabase session and attach Authorization header
-async function ensureAuthToken(): Promise<string | null> {
+export async function ensureAuthToken(): Promise<string | null> {
   try {
     const { data } = await supabase.auth.getSession();
     if (data?.session?.access_token) return data.session.access_token;
@@ -830,6 +830,7 @@ export async function executePlanV2WithSSE(
     verifiedMasksByMedia?: Record<string, any[]>;
     beforeByMediaIdServerPath?: Record<string, string>;
     intent?: string;
+    runId?: string;
   },
   onEvent?: (event: {
     type: string;
@@ -838,8 +839,9 @@ export async function executePlanV2WithSSE(
     count?: number;
     produced?: number;
     message?: string;
+    artifact?: any;
   }) => void
-): Promise<{ success: boolean; run_id: string; artifacts?: any[]; error?: string; warning?: string }> {
+): Promise<{ success: boolean; run_id: string; artifacts?: any[]; error?: string; warning?: string; cancelled?: boolean }> {
   const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
   
   try {
@@ -864,7 +866,7 @@ export async function executePlanV2WithSSE(
       run_ctx.before_by_media_id_server_path = params.beforeByMediaIdServerPath;
     }
 
-    // Call execute-plan-v2 endpoint
+    // Call execute-plan-v2 endpoint, passing client-generated run_id
     const execResp = await authFetch(`${API_BASE}/v1/ai/planner/execute-plan-v2`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -872,6 +874,7 @@ export async function executePlanV2WithSSE(
         plan: params.graphSpec,
         dataset_assets: params.datasetAssets,
         run_ctx,
+        run_id: params.runId || undefined,
       }),
     });
 
@@ -893,13 +896,12 @@ export async function executePlanV2WithSSE(
     const warning: string | undefined = typeof execJson.warning === 'string' && execJson.warning.trim()
       ? execJson.warning.trim()
       : undefined;
+    const cancelled: boolean = !!execJson.cancelled;
 
-    // Simplified behavior: rely solely on the synchronous execute-plan-v2
-    // response. Any real-time node status updates should be driven by the
-    // caller (e.g., usePlanV2Execution) based on this result, rather than
-    // a separate /v1/ai/runs/{run_id}/events/stream SSE connection.
-
-    return warning ? { success: true, run_id, artifacts, warning } : { success: true, run_id, artifacts };
+    const result: { success: boolean; run_id: string; artifacts?: any[]; error?: string; warning?: string; cancelled?: boolean } = { success: true, run_id, artifacts };
+    if (warning) result.warning = warning;
+    if (cancelled) result.cancelled = true;
+    return result;
   } catch (error: any) {
     console.error('[executePlanV2WithSSE] Error:', error);
     return {
@@ -907,6 +909,23 @@ export async function executePlanV2WithSSE(
       run_id: '',
       error: error instanceof Error ? error.message : 'Unknown error',
     };
+  }
+}
+
+/**
+ * Cancel a running execution. Sends a signal to the backend to stop
+ * the materializer loop and deduct a 1-credit cancellation fee.
+ */
+export async function cancelRun(runId: string): Promise<{ cancelled: boolean }> {
+  const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+  try {
+    const resp = await authFetch(`${API_BASE}/v1/ai/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+    });
+    const data = await resp.json();
+    return { cancelled: !!data?.cancelled };
+  } catch {
+    return { cancelled: false };
   }
 }
 

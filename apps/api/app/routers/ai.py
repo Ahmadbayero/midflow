@@ -1121,9 +1121,16 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
             on_event=_on_event,
             should_pause=lambda _: is_paused(run_id),
         )
+        # Detect if execution was cancelled via the pause flag
+        was_cancelled = is_paused(run_id)
+        if was_cancelled:
+            # Clear the pause flag
+            set_paused(run_id, False)
+            _on_event({"type": "execution_cancelled", "run_id": run_id, "credits_consumed": credits_consumed_total})
         if db_enabled():
             try:
-                patch: Dict[str, Any] = {"status": "completed", "updated_at": now_iso()}
+                run_status = "cancelled" if was_cancelled else "completed"
+                patch: Dict[str, Any] = {"status": run_status, "updated_at": now_iso()}
                 try:
                     if credits_consumed_total > 0:
                         patch["credits_used"] = int(credits_consumed_total)
@@ -1332,6 +1339,8 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
         
         logger.info("[API] execute-plan-v2 returning %d artifacts to frontend", len(normalized_artifacts))
         response: Dict[str, Any] = {"success": True, "run_id": run_id, "artifacts": normalized_artifacts}
+        if was_cancelled:
+            response["cancelled"] = True
         if warning_message is not None:
             response["warning"] = warning_message
         return response
@@ -1435,6 +1444,33 @@ async def ai_validate_workflow_execution(
             "suggestions": ["Try executing anyway - validation may recover"],
             "summary": "Validation check failed, but execution may still succeed"
         }
+
+
+@router.post("/runs/{run_id}/cancel")
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_cancel_run(request: Request, run_id: str, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    """Cancel a running execution. Sets the pause flag so the materializer stops,
+    deducts a 1-credit cancellation fee, and marks the run as cancelled."""
+    token = get_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    claims = verify_any_token(token)
+    sub = claims.get("sub") or None
+    if not sub:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    already_paused = is_paused(run_id)
+    # Signal the materializer loop to stop
+    set_paused(run_id, True)
+    if not already_paused:
+        # Deduct 1-credit cancellation fee once per run cancellation.
+        try:
+            consume_credits(sub, 1)
+        except Exception:
+            pass
+    # Publish cancel event for SSE listeners
+    publish_event(run_id, {"type": "execution_cancelled", "run_id": run_id})
+    logger.info("[API] Run %s cancelled by user %s already_paused=%s", run_id, sub, already_paused)
+    return {"run_id": run_id, "cancelled": True}
 
 
 @router.post("/runs/{run_id}/pause")

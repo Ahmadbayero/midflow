@@ -851,6 +851,7 @@ def video_gen_image_to_video_sequential_task(
     owner_id: Optional[str] = None,
     workflow_id: Optional[str] = None,
     step_id: Optional[str] = None,
+    run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run image-to-video sequentially where later clips may depend on previous outputs.
 

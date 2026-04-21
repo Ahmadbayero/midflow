@@ -4286,6 +4286,14 @@ def execute_plan_v2_dag(
                     lipsync_pair_used = False
                     video_style_plan_used = False
                     for iter_ctx in parent_iters:
+                        # Check for cancellation before each scatter iteration
+                        if should_pause and should_pause(run_id):
+                            if on_event:
+                                try:
+                                    on_event({"type": "execution_cancelled", "run_id": run_id, "node_id": node.id, "produced_before_cancel": len(collected)})
+                                except Exception:
+                                    pass
+                            break
                         # Skip additional iterations once a special two-frame
                         # image-to-video item has been constructed and executed.
                         if (
@@ -4709,6 +4717,13 @@ def execute_plan_v2_dag(
                                 except Exception:
                                     pass
 
+                            args_i.update({
+                                "owner_id": owner_id,
+                                "workflow_id": run_ctx.get("workflow_id"),
+                                "step_id": run_ctx.get("step_id"),
+                                "run_id": run_id,
+                            })
+
                         # Idempotency per item
                         outs: List[str] = []
                         if isinstance(args_i, dict) and isinstance(args_i.get("output_uri"), str):
@@ -5057,6 +5072,24 @@ def execute_plan_v2_dag(
                             except Exception:
                                 pass
                             collected.extend(arts)
+                            # Stream each successful artifact to frontend via SSE
+                            if on_event:
+                                _tool_name_norm = _normalize_tool_name(full_tool_name if isinstance(full_tool_name, str) else str(call_name))
+                                _worker_streams_artifacts = _tool_name_norm in {"text_to_image_sequential", "image_to_video_sequential"}
+                                if not _worker_streams_artifacts:
+                                    _step_id_ctx = run_ctx.get("step_id") if isinstance(run_ctx, dict) else None
+                                    for _stream_art in arts:
+                                        if isinstance(_stream_art, dict) and _stream_art.get("type") != "ui/error":
+                                            try:
+                                                on_event({
+                                                    "type": "artifact_ready",
+                                                    "run_id": run_id,
+                                                    "node_id": node.id,
+                                                    "step_id": _step_id_ctx,
+                                                    "artifact": _stream_art,
+                                                })
+                                            except Exception:
+                                                pass
                         except Exception as e:
                             raw_msg = str(e) if e is not None else ""
                             msg = _rewrite_image_generation_error_message(
@@ -5483,7 +5516,24 @@ def execute_plan_v2_dag(
 
                     node_outputs[node.id] = arts
                     artifacts_total.extend(arts)
+                    # Stream artifacts for single-execution nodes
                     if on_event:
+                        _tool_name_norm_s = _normalize_tool_name(full_tool_name if isinstance(full_tool_name, str) else str(call_name))
+                        _worker_streams_artifacts_s = _tool_name_norm_s in {"text_to_image_sequential", "image_to_video_sequential"}
+                        if not _worker_streams_artifacts_s:
+                            _step_id_ctx_s = run_ctx.get("step_id") if isinstance(run_ctx, dict) else None
+                            for _stream_art_s in arts:
+                                if isinstance(_stream_art_s, dict) and _stream_art_s.get("type") != "ui/error":
+                                    try:
+                                        on_event({
+                                            "type": "artifact_ready",
+                                            "run_id": run_id,
+                                            "node_id": node.id,
+                                            "step_id": _step_id_ctx_s,
+                                            "artifact": _stream_art_s,
+                                        })
+                                    except Exception:
+                                        pass
                         on_event({"type": "plan_node_done", "node_id": node.id, "run_id": run_id, "produced": len(arts)})
                 except Exception as e:
                     raw_msg = str(e) if e is not None else ""

@@ -137,8 +137,15 @@ def _register_celery_tool(spec: ToolSpec) -> None:
         for k, v in kwargs.items():
             dest = pm.get(k, k)
             celery_kwargs[dest] = v
-        # Drop unsupported top-level args broadly used by executor context but not by Celery tasks
-        celery_kwargs.pop("run_id", None)
+        # Pop run_id to avoid breaking tasks that don't accept it,
+        # then re-add for sequential tools that support per-item streaming.
+        _streaming_run_id = celery_kwargs.pop("run_id", None)
+        _STREAMING_TOOLS = {
+            "image.gen.text_to_image_sequential",
+            "video.gen.image_to_video_sequential",
+        }
+        if _streaming_run_id and spec.name in _STREAMING_TOOLS:
+            celery_kwargs["run_id"] = _streaming_run_id
         logger.info("[MCP] upscale kwargs=%s", celery_kwargs)
         task = celery_app.send_task(task_name, kwargs=celery_kwargs)
         logger.info("[MCP] sent task_id=%s", task.id)

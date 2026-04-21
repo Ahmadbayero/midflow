@@ -1082,7 +1082,7 @@ export default function WorkflowPage() {
   const { runInpaint: _runInpaint, runUpscale: _runUpscale, runTextToImage: _runTextToImage } = useInpaint();
 
   // PlanV2 execution hook for action buttons
-  const { executeStep: executePlanV2Step, isExecuting: _isPlanExecuting, error: _planExecutionError } = usePlanV2Execution();
+  const { executeStep: executePlanV2Step, isExecuting: _isPlanExecuting, error: _planExecutionError, cancelExecution } = usePlanV2Execution();
 
   // Selected step state for stepper sidebar layout
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
@@ -4274,7 +4274,10 @@ export default function WorkflowPage() {
             console.warn('[handleActionClick] Safety-net fallback for scatter-dependent step failed:', e);
           }
         }
-        // Execute via PlanV2
+        // Execute via PlanV2 with real-time artifact streaming
+        const streamingApiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+        const streamStamp = Date.now();
+        let streamIdx = 0;
         const result = await executePlanV2Step({
           stepId,
           datasetAssets,
@@ -4282,6 +4285,90 @@ export default function WorkflowPage() {
           verifiedMasksByMedia: expandedMasksByMedia,
           beforeByMediaIdServerPath,
           planOverride: planToUse,
+          onArtifactReady: (artifact: any) => {
+            try {
+              if (!artifact || !artifact.uri) return;
+              const uri: string = artifact.uri;
+              const artType = String(artifact.type || '').toLowerCase();
+              if (artType === 'ui/error' || artType === 'ui/export' || artType === 'ui/verify_auto_masks') return;
+
+              // Normalize URI to a web-accessible URL
+              let webUrl = uri;
+              if (uri.startsWith('static://')) webUrl = `${streamingApiBase}/static/${uri.slice('static://'.length)}`;
+              else if (uri.startsWith('/static/')) webUrl = `${streamingApiBase}${uri}`;
+              else if (uri.startsWith('static/')) webUrl = `${streamingApiBase}/static/${uri.slice('static/'.length)}`;
+
+              let serverFilePath = uri;
+              if (uri.startsWith('static://')) serverFilePath = `/static/${uri.slice('static://'.length)}`;
+
+              // Determine file type
+              let fileExt = 'png';
+              let mimeType = 'image/png';
+              if (artType.startsWith('video/')) { mimeType = artType; fileExt = 'mp4'; }
+              else if (artType.startsWith('audio/')) { mimeType = artType; fileExt = 'mp3'; }
+              else if (artType === 'image/jpeg' || artType === 'image/jpg') { mimeType = artType; fileExt = 'jpg'; }
+              else if (artType === 'image/webp') { mimeType = artType; fileExt = 'webp'; }
+
+              const mediaId = `stream_${stepId}_${streamStamp}_${streamIdx++}`;
+
+              // Build metadata from artifact
+              const artMeta = artifact.metadata || {};
+              const metadata: any = { step_id: stepId, streaming: true };
+              if (artMeta.t2i_prompt_index !== undefined) metadata.t2i_prompt_index = artMeta.t2i_prompt_index;
+              if (typeof artMeta.t2i_prompt_at_generation === 'string') metadata.t2i_prompt_at_generation = artMeta.t2i_prompt_at_generation;
+
+              const streamMedia = {
+                id: mediaId,
+                name: `${mediaId}.${fileExt}`,
+                filename: `${mediaId}.${fileExt}`,
+                serverFilePath,
+                type: mimeType,
+                uri,
+                url: webUrl,
+                gen_group: String(streamStamp),
+                selected: false,
+                metadata,
+              };
+
+              // Append to step media immediately
+              const currentSteps = useWorkflowStore.getState().steps || [];
+              const updatedSteps = currentSteps.map((s: any) => {
+                if (s.id !== stepId) return s;
+                const existing = Array.isArray(s.media) ? s.media : [];
+
+                const buildStreamDedupKey = (m: any): string => {
+                  if (!m) return '';
+                  const uriVal = typeof m.uri === 'string' ? m.uri : '';
+                  if (uriVal) return `uri:${uriVal}`;
+                  const serverPathVal = typeof m.serverFilePath === 'string' ? m.serverFilePath : '';
+                  if (serverPathVal) return `server:${serverPathVal}`;
+                  const rawUrl = typeof m.url === 'string' ? m.url : '';
+                  if (rawUrl) {
+                    try {
+                      if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+                        const u = new URL(rawUrl);
+                        return `url:${u.origin}${u.pathname}`;
+                      }
+                    } catch {
+                    }
+                    return `url:${rawUrl}`;
+                  }
+                  return '';
+                };
+
+                const incomingKey = buildStreamDedupKey(streamMedia);
+                if (incomingKey) {
+                  const alreadyExists = existing.some((m: any) => buildStreamDedupKey(m) === incomingKey);
+                  if (alreadyExists) return s;
+                }
+
+                return { ...s, media: [...existing, streamMedia] };
+              });
+              setWorkflowStoreSteps(updatedSteps);
+            } catch (streamErr) {
+              console.warn('[handleActionClick] streaming artifact error:', streamErr);
+            }
+          },
         });
         
         if (!result.success) {
@@ -5974,6 +6061,7 @@ export default function WorkflowPage() {
                       onOpenEditor={step.requires_editor_input ? () => openEditor(step) : undefined}
                       onManualMaskCreation={() => handleManualMaskCreation(step)}
                       onActionClick={() => handleActionClick(step.id, step)}
+                      onCancelExecution={cancelExecution}
                       isEditing={editingStepId === step.id}
                       onSave={(id, title, desc) => handleSaveStep(id, title, desc)}
                       onDelete={() => handleDeleteStep(step.id)}
@@ -6015,6 +6103,7 @@ export default function WorkflowPage() {
                     onOpenEditor={selectedStep.requires_editor_input ? () => openEditor(selectedStep) : undefined}
                     onManualMaskCreation={() => handleManualMaskCreation(selectedStep)}
                     onActionClick={() => handleActionClick(selectedStep.id, selectedStep)}
+                    onCancelExecution={cancelExecution}
                     isEditing={editingStepId === selectedStep.id}
                     onSave={(id, title, desc) => handleSaveStep(id, title, desc)}
                     onDelete={() => handleDeleteStep(selectedStep.id)}

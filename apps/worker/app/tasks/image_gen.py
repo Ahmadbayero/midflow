@@ -197,6 +197,79 @@ def _upload_and_get_url(
         return None
 
 
+# Lazy Redis connection for streaming events (shared across calls)
+_streaming_redis = None
+
+
+def _get_streaming_redis():
+    """Return a shared Redis client for publishing streaming events."""
+    global _streaming_redis
+    if _streaming_redis is None:
+        import redis as _redis_lib
+        redis_url = os.getenv("REDIS_URL", "redis://redis:6379/0")
+        _streaming_redis = _redis_lib.Redis.from_url(redis_url, decode_responses=True)
+    return _streaming_redis
+
+
+def _is_run_paused(run_id: Optional[str]) -> bool:
+    try:
+        if not run_id:
+            return False
+        r = _get_streaming_redis()
+        return str(r.get(f"pause:{run_id}") or "0") == "1"
+    except Exception:
+        return False
+
+
+def _publish_item_ready_event(
+    *,
+    run_id: str,
+    uri: str,
+    step_id: Optional[str] = None,
+    item_index: int = 0,
+    prompt_at_generation: Optional[str] = None,
+) -> None:
+    """Publish an artifact_ready event directly to Redis so the SSE endpoint
+    can deliver it to the frontend while the task is still running.
+
+    Writes to the same ``events_list:{run_id}`` Redis list that the API
+    process uses via ``publish_event``.
+    """
+    import json as _json
+
+    try:
+        r = _get_streaming_redis()
+        # Build a static:// URI if the path is local
+        art_uri = uri
+        if isinstance(uri, str) and not uri.startswith("http"):
+            if uri.startswith("/static/"):
+                art_uri = "static://" + uri[len("/static/"):]
+            elif uri.startswith("static/"):
+                art_uri = "static://" + uri[len("static/"):]
+
+        event = {
+            "type": "artifact_ready",
+            "run_id": run_id,
+            "step_id": step_id,
+            "artifact": {
+                "type": "image/png",
+                "uri": art_uri,
+                "producer": "image.gen.text_to_image_sequential",
+                "metadata": {
+                    "step_id": step_id,
+                    "t2i_prompt_index": item_index,
+                    "t2i_prompt_at_generation": prompt_at_generation,
+                },
+            },
+        }
+        list_key = f"events_list:{run_id}"
+        r.rpush(list_key, _json.dumps(event))
+        r.expire(list_key, 3600)
+        logger.info("[streaming] Published artifact_ready for item %d run=%s", item_index, run_id)
+    except Exception as e:
+        logger.warning("[streaming] Failed to publish item event: %s", e)
+
+
 @celery_app.task(name="tasks.image_gen_inpaint_batch")
 def image_gen_inpaint_batch_task(
     *,
@@ -434,6 +507,7 @@ def image_gen_text_to_image_sequential_task(
     owner_id: Optional[str] = None,
     workflow_id: Optional[str] = None,
     step_id: Optional[str] = None,
+    run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run text-to-image sequentially where later items may depend on previous outputs.
 
@@ -518,9 +592,14 @@ def image_gen_text_to_image_sequential_task(
         cleanup_paths: List[str] = []
         items_context: List[Dict[str, Any]] = []
         partial_error: Optional[str] = None
+        partial_cancelled = False
 
         for idx, it in enumerate(items or []):
             try:
+                if _is_run_paused(run_id):
+                    partial_cancelled = True
+                    break
+
                 raw_out = it.get("output_path") or it.get("output_uri")
                 out_path = _to_abs(raw_out)
                 out_dir = os.path.dirname(out_path)
@@ -531,6 +610,8 @@ def image_gen_text_to_image_sequential_task(
                 if not it_prompt:
                     raise RuntimeError("Missing prompt for text-to-image item")
                 it_options = it.get("options") or options or {}
+                init_from_prev = bool(it.get("init_from_prev"))
+                init_from_index = it.get("init_from_index")
 
                 # Optional multi-image conditioning: when an item provides a
                 # non-empty image_uris list and we are using the Replicate
@@ -564,13 +645,12 @@ def image_gen_text_to_image_sequential_task(
                         image_paths=image_paths,
                         prompt=it_prompt,
                         options=it_options,
+                        should_cancel=lambda: _is_run_paused(run_id),
                     )
                 else:
                     # Resolve init image
                     init_img_path: Optional[str] = None
                     init_img_raw = it.get("init_image_path") or it.get("init_image_uri") or it.get("image_path")
-                    init_from_prev = bool(it.get("init_from_prev"))
-                    init_from_index = it.get("init_from_index")
                     if init_img_raw:
                         try:
                             init_img_path = ensure_local_path(
@@ -596,6 +676,7 @@ def image_gen_text_to_image_sequential_task(
                         init_image_path=init_img_path,
                         options=it_options,
                         strict_init=bool(init_img_path),
+                        should_cancel=lambda: _is_run_paused(run_id),
                     )
                 with open(out_path, "wb") as f:
                     f.write(data)
@@ -626,8 +707,25 @@ def image_gen_text_to_image_sequential_task(
                     # Non-fatal; context is best-effort
                     pass
 
+                # Publish per-item streaming event to Redis so the SSE
+                # endpoint can deliver it to the frontend immediately.
+                if run_id:
+                    try:
+                        _publish_item_ready_event(
+                            run_id=run_id,
+                            uri=final_uri,
+                            step_id=step_id,
+                            item_index=idx,
+                            prompt_at_generation=it_prompt,
+                        )
+                    except Exception:
+                        pass
+
             except Exception as e_item:
                 _msg = str(e_item)
+                if "execution cancelled" in _msg.lower():
+                    partial_cancelled = True
+                    break
                 logger.exception("[tasks.image_gen_text_to_image_sequential] item error: %s", _msg)
                 partial_error = _msg
                 # Stop processing subsequent items since they likely depend on this one
@@ -642,6 +740,7 @@ def image_gen_text_to_image_sequential_task(
 
         return {
             "success": partial_error is None,
+            "cancelled": partial_cancelled,
             "error": partial_error,
             "output_paths": output_paths,
             "workflow_id": workflow_id,

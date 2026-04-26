@@ -580,7 +580,15 @@ def ai_stream_run_events(run_id: str, request: Request, authorization: Optional[
             token = None
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
-    return StreamingResponse(sse_event_stream(run_id), media_type="text/event-stream")
+    return StreamingResponse(
+        sse_event_stream(run_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/planner/build-auto-mask-cutout-plan")

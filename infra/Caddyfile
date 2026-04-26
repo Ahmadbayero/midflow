@@ -1,5 +1,6 @@
 {$APP_HOST} {
-  encode zstd gzip
+  @encode_response not path /v1/ai/runs/*/events/stream
+  encode @encode_response zstd gzip
 
   # ── Security headers (applied to every response) ──────────────
   header {
@@ -15,6 +16,13 @@
     X-Content-Type-Options "nosniff"
     # Opt out of Google FLoC / Topics
     Permissions-Policy "interest-cohort=()"
+  }
+
+  @api_sse path /v1/ai/runs/*/events/stream
+  handle @api_sse {
+    reverse_proxy api:8000 {
+      flush_interval -1
+    }
   }
 
   @api path /v1/* /static/* /api/uploads/* /health

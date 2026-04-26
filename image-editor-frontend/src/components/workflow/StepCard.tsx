@@ -489,6 +489,8 @@ export interface StepCardProps {
   resultsPanelColumnCount?: number;
   /** Index of the prompt line currently being hovered in results panel */
   hoveredPromptIndex?: number | null;
+  /** Analysis prompts from video clone analysis step (shown for user to copy) */
+  analysisPrompts?: { imagePrompts: string[]; videoPrompts: string[] };
 }
 
 export function StepCard({
@@ -528,6 +530,7 @@ export function StepCard({
   hidePreview = false,
   resultsPanelColumnCount = 0,
   hoveredPromptIndex,
+  analysisPrompts,
 }: StepCardProps): React.ReactElement {
   const _typeOptions = useMemo(() => (
     [
@@ -3292,6 +3295,102 @@ export function StepCard({
                 )}
               </>,
               true
+            )}
+
+            {analysisPrompts && (analysisPrompts.imagePrompts.length > 0 || analysisPrompts.videoPrompts.length > 0) && (
+              <div className="mt-6 p-4 rounded-lg" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
+                <h4 className="text-sm font-medium mb-3" style={{ color: 'var(--editor-text-primary)' }}>
+                  Analysis Results — Copy prompts below
+                </h4>
+                {analysisPrompts.imagePrompts.length > 0 && (
+                  <div className="mb-4">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-medium" style={{ color: 'var(--editor-text-secondary)' }}>Image Prompts</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = analysisPrompts.imagePrompts.join('\n');
+                          navigator.clipboard.writeText(text);
+                        }}
+                        className="text-xs px-2 py-1 rounded transition-colors hover:opacity-80"
+                        style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}
+                      >
+                        Copy all
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      {analysisPrompts.imagePrompts.map((prompt, idx) => (
+                        <div
+                          key={idx}
+                          className="group flex items-start gap-2 p-2 rounded text-sm"
+                          style={{ background: 'var(--editor-bg-secondary)' }}
+                        >
+                          <span className="flex-shrink-0 w-5 h-5 flex items-center justify-center rounded-full text-xs font-medium" style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}>
+                            {idx + 1}
+                          </span>
+                          <p className="flex-1 text-xs" style={{ color: 'var(--editor-text-primary)' }}>{prompt}</p>
+                          <button
+                            type="button"
+                            onClick={() => navigator.clipboard.writeText(prompt)}
+                            className="flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded"
+                            style={{ color: 'var(--editor-text-muted)' }}
+                            title="Copy prompt"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                              <path d="M8 3a1 1 0 011-1h2a1 1 0 110 2H9a1 1 0 01-1-1z" />
+                              <path d="M6 3a2 2 0 00-2 2v11a2 2 0 002 2h8a2 2 0 002-2V5a2 2 0 00-2-2 3 3 0 01-3 3H9a3 3 0 01-3-3z" />
+                            </svg>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {analysisPrompts.videoPrompts.length > 0 && (
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-medium" style={{ color: 'var(--editor-text-secondary)' }}>Video Prompts</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = analysisPrompts.videoPrompts.join('\n');
+                          navigator.clipboard.writeText(text);
+                        }}
+                        className="text-xs px-2 py-1 rounded transition-colors hover:opacity-80"
+                        style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}
+                      >
+                        Copy all
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      {analysisPrompts.videoPrompts.map((prompt, idx) => (
+                        <div
+                          key={idx}
+                          className="group flex items-start gap-2 p-2 rounded text-sm"
+                          style={{ background: 'var(--editor-bg-secondary)' }}
+                        >
+                          <span className="flex-shrink-0 w-5 h-5 flex items-center justify-center rounded-full text-xs font-medium" style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}>
+                            {idx + 1}
+                          </span>
+                          <p className="flex-1 text-xs" style={{ color: 'var(--editor-text-primary)' }}>{prompt}</p>
+                          <button
+                            type="button"
+                            onClick={() => navigator.clipboard.writeText(prompt)}
+                            className="flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded"
+                            style={{ color: 'var(--editor-text-muted)' }}
+                            title="Copy prompt"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                              <path d="M8 3a1 1 0 011-1h2a1 1 0 110 2H9a1 1 0 01-1-1z" />
+                              <path d="M6 3a2 2 0 00-2 2v11a2 2 0 002 2h8a2 2 0 002-2V5a2 2 0 00-2-2 3 3 0 01-3 3H9a3 3 0 01-3-3z" />
+                            </svg>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Before/After preview for AI Fill, grouped by generation rows */}

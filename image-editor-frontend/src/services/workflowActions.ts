@@ -41,9 +41,9 @@ export const MANUAL_TOOL_PRESETS: ManualToolPreset[] = [
   {
     kind: 'analyze_video',
     label: 'Analyze Reference Media',
-    description: 'Analyze reference media and auto-fill downstream image and video prompts',
+    description: 'Analyze reference media and generate prompts for downstream image and video steps',
     workflowName: 'Analyze Reference Media Workflow',
-    sequence: ['upload', 'analyze_video', 'generate', 'video_generate', 'download'],
+    sequence: ['upload', 'analyze_video', 'generate', 'video_style', 'editor', 'download'],
   },
   {
     kind: 'style',

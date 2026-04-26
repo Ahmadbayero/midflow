@@ -7,39 +7,62 @@ import asyncio
 
 from .config import REDIS_URL, FREE_PLAN_CREDITS
 
+logger = logging.getLogger(__name__)
+
 try:
-    import redis  # type: ignore
-    _redis = redis.Redis.from_url(REDIS_URL, decode_responses=True)
-    # ping to validate
-    try:
-        _redis.ping()
-    except Exception:
-        _redis = None
+    import redis as _redis_lib  # type: ignore
 except Exception:
-    _redis = None
+    _redis_lib = None
+
+_redis = None
 
 # Fallback in-memory store for dev if Redis is not reachable
 _memory_store: dict[str, str] = {}
 # In-memory event store for dev fallback
 _event_store: dict[str, List[Dict[str, Any]]] = {}
-logger = logging.getLogger(__name__)
+
+
+def _clear_redis() -> None:
+    global _redis
+    _redis = None
+
+
+def _get_redis_client():
+    global _redis
+    if _redis is not None:
+        return _redis
+    if _redis_lib is None or not REDIS_URL:
+        return None
+    try:
+        client = _redis_lib.Redis.from_url(REDIS_URL, decode_responses=True)
+        client.ping()
+        _redis = client
+        return _redis
+    except Exception as e:
+        logger.warning("Redis connect failed: %s", e)
+        _redis = None
+        return None
 
 
 def _get(key: str) -> Optional[str]:
-    if _redis is not None:
+    r = _get_redis_client()
+    if r is not None:
         try:
-            return _redis.get(key)
+            return r.get(key)
         except Exception as e:
             logger.warning("Redis get failed: %s", e)
+            _clear_redis()
     return _memory_store.get(key)
 
 
 def _setnx(key: str, value: str) -> bool:
-    if _redis is not None:
+    r = _get_redis_client()
+    if r is not None:
         try:
-            return bool(_redis.setnx(key, value))
+            return bool(r.setnx(key, value))
         except Exception as e:
             logger.warning("Redis setnx failed: %s", e)
+            _clear_redis()
     if key not in _memory_store:
         _memory_store[key] = value
         return True
@@ -48,21 +71,25 @@ def _setnx(key: str, value: str) -> bool:
 
 def _set(key: str, value: str) -> None:
     """Unconditional set for a key in Redis or memory fallback."""
-    if _redis is not None:
+    r = _get_redis_client()
+    if r is not None:
         try:
-            _redis.set(key, value)
+            r.set(key, value)
             return
         except Exception as e:
             logger.warning("Redis set failed: %s", e)
+            _clear_redis()
     _memory_store[key] = value
 
 
 def _incrby(key: str, amt: int = 1) -> int:
-    if _redis is not None:
+    r = _get_redis_client()
+    if r is not None:
         try:
-            return int(_redis.incrby(key, amt))
+            return int(r.incrby(key, amt))
         except Exception as e:
             logger.warning("Redis incrby failed: %s", e)
+            _clear_redis()
     # memory fallback
     cur = int(_memory_store.get(key, "0")) + amt
     _memory_store[key] = str(cur)
@@ -219,23 +246,43 @@ def add_credits(sub: str, amount: int) -> Tuple[int, int]:
 
 
 def publish_event(run_id: str, event: Dict[str, Any]) -> None:
-    """Publish an orchestration event to Redis pub/sub, and store in memory fallback.
-
-    Channel: events:{run_id}
+    """Publish an orchestration event to a Redis list so both API and worker
+    processes can write events that the SSE endpoint will pick up.
+    Falls back to in-memory _event_store when Redis is unavailable.
     """
-    channel = f"events:{run_id}"
+    list_key = f"events_list:{run_id}"
     payload = json.dumps(event)
-    if _redis is not None:
+    stored_in_redis = False
+    r = _get_redis_client()
+    if r is not None:
         try:
-            _redis.publish(channel, payload)
+            r.rpush(list_key, payload)
+            r.expire(list_key, 3600)
+            stored_in_redis = True
         except Exception as e:
-            logger.warning("Redis publish failed: %s", e)
-    # memory fallback list
-    _event_store.setdefault(run_id, []).append(event)
+            logger.warning("Redis rpush failed: %s", e)
+            _clear_redis()
+    if not stored_in_redis:
+        _event_store.setdefault(run_id, []).append(event)
 
 
 def get_events(run_id: str) -> List[Dict[str, Any]]:
-    """Return stored events for run_id (memory fallback only)."""
+    """Return stored events for run_id from Redis list or memory fallback."""
+    r = _get_redis_client()
+    if r is not None:
+        try:
+            raw_list = r.lrange(f"events_list:{run_id}", 0, -1)
+            if raw_list is not None:
+                events: List[Dict[str, Any]] = []
+                for raw in raw_list:
+                    try:
+                        events.append(json.loads(raw))
+                    except Exception:
+                        pass
+                return events
+        except Exception as e:
+            logger.warning("Redis lrange failed: %s", e)
+            _clear_redis()
     return list(_event_store.get(run_id, []))
 
 
@@ -253,17 +300,43 @@ def is_paused(run_id: str) -> bool:
 
 
 async def sse_event_stream(run_id: str):
-    """Async generator yielding events for SSE. Uses memory store as the source of truth.
+    """Async generator yielding events for SSE.
+
+    Reads from Redis list  events_list:{run_id}  (shared with the worker
+    process).  Falls back to in-memory _event_store when Redis is unavailable.
 
     Format: 'data: <json>\n\n' per SSE spec.
+    Terminates when a terminal event is seen.
     """
+    _TERMINAL_EVENTS = {"plan_complete", "execution_cancelled", "run_error"}
     cursor = 0
-    # On connect, send a hello event
+    list_key = f"events_list:{run_id}"
+
     yield f"data: {json.dumps({'type': 'hello', 'run_id': run_id})}\n\n"
     while True:
-        events = _event_store.get(run_id, [])
-        while cursor < len(events):
-            ev = events[cursor]
-            cursor += 1
-            yield f"data: {json.dumps(ev)}\n\n"
+        r = _get_redis_client()
+        if r is not None:
+            try:
+                raw_items = r.lrange(list_key, cursor, -1)
+                if raw_items:
+                    for raw in raw_items:
+                        cursor += 1
+                        try:
+                            ev = json.loads(raw)
+                        except Exception:
+                            continue
+                        yield f"data: {json.dumps(ev)}\n\n"
+                        if isinstance(ev, dict) and ev.get("type") in _TERMINAL_EVENTS:
+                            return
+            except Exception as e:
+                logger.warning("SSE Redis lrange failed, falling back: %s", e)
+                _clear_redis()
+        else:
+            events = _event_store.get(run_id, [])
+            while cursor < len(events):
+                ev = events[cursor]
+                cursor += 1
+                yield f"data: {json.dumps(ev)}\n\n"
+                if isinstance(ev, dict) and ev.get("type") in _TERMINAL_EVENTS:
+                    return
         await asyncio.sleep(0.5)

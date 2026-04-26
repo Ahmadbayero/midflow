@@ -513,6 +513,7 @@ export default function WorkflowPage() {
   const [completedSteps, setCompletedSteps] = useState<Set<string>>(new Set()); 
   const [stepExecutionStatus, setStepExecutionStatus] = useState<Record<string, 'running' | 'success' | 'error' | null>>({});
   const [stepExecutionErrors, setStepExecutionErrors] = useState<Record<string, string | null>>({});
+  const [analysisPromptsMap, setAnalysisPromptsMap] = useState<Record<string, { imagePrompts: string[]; videoPrompts: string[] }>>({});
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
@@ -861,7 +862,7 @@ export default function WorkflowPage() {
 
   // Task polling hook
   useTaskPolling({
-    onStepSuccess: (stepId) => {
+    onStepSuccess: (stepId: string) => {
       setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'success' }));
       setStepExecutionErrors(prev => ({ ...prev, [stepId]: null }));
       setNodeStatusForStep(stepId, 'success');
@@ -2843,41 +2844,43 @@ export default function WorkflowPage() {
         throw new Error(String(errorMsg));
       }
 
+      // Extract analysis prompts from the response
       const analysis = (data && data.analysis) || {};
-      const scenes: any[] = Array.isArray((analysis as any).scenes) ? (analysis as any).scenes : [];
-      const globalStyle: any = (analysis as any).global_style || {};
+      const scenes: any[] = Array.isArray(analysis.scenes) ? analysis.scenes : [];
+      const globalStyle: any = (analysis && typeof analysis === 'object' && analysis.global_style) || {};
 
-      const imageLines: string[] = [];
-      const videoLines: string[] = [];
+      const imagePrompts: string[] = [];
+      const videoPrompts: string[] = [];
 
       for (const scene of scenes) {
         if (!scene || typeof scene !== 'object') continue;
-        const num = typeof (scene as any).scene_number === 'number' ? (scene as any).scene_number : undefined;
-        const label = typeof (scene as any).label === 'string' ? (scene as any).label : '';
-        const imagePrompt = typeof (scene as any).image_prompt === 'string' ? (scene as any).image_prompt : '';
-        const videoPrompt = typeof (scene as any).video_prompt === 'string' ? (scene as any).video_prompt : '';
-        const prefix =
-          num != null
-            ? `Scene ${num}${label ? ` - ${label}` : ''}`
-            : label || 'Scene';
+        const num = typeof scene.scene_number === 'number' ? scene.scene_number : undefined;
+        const label = typeof scene.label === 'string' ? scene.label : '';
+        const imagePrompt = typeof scene.image_prompt === 'string' ? scene.image_prompt : '';
+        const videoPrompt = typeof scene.video_prompt === 'string' ? scene.video_prompt : '';
+        const prefix = num != null ? `Scene ${num}${label ? ` - ${label}` : ''}` : label || 'Scene';
         if (imagePrompt) {
-          imageLines.push(`${prefix}: ${imagePrompt}`);
+          imagePrompts.push(`${prefix}: ${imagePrompt}`);
         }
         if (videoPrompt) {
-          videoLines.push(`${prefix}: ${videoPrompt}`);
+          videoPrompts.push(`${prefix}: ${videoPrompt}`);
         }
       }
 
-      const imagePromptText = imageLines.join('\n');
-      const videoPromptText = videoLines.join('\n');
+      if (imagePrompts.length > 0 || videoPrompts.length > 0) {
+        setAnalysisPromptsMap(prev => ({
+          ...prev,
+          [stepId]: { imagePrompts, videoPrompts },
+        }));
+      }
 
       const aspectFromAnalysis =
-        typeof (globalStyle as any).aspect_ratio === 'string' &&
-        (globalStyle as any).aspect_ratio.trim()
-          ? (globalStyle as any).aspect_ratio.trim()
+        typeof globalStyle?.aspect_ratio === 'string' && globalStyle.aspect_ratio.trim()
+          ? globalStyle.aspect_ratio.trim()
           : isVideoAnalysis ? '9:16' : '';
-
       const { imageStep, videoStep } = getAnalysisTargetSteps(stepId);
+      const imagePromptText = imagePrompts.join('\n');
+      const videoPromptText = (videoPrompts.length > 0 ? videoPrompts : imagePrompts).join('\n');
 
       if (imageStep) {
         if (imagePromptText) {
@@ -6076,6 +6079,7 @@ export default function WorkflowPage() {
                       executionStatus={stepExecutionStatus[step.id] || null}
                       resultsPanelColumnCount={selectedStepId === step.id ? resultsCount : 0}
                       hoveredPromptIndex={selectedStepId === step.id ? hoveredPromptIndex : null}
+                      analysisPrompts={analysisPromptsMap[step.id]}
                     />
                   );
                 })
@@ -6119,6 +6123,7 @@ export default function WorkflowPage() {
                     hidePreview={true}
                     resultsPanelColumnCount={resultsCount}
                     hoveredPromptIndex={hoveredPromptIndex}
+                    analysisPrompts={analysisPromptsMap[selectedStep.id]}
                   />
                 ) : null
               )}

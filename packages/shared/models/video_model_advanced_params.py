@@ -1022,7 +1022,7 @@ REPLICATE_VIDEO_MODEL_ADVANCED_PARAMS: Dict[str, List[Dict[str, Any]]] = {
             "key": "generate_audio",
             "type": "boolean",
             "description": "Generate native audio for the video.",
-            "default": False,
+            "default": True,
         },
         {
             "key": "multi_prompt",

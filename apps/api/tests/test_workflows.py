@@ -302,6 +302,19 @@ class TestWorkflowDelete:
             **sample_workflow_payload,
         }
         mock_db.insert("workflows", workflow)
+        mock_db.insert("workflow_previews", {
+            "workflow_id": wf_id,
+            "owner_id": mock_owner_id,
+            "kind": "image",
+            "raw": "/static/uploads/preview.png",
+        })
+        mock_db.insert("marketplace_templates", {
+            "id": str(uuid.uuid4()),
+            "creator_owner_id": mock_owner_id,
+            "source_workflow_id": wf_id,
+            "status": "published",
+            "title": "Published Workflow",
+        })
         
         with patch("app.routers.workflows.get_bearer_token", return_value="test-token"), \
              patch("app.routers.workflows.verify_any_token", return_value={"sub": mock_owner_id}), \
@@ -322,6 +335,10 @@ class TestWorkflowDelete:
             # Verify workflow is deleted from mock DB
             remaining = mock_db.select_where("workflows", {"id": wf_id})
             assert len(remaining) == 0
+            remaining_previews = mock_db.select_where("workflow_previews", {"workflow_id": wf_id, "owner_id": mock_owner_id})
+            assert len(remaining_previews) == 0
+            remaining_templates = mock_db.select_where("marketplace_templates", {"creator_owner_id": mock_owner_id, "source_workflow_id": wf_id})
+            assert len(remaining_templates) == 0
     
     def test_delete_workflow_forbidden(self, mock_db, mock_owner_id, sample_workflow_payload):
         """Test that users cannot delete other users' workflows."""

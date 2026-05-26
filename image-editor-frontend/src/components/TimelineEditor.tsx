@@ -1064,7 +1064,7 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                   <div
                     key={String(track.id)}
                     className={`relative flex items-center gap-1 rounded-md border ${
-                      isActive ? 'border-violet-500 bg-violet-500/10' : ''
+                      isActive ? 'editor-glass-accent-soft' : ''
                     } min-h-[56px] px-2 py-1`}
                     style={isActive ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)' }}
                     onDrop={e => handleTrackDrop(String(track.id), e)}
@@ -1090,10 +1090,10 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                               data-timeline-clip="true"
                               className={`absolute flex items-center gap-1 px-2 py-1 rounded-md text-[11px] whitespace-nowrap group cursor-pointer ${
                                 isSelected
-                                  ? 'bg-blue-500/30 border-2 border-blue-400'
+                                  ? 'editor-glass-accent border'
                                   : isActiveClip
                                   ? 'bg-amber-500/25 border border-amber-400/70'
-                                  : 'bg-violet-500/20 border border-violet-500/40'
+                                  : 'editor-glass-accent-soft'
                               } ${resizing?.clipId === clip.id ? 'ring-2 ring-amber-400' : ''}`}
                               style={{ width: `${widthPx}px`, left: `${leftPx}px` }}
                               draggable={!resizing}
@@ -1139,7 +1139,7 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                               type="button"
                               className={`absolute top-1 bottom-1 rounded-full border text-[9px] font-medium px-1.5 z-30 ${
                                 isConfigured
-                                  ? 'border-fuchsia-400/80 bg-fuchsia-500/25 text-fuchsia-100'
+                                  ? 'editor-glass-accent-soft text-white'
                                   : 'border-amber-300/80 bg-amber-500/20 text-amber-100'
                               } hover:brightness-110`}
                               style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
@@ -1196,7 +1196,7 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                     type="button"
                     className={`rounded-xl border px-4 py-3 text-left transition-colors ${
                       isSelectedOption
-                        ? 'border-violet-400 bg-violet-500/15 text-white'
+                        ? 'editor-glass-accent-soft text-white'
                         : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                     }`}
                     style={isSelectedOption ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}

@@ -8,6 +8,7 @@ import SiteFooter from '@/components/SiteFooter';
 import { useAuth } from '@/context/AuthProvider';
 import { resetAppState } from '@/utils/stateReset';
 import { TaskInputForm } from '@/components/home/TaskInputForm';
+import { TemplateGrid } from '@/components/home/TemplateGrid';
 import { GlowingEffect } from '@/components/ui/glowing-effect';
 import {
   ArrowRight,
@@ -229,8 +230,6 @@ const HomePage = () => {
     features: null,
     final: null,
   });
-  const showcaseWrapperRef = useRef<HTMLDivElement | null>(null);
-  const showcaseCardsRef = useRef<HTMLDivElement | null>(null);
   const { user, loading, isAnonymous } = useAuth();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -242,7 +241,6 @@ const HomePage = () => {
     final: false,
   });
   const [heroMediaTiles, setHeroMediaTiles] = useState<HeroMediaTile[]>([]);
-  const [showcaseScrollProgress, setShowcaseScrollProgress] = useState(0);
   const isSignedIn = !loading && !!user && !isAnonymous;
 
   useEffect(() => {
@@ -309,40 +307,6 @@ const HomePage = () => {
   };
 
   useEffect(() => {
-    const container = scrollContainerRef.current;
-    const wrapper = showcaseWrapperRef.current;
-    const cards = showcaseCardsRef.current;
-    if (!container || !wrapper || !cards) return;
-
-    const handleScroll = () => {
-      const wrapperRect = wrapper.getBoundingClientRect();
-      const containerRect = container.getBoundingClientRect();
-      const wrapperTop = wrapperRect.top - containerRect.top;
-      const stickyOffset = 0;
-      const scrollableDistance = wrapper.offsetHeight - container.offsetHeight;
-      const scrolled = -wrapperTop;
-
-      if (scrolled <= 0) {
-        setShowcaseScrollProgress(0);
-        cards.scrollLeft = 0;
-      } else if (scrolled >= scrollableDistance) {
-        setShowcaseScrollProgress(1);
-        cards.scrollLeft = cards.scrollWidth - cards.offsetWidth;
-      } else {
-        const progress = scrolled / scrollableDistance;
-        setShowcaseScrollProgress(progress);
-        const maxScroll = cards.scrollWidth - cards.offsetWidth;
-        cards.scrollLeft = progress * maxScroll;
-      }
-    };
-
-    container.addEventListener('scroll', handleScroll, { passive: true });
-    handleScroll();
-
-    return () => container.removeEventListener('scroll', handleScroll);
-  }, []);
-
-  useEffect(() => {
     let isCancelled = false;
 
     const loadHeroMedia = async () => {
@@ -394,45 +358,6 @@ const HomePage = () => {
     { step: '1', title: 'Describe your project', description: 'Tell MidFlow what you want to create — a product ad, explainer video, or image set.' },
     { step: '2', title: 'AI builds your workflow', description: 'MidFlow arranges the right AI tools into a step-by-step pipeline you can see and edit.' },
     { step: '3', title: 'Refine & run', description: 'Tweak prompts, choose models, draw selections in the editor, then hit run. Results appear instantly.' },
-  ];
-
-  type ShowcaseCard = {
-    id: string;
-    title: string;
-    description: string;
-    imageLabel: string;
-    imageSrc?: string;
-  };
-
-  const SHOWCASE_CARDS: ShowcaseCard[] = [
-    {
-      id: '00',
-      title: 'Object Selection for Precision Edits',
-      description: 'Isolate products, people, and key regions with precise AI-assisted masking so you can retouch, replace, and composite without messy manual work.',
-      imageLabel: 'Mask overlays and object targeting',
-      imageSrc: '/showcase/object_selection.png',
-    },
-    {
-      id: '01',
-      title: 'Prompt Chaining for Consistent Storyboards',
-      description: 'chain multiple prompts in Generation step so scenes, characters, and visual style stay coherent across an entire storyboard or campaign.',
-      imageLabel: 'Connected workflow steps',
-      imageSrc: '/showcase/Prompt_chaining.png',
-    },
-    {
-      id: '02',
-      title: 'Analyze Reference Media',
-      description: 'Analyze reference images and videos to generate automatic prompts, visual direction, and better starting context',
-      imageLabel: 'Reference asset to prompt context',
-      imageSrc: '/showcase/Analyze_media.png',
-    },
-    {
-      id: '03',
-      title: 'Built-In Timeline Editor',
-      description: 'Arrange clips, fine-tune timing, and preview the flow of your video directly inside the workflow without bouncing between separate tools.',
-      imageLabel: 'Clip sequencing and timing',
-      imageSrc: '/showcase/Timeline_editor.png',
-    },
   ];
 
   return (
@@ -554,95 +479,33 @@ const HomePage = () => {
           </div>
         </section>
 
-        <div
-          ref={showcaseWrapperRef}
-          className="relative"
-          style={{ height: '300vh' }}
+        <section
+          ref={setSectionRef('showcase')}
+          data-home-section-id="showcase"
+          className="relative py-16 sm:py-20"
+          style={{ background: 'var(--home-sections-bg)', borderTop: '1px solid var(--editor-border)' }}
         >
-          <section
-            ref={setSectionRef('showcase')}
-            data-home-section-id="showcase"
-            className="sticky top-0 h-screen flex items-center py-16 sm:py-20 overflow-hidden"
-            style={{ background: 'var(--home-sections-bg)', borderTop: '1px solid var(--editor-border)' }}
-          >
-            <div className={`w-full transition-all duration-700 ease-out ${getSectionRevealClass('showcase')}`}>
-              <div className="relative w-full">
-                <div className="pointer-events-none absolute inset-y-0 right-0 w-20 z-10" style={{ background: 'linear-gradient(270deg, var(--home-sections-bg) 0%, transparent 100%)' }} />
-                <div
-                  ref={showcaseCardsRef}
-                  className="flex items-start gap-10 sm:gap-12 lg:gap-16 overflow-x-hidden px-6 sm:px-10 lg:px-16 pb-2"
-                  style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
-                >
-                  <div className="shrink-0 w-[280px] sm:w-[320px] lg:w-[360px] pt-2">
-                    <h2 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-tight" style={{ color: 'var(--editor-text-primary)' }}>
-                      See how MidFlow works
-                    </h2>
-                  </div>
-                  {SHOWCASE_CARDS.map((card, i) => (
-                    <article
-                      key={card.id}
-                      className={`shrink-0 min-w-[320px] w-[85vw] sm:min-w-[400px] sm:w-[400px] lg:min-w-[400px] lg:w-[480px] transition-all duration-500 ease-out ${
-                        revealedSections.showcase ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'
-                      }`}
-                      style={{
-                        background: 'transparent',
-                        transitionDelay: revealedSections.showcase ? `${100 + i * 80}ms` : '0ms',
-                      }}
-                    >
-                      <div
-                        className="text-[13px] font-semibold tracking-[0.2em] mb-3"
-                        style={{ color: 'var(--editor-accent)' }}
-                      >
-                        [{card.id}]
-                      </div>
-
-                      <h3
-                        className="text-lg sm:text-xl lg:text-[22px] font-bold tracking-tight leading-tight mb-4 line-clamp-2 min-h-[2.75rem]"
-                        style={{ color: 'var(--editor-text-primary)' }}
-                      >
-                        {card.title}
-                      </h3>
-
-                      <div
-                        className="relative overflow-hidden rounded-xl aspect-[16/9] mb-4"
-                        style={{ border: '1px solid rgba(255,255,255,0.1)' }}
-                      >
-                        {card.imageSrc ? (
-                          <img
-                            src={card.imageSrc}
-                            alt={card.title}
-                            className="w-full h-full object-right object-contain"
-                            loading="lazy"
-                          />
-                        ) : (
-                          <div className="w-full h-full" style={{ background: 'rgba(20,20,25,0.8)' }} />
-                        )}
-                      </div>
-
-                      <p className="text-sm leading-relaxed" style={{ color: 'var(--editor-text-muted)' }}>
-                        {card.description}
-                      </p>
-                    </article>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </section>
-        </div>
+          <div className={`container mx-auto px-4 sm:px-6 max-w-7xl transition-all duration-700 ease-out ${getSectionRevealClass('showcase')}`}>
+            <TemplateGrid
+              title="Discover fresh creator workflows"
+              description="Explore creator-made workflows on the homepage the way you would browse new content on YouTube: fast previews, recognizable formats, and one-click recreation into your own workspace."
+            />
+          </div>
+        </section>
 
         <div className="relative" style={{ background: 'var(--home-sections-bg)' }}>
           <div className="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden="true">
             <svg className="absolute inset-0 w-full h-full" style={{ opacity: 'var(--home-sections-svg-opacity)' }} xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none" viewBox="0 0 1440 1600">
               <defs>
                 <linearGradient id="home-section-ribbon" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#7c3aed" stopOpacity="0" />
-                  <stop offset="18%" stopColor="#7c3aed" stopOpacity="0.16" />
-                  <stop offset="48%" stopColor="#8b5cf6" stopOpacity="0.08" />
-                  <stop offset="78%" stopColor="#a78bfa" stopOpacity="0.14" />
-                  <stop offset="100%" stopColor="#a78bfa" stopOpacity="0" />
+                  <stop offset="0%" stopColor="#9db9d3" stopOpacity="0" />
+                  <stop offset="18%" stopColor="#9db9d3" stopOpacity="0.10" />
+                  <stop offset="48%" stopColor="#b9d6ef" stopOpacity="0.05" />
+                  <stop offset="78%" stopColor="#d6e5f3" stopOpacity="0.08" />
+                  <stop offset="100%" stopColor="#d6e5f3" stopOpacity="0" />
                 </linearGradient>
                 <linearGradient id="home-section-frame" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#8b5cf6" stopOpacity="0.18" />
+                  <stop offset="0%" stopColor="#b9d6ef" stopOpacity="0.12" />
                   <stop offset="100%" stopColor="#ffffff" stopOpacity="0.03" />
                 </linearGradient>
                 <linearGradient id="home-section-grid" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -651,8 +514,8 @@ const HomePage = () => {
                   <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
                 </linearGradient>
                 <radialGradient id="home-section-core" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#8b5cf6" stopOpacity="0.14" />
-                  <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0" />
+                  <stop offset="0%" stopColor="#b9d6ef" stopOpacity="0.08" />
+                  <stop offset="100%" stopColor="#b9d6ef" stopOpacity="0" />
                 </radialGradient>
                 <filter id="home-section-blur">
                   <feGaussianBlur stdDeviation="36" />

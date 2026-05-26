@@ -20,6 +20,7 @@ from ..schemas import (
     VideoCloneAnalyzeRequest,
 )
 from ..auth import get_bearer_token
+from ..marketplace import get_or_create_run_marketplace_attribution
 from ..routers.auth import verify_any_token
 from ..db import db_enabled, db_insert, db_update, now_iso
 from ..profit_ledger import write_run_profit_ledger
@@ -349,6 +350,7 @@ def ai_video_clone_analyze(
                 "updated_at": now_iso(),
             }
             db_insert("runs", run_row)
+            get_or_create_run_marketplace_attribution(run_id=task.id, owner_id=sub, workflow_id=payload.workflow_id)
         except Exception:
             pass
 
@@ -485,6 +487,7 @@ def ai_orchestrate_batch_cutouts(payload: OrchestrateBatchCutoutsRequest, reques
                 # skip non-uuid workflow_id for DB schemas expecting uuid
                 pass
             db_insert("runs", run_row)
+            get_or_create_run_marketplace_attribution(run_id=run_id, owner_id=sub, workflow_id=payload.workflow_id)
         except Exception:
             pass
 
@@ -1106,6 +1109,7 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
             except Exception:
                 pass
             db_insert("runs", run_row)
+            get_or_create_run_marketplace_attribution(run_id=run_id, owner_id=sub, workflow_id=payload.run_ctx.get("workflow_id"))
         except Exception:
             pass
 

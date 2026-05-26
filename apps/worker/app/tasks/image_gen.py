@@ -227,7 +227,9 @@ def _publish_item_ready_event(
     uri: str,
     step_id: Optional[str] = None,
     item_index: int = 0,
+    prompt_index: Optional[int] = None,
     prompt_at_generation: Optional[str] = None,
+    producer: str = "image.gen.text_to_image_sequential",
 ) -> None:
     """Publish an artifact_ready event directly to Redis so the SSE endpoint
     can deliver it to the frontend while the task is still running.
@@ -254,10 +256,11 @@ def _publish_item_ready_event(
             "artifact": {
                 "type": "image/png",
                 "uri": art_uri,
-                "producer": "image.gen.text_to_image_sequential",
+                "producer": producer,
                 "metadata": {
                     "step_id": step_id,
-                    "t2i_prompt_index": item_index,
+                    "t2i_item_index": item_index,
+                    "t2i_prompt_index": item_index if prompt_index is None else prompt_index,
                     "t2i_prompt_at_generation": prompt_at_generation,
                 },
             },
@@ -609,9 +612,20 @@ def image_gen_text_to_image_sequential_task(
                 it_prompt = (it.get("prompt") or prompt or "").strip()
                 if not it_prompt:
                     raise RuntimeError("Missing prompt for text-to-image item")
-                it_options = it.get("options") or options or {}
+                it_options = dict(it.get("options") or options or {})
+                base_model_id = str(model_id or "").split(":", 1)[0].strip()
+                if prov == "replicate" and base_model_id == "openai/gpt-image-2" and owner_id and not it_options.get("user_id"):
+                    it_options["user_id"] = owner_id
                 init_from_prev = bool(it.get("init_from_prev"))
                 init_from_index = it.get("init_from_index")
+                init_img_path: Optional[str] = None
+                num_outputs = 1
+                try:
+                    raw_num_outputs = it_options.get("number_of_images")
+                    if raw_num_outputs is not None:
+                        num_outputs = max(1, int(raw_num_outputs))
+                except Exception:
+                    num_outputs = 1
 
                 # Optional multi-image conditioning: when an item provides a
                 # non-empty image_uris list and we are using the Replicate
@@ -640,16 +654,26 @@ def image_gen_text_to_image_sequential_task(
                     if not image_paths:
                         raise RuntimeError("No valid image URIs provided for chained multi-image item")
 
-                    data = generate_multi_image_blend(
-                        model_id=model_id,
-                        image_paths=image_paths,
-                        prompt=it_prompt,
-                        options=it_options,
-                        should_cancel=lambda: _is_run_paused(run_id),
-                    )
+                    if base_model_id == "openai/gpt-image-2":
+                        data = generate_text_to_image(
+                            model_id=model_id,
+                            prompt=it_prompt,
+                            init_image_paths=image_paths,
+                            options=it_options,
+                            strict_init=True,
+                            should_cancel=lambda: _is_run_paused(run_id),
+                            return_all=num_outputs > 1,
+                        )
+                    else:
+                        data = generate_multi_image_blend(
+                            model_id=model_id,
+                            image_paths=image_paths,
+                            prompt=it_prompt,
+                            options=it_options,
+                            should_cancel=lambda: _is_run_paused(run_id),
+                        )
                 else:
                     # Resolve init image
-                    init_img_path: Optional[str] = None
                     init_img_raw = it.get("init_image_path") or it.get("init_image_uri") or it.get("image_path")
                     if init_img_raw:
                         try:
@@ -677,49 +701,60 @@ def image_gen_text_to_image_sequential_task(
                         options=it_options,
                         strict_init=bool(init_img_path),
                         should_cancel=lambda: _is_run_paused(run_id),
+                        return_all=num_outputs > 1,
                     )
-                with open(out_path, "wb") as f:
-                    f.write(data)
-                uploaded_url = _upload_and_get_url(out_path, owner_id=owner_id, workflow_id=workflow_id, step_id=step_id)
-                final_uri = uploaded_url or out_path
-                if uploaded_url:
-                    output_paths.append(uploaded_url)
-                    cleanup_paths.append(out_path)
-                else:
-                    output_paths.append(out_path)
-                resolved_abs_outputs.append(out_path)
+                data_items = data if isinstance(data, list) else [data]
+                first_abs_output: Optional[str] = None
+                for image_index, image_bytes in enumerate(data_items):
+                    image_out_path = out_path
+                    if image_index > 0:
+                        img_root, img_ext = os.path.splitext(out_path)
+                        image_out_path = f"{img_root}_img_{image_index}{img_ext}"
 
-                # Record per-item context keyed by the concrete output path we just wrote
-                try:
-                    items_context.append(
-                        {
-                            "item_index": idx,
-                            "prompt_index": idx,
-                            "prompt_at_generation": it_prompt,
-                            "init_from_prev": init_from_prev,
-                            "init_from_index": init_from_index if isinstance(init_from_index, int) else None,
-                            "init_image_path": init_img_path,
-                            "output_path": out_path,
-                            "output_uri": final_uri,
-                        }
-                    )
-                except Exception:
-                    # Non-fatal; context is best-effort
-                    pass
+                    with open(image_out_path, "wb") as f:
+                        f.write(image_bytes)
+                    uploaded_url = _upload_and_get_url(image_out_path, owner_id=owner_id, workflow_id=workflow_id, step_id=step_id)
+                    final_uri = uploaded_url or image_out_path
+                    if uploaded_url:
+                        output_paths.append(uploaded_url)
+                        cleanup_paths.append(image_out_path)
+                    else:
+                        output_paths.append(image_out_path)
+                    if first_abs_output is None:
+                        first_abs_output = image_out_path
 
-                # Publish per-item streaming event to Redis so the SSE
-                # endpoint can deliver it to the frontend immediately.
-                if run_id:
                     try:
-                        _publish_item_ready_event(
-                            run_id=run_id,
-                            uri=final_uri,
-                            step_id=step_id,
-                            item_index=idx,
-                            prompt_at_generation=it_prompt,
+                        items_context.append(
+                            {
+                                "item_index": idx,
+                                "prompt_index": idx,
+                                "variant_index": image_index,
+                                "prompt_at_generation": it_prompt,
+                                "init_from_prev": init_from_prev,
+                                "init_from_index": init_from_index if isinstance(init_from_index, int) else None,
+                                "init_image_path": init_img_path,
+                                "output_path": image_out_path,
+                                "output_uri": final_uri,
+                            }
                         )
                     except Exception:
                         pass
+
+                    if run_id:
+                        try:
+                            _publish_item_ready_event(
+                                run_id=run_id,
+                                uri=final_uri,
+                                step_id=step_id,
+                                item_index=idx,
+                                prompt_index=idx,
+                                prompt_at_generation=it_prompt,
+                                producer="image.gen.text_to_image_sequential",
+                            )
+                        except Exception:
+                            pass
+                if first_abs_output is not None:
+                    resolved_abs_outputs.append(first_abs_output)
 
             except Exception as e_item:
                 _msg = str(e_item)
@@ -856,6 +891,7 @@ def image_gen_text_to_image_batch_task(
     owner_id: Optional[str] = None,
     workflow_id: Optional[str] = None,
     step_id: Optional[str] = None,
+    run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run text-to-image via a provider for a batch of items.
 
@@ -873,7 +909,14 @@ def image_gen_text_to_image_batch_task(
 
         output_paths: List[str] = []
         cleanup_paths: List[str] = []
-        for it in items or []:
+        items_context: List[Dict[str, Any]] = []
+        partial_error: Optional[str] = None
+        partial_cancelled = False
+        emitted_index = 0
+        for item_index, it in enumerate(items or []):
+            if _is_run_paused(run_id):
+                partial_cancelled = True
+                break
             raw_out = it.get("output_path") or it.get("output_uri")
             out_path = _to_abs(raw_out)
             out_dir = os.path.dirname(out_path)
@@ -884,10 +927,28 @@ def image_gen_text_to_image_batch_task(
             it_prompt = (it.get("prompt") or prompt or "").strip()
             if not it_prompt:
                 raise RuntimeError("Missing prompt for text-to-image item")
-            it_options = it.get("options") or options or {}
+            it_options = dict(it.get("options") or options or {})
+            base_model_id = str(model_id or "").split(":", 1)[0].strip()
+            if prov == "replicate" and base_model_id == "openai/gpt-image-2" and owner_id and not it_options.get("user_id"):
+                it_options["user_id"] = owner_id
 
             init_img_raw = it.get("init_image_path") or it.get("init_image_uri") or it.get("image_path")
             init_img_path = None
+            init_img_paths = []
+            raw_multi_uris = it.get("image_uris")
+            if isinstance(raw_multi_uris, list) and raw_multi_uris:
+                for u in raw_multi_uris:
+                    if not isinstance(u, str) or not u:
+                        continue
+                    try:
+                        init_img_paths.append(
+                            ensure_local_path(
+                                _to_abs(u),
+                                suffix=_safe_image_suffix(u),
+                            )
+                        )
+                    except Exception:
+                        init_img_paths.append(_to_abs(u))
             if init_img_raw:
                 try:
                     init_img_path = ensure_local_path(
@@ -896,34 +957,100 @@ def image_gen_text_to_image_batch_task(
                     )
                 except Exception:
                     init_img_path = _to_abs(init_img_raw)
+            if not init_img_paths and init_img_path:
+                init_img_paths = [init_img_path]
 
             # Support multiple prompts (newline-separated)
             sub_prompts = [p.strip() for p in it_prompt.split('\n') if p.strip()]
             
-            for i, sub_p in enumerate(sub_prompts):
-                # Determine output path for this sub-prompt
-                if i == 0:
-                    current_out_path = out_path
-                else:
-                    # Append suffix for subsequent prompts: path/to/image.png -> path/to/image_i.png
-                    root, ext = os.path.splitext(out_path)
-                    current_out_path = f"{root}_{i}{ext}"
+            try:
+                for i, sub_p in enumerate(sub_prompts):
+                    if _is_run_paused(run_id):
+                        partial_cancelled = True
+                        break
 
-                data = generate_text_to_image(
-                    model_id=model_id,
-                    prompt=sub_p,
-                    init_image_path=init_img_path,
-                    options=it_options,
-                    strict_init=bool(init_img_path),
-                )
-                with open(current_out_path, "wb") as f:
-                    f.write(data)
-                uploaded_url = _upload_and_get_url(current_out_path, owner_id=owner_id, workflow_id=workflow_id, step_id=step_id)
-                if uploaded_url:
-                    output_paths.append(uploaded_url)
-                    cleanup_paths.append(current_out_path)
-                else:
-                    output_paths.append(current_out_path)
+                    # Determine output path for this sub-prompt
+                    if i == 0:
+                        current_out_path = out_path
+                    else:
+                        # Append suffix for subsequent prompts: path/to/image.png -> path/to/image_i.png
+                        root, ext = os.path.splitext(out_path)
+                        current_out_path = f"{root}_{i}{ext}"
+
+                    num_outputs = 1
+                    try:
+                        raw_num_outputs = it_options.get("number_of_images")
+                        if raw_num_outputs is not None:
+                            num_outputs = max(1, int(raw_num_outputs))
+                    except Exception:
+                        num_outputs = 1
+
+                    data = generate_text_to_image(
+                        model_id=model_id,
+                        prompt=sub_p,
+                        init_image_path=init_img_path,
+                        init_image_paths=init_img_paths,
+                        options=it_options,
+                        strict_init=bool(init_img_paths),
+                        should_cancel=lambda: _is_run_paused(run_id),
+                        return_all=num_outputs > 1,
+                    )
+                    data_items = data if isinstance(data, list) else [data]
+                    for image_index, image_bytes in enumerate(data_items):
+                        image_out_path = current_out_path
+                        if image_index > 0:
+                            img_root, img_ext = os.path.splitext(current_out_path)
+                            image_out_path = f"{img_root}_img_{image_index}{img_ext}"
+
+                        with open(image_out_path, "wb") as f:
+                            f.write(image_bytes)
+                        uploaded_url = _upload_and_get_url(image_out_path, owner_id=owner_id, workflow_id=workflow_id, step_id=step_id)
+                        final_uri = uploaded_url or image_out_path
+                        if uploaded_url:
+                            output_paths.append(uploaded_url)
+                            cleanup_paths.append(image_out_path)
+                        else:
+                            output_paths.append(image_out_path)
+
+                        try:
+                            items_context.append(
+                                {
+                                    "item_index": item_index,
+                                    "prompt_index": i,
+                                    "variant_index": image_index,
+                                    "prompt_at_generation": sub_p,
+                                    "init_image_path": init_img_paths[0] if init_img_paths else init_img_path,
+                                    "output_path": image_out_path,
+                                    "output_uri": final_uri,
+                                }
+                            )
+                        except Exception:
+                            pass
+
+                        if run_id:
+                            try:
+                                _publish_item_ready_event(
+                                    run_id=run_id,
+                                    uri=final_uri,
+                                    step_id=step_id,
+                                    item_index=item_index,
+                                    prompt_index=i,
+                                    prompt_at_generation=sub_p,
+                                    producer="image.gen.text_to_image_batch",
+                                )
+                            except Exception:
+                                pass
+                        emitted_index += 1
+                if partial_cancelled:
+                    break
+            except Exception as e_item:
+                _msg = str(e_item)
+                if "execution cancelled" in _msg.lower():
+                    partial_cancelled = True
+                    break
+                logger.exception("[tasks.image_gen_text_to_image_batch] item error: %s", _msg)
+                partial_error = _msg
+                break
 
         for p in cleanup_paths:
             try:
@@ -933,10 +1060,13 @@ def image_gen_text_to_image_batch_task(
                 pass
 
         return {
-            "success": True,
+            "success": partial_error is None,
+            "cancelled": partial_cancelled,
+            "error": partial_error,
             "output_paths": output_paths,
             "workflow_id": workflow_id,
             "step_id": step_id,
+            "items_context": items_context,
         }
     except Exception as e:
         logger.exception("[tasks.image_gen_text_to_image_batch] error: %s", e)

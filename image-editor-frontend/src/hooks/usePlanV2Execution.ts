@@ -15,7 +15,10 @@ export function usePlanV2Execution() {
   const [isExecuting, setIsExecuting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const currentRunIdRef = useRef<string | null>(null);
+  const runIdByStepRef = useRef<Record<string, string>>({});
   const sseRef = useRef<EventSource | null>(null);
+  const sseByStepRef = useRef<Record<string, EventSource | null>>({});
+  const activeStepIdsRef = useRef<Set<string>>(new Set());
   
   const setNodeStatus = useWorkflowStore(s => s.setNodeStatus);
   const stepNodeMap = useWorkflowStore(s => s.stepNodeMap);
@@ -23,12 +26,42 @@ export function usePlanV2Execution() {
   const workflowId = useWorkflowStore(s => s.workflowId);
   const initialRequest = useWorkflowStore(s => s.initialRequest);
 
+  const setStepExecutingState = useCallback((stepId: string, executing: boolean) => {
+    const next = new Set(activeStepIdsRef.current);
+    if (executing) {
+      next.add(stepId);
+    } else {
+      next.delete(stepId);
+    }
+    activeStepIdsRef.current = next;
+    setIsExecuting(next.size > 0);
+  }, []);
+
+  const clearRunForStep = useCallback((stepId: string, runId?: string) => {
+    delete runIdByStepRef.current[stepId];
+    if (!runId || currentRunIdRef.current === runId) {
+      const remainingRunIds = Object.values(runIdByStepRef.current);
+      currentRunIdRef.current = remainingRunIds.length > 0 ? remainingRunIds[remainingRunIds.length - 1] : null;
+    }
+  }, []);
+
   /** Close the SSE connection if open */
   const closeSSE = useCallback(() => {
     if (sseRef.current) {
       try { sseRef.current.close(); } catch {}
       sseRef.current = null;
     }
+  }, []);
+
+  const closeSSEForStep = useCallback((stepId: string) => {
+    const es = sseByStepRef.current[stepId];
+    if (es) {
+      try { es.close(); } catch {}
+      if (sseRef.current === es) {
+        sseRef.current = null;
+      }
+    }
+    delete sseByStepRef.current[stepId];
   }, []);
 
   /**
@@ -40,11 +73,28 @@ export function usePlanV2Execution() {
     if (!runId) return false;
     try {
       const { cancelled } = await cancelRun(runId);
+      if (cancelled) {
+        closeSSE();
+      }
       return cancelled;
     } catch {
       return false;
     }
-  }, []);
+  }, [closeSSE]);
+
+  const cancelExecutionForStep = useCallback(async (stepId: string): Promise<boolean> => {
+    const runId = runIdByStepRef.current[stepId];
+    if (!runId) return false;
+    try {
+      const { cancelled } = await cancelRun(runId);
+      if (cancelled) {
+        closeSSEForStep(stepId);
+      }
+      return cancelled;
+    } catch {
+      return false;
+    }
+  }, [closeSSEForStep]);
 
   /**
    * Execute a workflow step via its graph nodes.
@@ -79,6 +129,8 @@ export function usePlanV2Execution() {
         ? crypto.randomUUID()
         : `run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       currentRunIdRef.current = runId;
+      runIdByStepRef.current[params.stepId] = runId;
+      setStepExecutingState(params.stepId, true);
 
       // Set all nodes for this step to 'running' status
       const nodeIds = stepNodeMap[params.stepId] || [];
@@ -91,21 +143,33 @@ export function usePlanV2Execution() {
         const sseUrl = `${API_BASE}/v1/ai/runs/${encodeURIComponent(runId)}/events/stream${token ? `?token=${encodeURIComponent(token)}` : ''}`;
         const es = new EventSource(sseUrl);
         sseRef.current = es;
+        sseByStepRef.current[params.stepId] = es;
         es.onmessage = (ev) => {
           try {
             const data = JSON.parse(ev.data);
             if (data.type === 'artifact_ready' && data.artifact && params.onArtifactReady) {
-              params.onArtifactReady(data.artifact);
+              const artifact = data.artifact && typeof data.artifact === 'object'
+                ? {
+                    ...data.artifact,
+                    metadata: {
+                      ...((data.artifact as any).metadata || {}),
+                      run_id: typeof (data.artifact as any)?.metadata?.run_id === 'string' && (data.artifact as any).metadata.run_id.trim()
+                        ? (data.artifact as any).metadata.run_id
+                        : (typeof data.run_id === 'string' && data.run_id.trim() ? data.run_id : runId),
+                    },
+                  }
+                : data.artifact;
+              params.onArtifactReady(artifact);
             } else if (data.type === 'execution_cancelled') {
-              closeSSE();
-              setIsExecuting(false);
-              currentRunIdRef.current = null;
+              closeSSEForStep(params.stepId);
+              clearRunForStep(params.stepId, runId);
+              setStepExecutingState(params.stepId, false);
             }
           } catch {}
         };
         es.onerror = () => {
           // SSE errors are non-fatal; the POST response is the source of truth
-          closeSSE();
+          closeSSEForStep(params.stepId);
         };
       } catch {
         // SSE setup failure is non-fatal
@@ -125,9 +189,9 @@ export function usePlanV2Execution() {
         });
 
         // POST returned — close SSE stream
-        closeSSE();
-        setIsExecuting(false);
-        currentRunIdRef.current = null;
+        closeSSEForStep(params.stepId);
+        clearRunForStep(params.stepId, runId);
+        setStepExecutingState(params.stepId, false);
 
         if (!result.success) {
           setError(result.error || 'Execution failed');
@@ -168,16 +232,16 @@ export function usePlanV2Execution() {
 
         return result;
       } catch (err: any) {
-        closeSSE();
-        setIsExecuting(false);
-        currentRunIdRef.current = null;
+        closeSSEForStep(params.stepId);
+        clearRunForStep(params.stepId, runId);
+        setStepExecutingState(params.stepId, false);
         const errMsg = err instanceof Error ? err.message : 'Unknown error';
         setError(errMsg);
         nodeIds.forEach(nid => setNodeStatus(nid, 'error'));
         return { success: false, error: errMsg };
       }
     },
-    [workflowId, graphSpec, stepNodeMap, setNodeStatus, closeSSE]
+    [workflowId, graphSpec, stepNodeMap, setNodeStatus, initialRequest, clearRunForStep, closeSSEForStep, setStepExecutingState]
   );
 
   return {
@@ -185,6 +249,7 @@ export function usePlanV2Execution() {
     isExecuting,
     error,
     cancelExecution,
+    cancelExecutionForStep,
     currentRunId: currentRunIdRef,
   };
 }

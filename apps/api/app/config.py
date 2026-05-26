@@ -65,7 +65,7 @@ ALLOW_TEMPLATE_MUTATIONS = os.getenv("ALLOW_TEMPLATE_MUTATIONS", "false").strip(
 
 # Free plan settings (for anonymous/free users)
 FREE_PLAN_CREDITS = int(os.getenv("FREE_PLAN_CREDITS", "50"))
-FREE_PLAN_UPLOAD_LIMIT = int(os.getenv("FREE_PLAN_UPLOAD_LIMIT", "15"))
+FREE_PLAN_UPLOAD_LIMIT = int(os.getenv("FREE_PLAN_UPLOAD_LIMIT", "50"))
 
 # Rate Limiting
 RATE_LIMIT_GLOBAL = os.getenv("RATE_LIMIT_GLOBAL", "100/minute")

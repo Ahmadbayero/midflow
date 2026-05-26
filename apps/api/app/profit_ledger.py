@@ -6,6 +6,7 @@ import os
 import uuid
 
 from .db import db_enabled, db_insert, db_select_where, now_iso
+from .marketplace import get_or_create_run_marketplace_attribution, settle_creator_profit_share
 from shared.models.provider_pricing import (
     get_credits_pack_usd,
     get_credits_per_unit,
@@ -137,10 +138,21 @@ def write_run_profit_ledger(
     if not entry:
         return None
     try:
+        try:
+            get_or_create_run_marketplace_attribution(
+                run_id=run,
+                owner_id=owner_id,
+                workflow_id=workflow_id,
+            )
+        except Exception:
+            logger.exception("[write_run_profit_ledger] failed to snapshot marketplace attribution for run_id=%s", run)
         inserted = db_insert(LEDGER_TABLE, entry)
-        if isinstance(inserted, dict):
-            return inserted
-        return entry
+        final_entry = inserted if isinstance(inserted, dict) else entry
+        try:
+            settle_creator_profit_share(final_entry)
+        except Exception:
+            logger.exception("[write_run_profit_ledger] failed to settle creator profit share for run_id=%s", run)
+        return final_entry
     except Exception:
         logger.exception("[write_run_profit_ledger] failed to insert ledger row for run_id=%s", run)
         return None

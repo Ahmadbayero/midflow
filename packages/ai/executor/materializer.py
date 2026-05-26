@@ -5075,7 +5075,7 @@ def execute_plan_v2_dag(
                             # Stream each successful artifact to frontend via SSE
                             if on_event:
                                 _tool_name_norm = _normalize_tool_name(full_tool_name if isinstance(full_tool_name, str) else str(call_name))
-                                _worker_streams_artifacts = _tool_name_norm in {"text_to_image_sequential", "image_to_video_sequential"}
+                                _worker_streams_artifacts = _tool_name_norm in {"text_to_image_batch", "text_to_image_sequential", "image_to_video_sequential"}
                                 if not _worker_streams_artifacts:
                                     _step_id_ctx = run_ctx.get("step_id") if isinstance(run_ctx, dict) else None
                                     for _stream_art in arts:
@@ -5519,7 +5519,7 @@ def execute_plan_v2_dag(
                     # Stream artifacts for single-execution nodes
                     if on_event:
                         _tool_name_norm_s = _normalize_tool_name(full_tool_name if isinstance(full_tool_name, str) else str(call_name))
-                        _worker_streams_artifacts_s = _tool_name_norm_s in {"text_to_image_sequential", "image_to_video_sequential"}
+                        _worker_streams_artifacts_s = _tool_name_norm_s in {"text_to_image_batch", "text_to_image_sequential", "image_to_video_sequential"}
                         if not _worker_streams_artifacts_s:
                             _step_id_ctx_s = run_ctx.get("step_id") if isinstance(run_ctx, dict) else None
                             for _stream_art_s in arts:

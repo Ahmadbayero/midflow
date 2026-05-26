@@ -122,7 +122,7 @@ export default function AnalyticsPage() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [authFetch])
 
   const workflowNameById = React.useMemo(() => {
     const map = new Map<string, string>()

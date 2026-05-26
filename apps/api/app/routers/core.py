@@ -8,6 +8,7 @@ from ..limiter import limiter
 from ..db import db_enabled, db_insert, now_iso, db_select_where
 from ..celery_client import get_task_status_payload, _get_task_record
 from ..auth import get_bearer_token
+from ..marketplace import get_or_create_run_marketplace_attribution
 from .auth import verify_any_token
 
 router = APIRouter(tags=["core"])  # health, workflows, runs, tasks
@@ -59,7 +60,12 @@ def start_run(request: Request, payload: Dict[str, Any], authorization: Optional
     }
     run["owner_id"] = owner_id
     if db_enabled():
-        return db_insert("runs", run)
+        inserted = db_insert("runs", run)
+        try:
+            get_or_create_run_marketplace_attribution(run_id=run_id, owner_id=owner_id, workflow_id=payload.get("workflow_id"))
+        except Exception:
+            pass
+        return inserted
     return run
 
 

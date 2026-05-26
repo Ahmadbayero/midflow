@@ -775,6 +775,46 @@ def _replicate_run_with_retries(
             pass
 
 
+def _download_image_outputs(output: Any, limit: Optional[int] = None) -> List[bytes]:
+    out: List[bytes] = []
+    try:
+        queue: List[Any] = []
+        if isinstance(output, dict):
+            for key in ("images", "outputs", "output", "result", "data"):
+                value = output.get(key)
+                if isinstance(value, (list, tuple)):
+                    queue.extend(list(value))
+                    break
+            if not queue:
+                queue.append(output)
+        elif isinstance(output, (list, tuple)):
+            queue.extend(list(output))
+        elif hasattr(output, "__iter__") and not isinstance(output, (str, bytes, bytearray, dict)):
+            try:
+                queue.extend(list(output))
+            except Exception:
+                queue.append(output)
+        else:
+            queue.append(output)
+
+        for item in queue:
+            data = _download_first_image(item)
+            if data:
+                out.append(data)
+                if isinstance(limit, int) and limit > 0 and len(out) >= limit:
+                    return out
+
+        if out:
+            return out
+
+        data = _download_first_image(output)
+        if data:
+            out.append(data)
+    except Exception:
+        return out
+    return out
+
+
 def _extract_first_image_url(output: Any) -> Optional[str]:
     try:
         # Common cases: single URL string or list of URL strings
@@ -1069,10 +1109,12 @@ def generate_text_to_image(
     model_id: str,
     prompt: str,
     init_image_path: Optional[str] = None,
+    init_image_paths: Optional[List[str]] = None,
     options: Optional[Dict[str, Any]] = None,
     strict_init: bool = False,
     should_cancel: Optional[Callable[[], bool]] = None,
-) -> bytes:
+    return_all: bool = False,
+) -> Any:
     """Call a Replicate text-to-image model and return PNG/JPEG bytes.
 
     If init_image_path is provided, attempt image-to-image conditioning by supplying the
@@ -1090,6 +1132,11 @@ def generate_text_to_image(
     # model-specific behavior.
     base_model = model_ref.split(":", 1)[0]
     is_veo_31_family = base_model in {"google/veo-3.1", "google/veo-3.1-fast"}
+    image_paths: List[str] = []
+    if isinstance(init_image_paths, list):
+        image_paths = [p for p in init_image_paths if isinstance(p, str) and p]
+    if not image_paths and isinstance(init_image_path, str) and init_image_path:
+        image_paths = [init_image_path]
 
     def _build_inputs(with_image: bool) -> Dict[str, Any]:
         ins: Dict[str, Any] = {}
@@ -1109,7 +1156,7 @@ def generate_text_to_image(
 
         img_f = None
         extra_files_local: List[Any] = []
-        if with_image and init_image_path:
+        if with_image and image_paths:
             try:
                 if props:
                     spec = _select_image_field(props)
@@ -1118,35 +1165,53 @@ def generate_text_to_image(
                         is_arr = bool(spec.get("is_array"))
                         if name:
                             if is_arr:
-                                f = open(init_image_path, "rb")
-                                extra_files_local.append(f)
-                                ins[name] = [f]
+                                files = [open(p, "rb") for p in image_paths]
+                                extra_files_local.extend(files)
+                                ins[name] = files
                             else:
-                                img_f = open(init_image_path, "rb")
+                                img_f = open(image_paths[0], "rb")
                                 ins[name] = img_f
+                                if len(image_paths) > 1:
+                                    multi_name = None
+                                    for cand in ("input_images", "images", "init_images"):
+                                        if cand in props and _is_array_type(props.get(cand)):
+                                            multi_name = cand
+                                            break
+                                    if multi_name:
+                                        files = [open(p, "rb") for p in image_paths]
+                                        extra_files_local.extend(files)
+                                        ins[multi_name] = files
                         else:
-                            img_f = open(init_image_path, "rb")
+                            img_f = open(image_paths[0], "rb")
                             ins["image"] = img_f
                     else:
-                        img_f = open(init_image_path, "rb")
+                        img_f = open(image_paths[0], "rb")
                         ins["image"] = img_f
                 else:
-                    img_f = open(init_image_path, "rb")
+                    img_f = open(image_paths[0], "rb")
                     ins["image"] = img_f
                     ins["input_image"] = img_f
                     ins["prompt_image"] = img_f
                     try:
-                        f1 = open(init_image_path, "rb")
+                        f1 = open(image_paths[0], "rb")
                         ins["init_image"] = f1
                         extra_files_local.append(f1)
                     except Exception:
                         pass
                     try:
-                        f2 = open(init_image_path, "rb")
+                        f2 = open(image_paths[0], "rb")
                         ins["source_image"] = f2
                         extra_files_local.append(f2)
                     except Exception:
                         pass
+                    if len(image_paths) > 1:
+                        try:
+                            files = [open(p, "rb") for p in image_paths]
+                            ins["input_images"] = files
+                            ins["images"] = files
+                            extra_files_local.extend(files)
+                        except Exception:
+                            pass
             except Exception:
                 img_f = None
 
@@ -1165,13 +1230,13 @@ def generate_text_to_image(
         return ins
 
     # If strict_init is requested and schema clearly lacks an image-capable field, fail fast
-    if strict_init and init_image_path:
+    if strict_init and image_paths:
         if not props or (_select_image_field(props) is None):
             raise RuntimeError("Selected model does not support init image inputs")
 
     # Try with image first when provided; on failure either retry without (non-strict) or raise (strict)
     try:
-        inputs = _build_inputs(with_image=bool(init_image_path))
+        inputs = _build_inputs(with_image=bool(image_paths))
         # Strip internal tracking fields before sending to API
         api_inputs = {k: v for k, v in inputs.items() if not k.startswith("_")}
         extra_files_for_cleanup = inputs.get("_extra_files_local", [])
@@ -1198,14 +1263,14 @@ def generate_text_to_image(
             ver = _MODEL_VERSION_OVERRIDES.get(model_id) or _fetch_latest_version_id(model_id)
             if ver:
                 logger.info(f"[generate_text_to_image] Retrying with explicit version {ver}")
-                inputs = _build_inputs(with_image=bool(init_image_path))
+                inputs = _build_inputs(with_image=bool(image_paths))
                 api_inputs = {k: v for k, v in inputs.items() if not k.startswith("_")}
                 extra_files_for_cleanup = inputs.get("_extra_files_local", [])
                 out = _replicate_run_with_retries(f"{model_id}:{ver}", api_inputs, should_cancel=should_cancel)
             else:
                 raise
         # Retry without image conditioning if error likely due to unsupported image arg
-        elif init_image_path and any(tok in msg for tok in ["image", "input_image", "prompt_image", "unexpected", "invalid", "unsupported"]):
+        elif image_paths and any(tok in msg for tok in ["image", "input_image", "prompt_image", "unexpected", "invalid", "unsupported"]):
             if strict_init:
                 raise
             inputs = _build_inputs(with_image=False)
@@ -1214,6 +1279,12 @@ def generate_text_to_image(
             out = _replicate_run_with_retries(model_ref, api_inputs, should_cancel=should_cancel)
         else:
             raise
+
+    if return_all:
+        data_all = _download_image_outputs(out)
+        if not data_all:
+            raise RuntimeError("Replicate output did not contain image URLs or bytes")
+        return data_all
 
     data = _download_first_image(out)
     if not data:

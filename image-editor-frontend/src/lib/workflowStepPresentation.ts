@@ -233,6 +233,7 @@ export function inferWorkflowDisplayStepKind(step?: Partial<Step> | null): Workf
   if (title.includes('character replacement') || description.includes('character replacement') || id.includes('video_character_replace')) return 'video_character_replace'
   if (title.includes('lip sync') || title.includes('lipsync') || description.includes('lip sync') || description.includes('lipsync') || id.includes('video_lipsync')) return 'video_lipsync'
   if (title.includes('auto caption') || title.includes('auto-caption') || description.includes('auto caption') || description.includes('auto-caption') || title.includes('subtitle') || description.includes('subtitle')) return 'auto_caption'
+  if (componentType === 'editor_input') return 'editor'
   if (componentType === 'button_action' && (step.requires_editor_input || step.editor_mode || title.includes('make selection') || title === 'editor')) return 'editor'
   if (componentType === 'button_action' && mediaType === 'video') {
     if (title.includes('style video') || description.includes('stylize') || id.includes('video_style')) return 'video_style'
@@ -274,6 +275,24 @@ export function normalizeStepDescription(step?: Partial<Step> | null): string {
   return rawDescription
 }
 
+export function getEditorCtaLabel(step?: Partial<Step> | null): string {
+  const kind = inferWorkflowDisplayStepKind(step)
+  const editorMode = normalizeText(step?.editor_mode)
+
+  if (editorMode === 'crop_definition') return 'Crop | Timeline'
+  if (editorMode === 'detection_verification') return 'Review Selections'
+  if (
+    editorMode === 'foreground_selection' ||
+    editorMode === 'multi_area_selection' ||
+    editorMode === 'generic_selection' ||
+    kind === 'editor'
+  ) {
+    return 'Selections | Timeline'
+  }
+
+  return 'Open Editor'
+}
+
 export function normalizeWorkflowStep(step?: Step | null): Step {
   const next = { ...(step as Step) }
   next.required_parameters = normalizeRequiredParameters(step)
@@ -284,6 +303,15 @@ export function normalizeWorkflowStep(step?: Step | null): Step {
   }
   if (kind === 'tts' && !next.media_type) {
     next.media_type = 'audio'
+  }
+
+  if (kind === 'editor' || next.component_type === 'editor_input') {
+    if (!next.requires_editor_input) {
+      next.requires_editor_input = true
+    }
+    if (!next.editor_mode) {
+      next.editor_mode = 'foreground_selection'
+    }
   }
 
   return next

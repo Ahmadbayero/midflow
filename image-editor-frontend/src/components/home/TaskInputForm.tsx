@@ -134,14 +134,7 @@ export const TaskInputForm = () => {
             {session ? (
               <button
                 type="submit"
-                className="ml-4 px-5 py-2.5 rounded-lg font-medium transition-colors flex items-center gap-2 shrink-0"
-                style={{
-                  background: userTask.trim() && !isSubmitting 
-                    ? 'var(--editor-accent)'
-                    : 'var(--editor-bg-tertiary)',
-                  color: userTask.trim() && !isSubmitting ? 'var(--editor-accent-text)' : 'var(--editor-text-muted)',
-                  cursor: !userTask.trim() || isSubmitting ? 'not-allowed' : 'pointer',
-                }}
+                className="editor-btn-primary ml-4 px-5 py-2.5 rounded-lg font-medium flex items-center gap-2 shrink-0 disabled:cursor-not-allowed"
                 disabled={!userTask.trim() || isSubmitting}
               >
                 {isSubmitting ? (
@@ -157,11 +150,7 @@ export const TaskInputForm = () => {
               <button
                 type="button"
                 onClick={onGuestTrialClick}
-                className="ml-4 px-5 py-2.5 rounded-lg font-medium transition-colors shrink-0"
-                style={{
-                  background: 'var(--editor-accent)',
-                  color: 'var(--editor-accent-text)',
-                }}
+                className="editor-btn-primary ml-4 px-5 py-2.5 rounded-lg font-medium shrink-0"
               >
                 Start for free
               </button>
@@ -218,7 +207,7 @@ export const TaskInputForm = () => {
       } : undefined}
       onBuy={quotaModal.showBuy ? () => {
         setQuotaModal(m => ({ ...m, visible: false }));
-        router.push('/dashboard?purchase=credits');
+        router.push('/dashboard/buy-credits');
       } : undefined}
     />
     </>

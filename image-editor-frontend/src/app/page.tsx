@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 
-import HomePageClient from '@/components/home/HomePageClient'
+import NewHomePageClient from '@/components/home/NewHomePageClient'
 
 const siteUrl = 'https://midflow.ai'
 const siteTitle = 'MidFlow | AI Workflow Builder for Image and Video Creation'
@@ -42,5 +42,5 @@ export const metadata: Metadata = {
 }
 
 export default function HomePage() {
-  return <HomePageClient />
+  return <NewHomePageClient />
 }

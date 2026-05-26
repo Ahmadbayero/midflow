@@ -24,6 +24,8 @@ type Props = {
   onSelectAction: (action: WorkflowAction) => void
   onSave: () => void
   onClearData: () => void
+  onPublish?: () => void
+  isPublishing?: boolean
   onUpdateTemplate?: () => void
 }
 
@@ -38,18 +40,22 @@ export default function WorkflowControls(props: Props) {
     saveMessage,
     onSave,
     onClearData,
+    onPublish,
+    isPublishing,
+    onUpdateTemplate,
   } = props
 
   const hasSteps = stepsCount > 0
 
   return (
-    <div className="mb-6 flex items-center justify-between gap-4">
-      <div className="min-w-0">
+    <div className="mb-1 grid grid-cols-[1fr_auto_1fr] items-center gap-4">
+      <div />
+      <div className="min-w-0 justify-self-center text-center">
         <h2 className="text-base font-medium truncate" style={{ color: 'var(--editor-text-secondary)' }}>
           {initialRequest || 'Untitled Workflow'}
         </h2>
       </div>
-      <div className="flex items-center gap-3 text-xs">
+      <div className="flex items-center justify-self-end gap-3 text-xs">
         {saveError && (
           <span className="whitespace-nowrap max-w-xs truncate" style={{ color: 'var(--editor-error)' }}>
             {saveError}
@@ -63,15 +69,18 @@ export default function WorkflowControls(props: Props) {
         {isSaving && !saveMessage && !saveError && (
           <span className="whitespace-nowrap" style={{ color: 'var(--editor-text-muted)' }}>Saving…</span>
         )}
-        {/* <button
+        {isPublishing && !saveMessage && !saveError && (
+          <span className="whitespace-nowrap" style={{ color: 'var(--editor-text-muted)' }}>Publishing…</span>
+        )}
+        <button
           type="button"
           onClick={onSave}
           disabled={isSaving || !hasSteps}
           className="inline-flex items-center px-3 py-1.5 rounded-md text-xs font-medium transition-colors"
           style={{
-            background: isSaving || !hasSteps ? 'var(--editor-bg-tertiary)' : 'var(--editor-accent)',
-            border: `1px solid ${isSaving || !hasSteps ? 'var(--editor-border)' : 'var(--editor-accent)'}`,
-            color: isSaving || !hasSteps ? 'var(--editor-text-muted)' : 'white',
+            background: isSaving || !hasSteps ? 'var(--editor-bg-tertiary)' : 'color-mix(in srgb, var(--editor-accent) 18%, var(--editor-bg-secondary))',
+            border: `1px solid ${isSaving || !hasSteps ? 'var(--editor-border)' : 'color-mix(in srgb, var(--editor-accent) 42%, var(--editor-border))'}`,
+            color: isSaving || !hasSteps ? 'var(--editor-text-muted)' : 'var(--editor-text-primary)',
             cursor: isSaving || !hasSteps ? 'not-allowed' : 'pointer',
           }}
         >
@@ -90,8 +99,23 @@ export default function WorkflowControls(props: Props) {
           }}
         >
           {isClearing ? 'Clearing…' : 'Clear data'}
-        </button> */}
-        {/*
+        </button>
+        {onPublish && (
+          <button
+            type="button"
+            onClick={onPublish}
+            disabled={isPublishing || !hasSteps}
+            className="inline-flex items-center px-3 py-1.5 rounded-md text-xs font-medium transition-colors"
+            style={{
+              background: isPublishing || !hasSteps ? 'var(--editor-bg-tertiary)' : 'color-mix(in srgb, var(--editor-accent) 12%, var(--editor-bg-secondary))',
+              border: `1px solid ${isPublishing || !hasSteps ? 'var(--editor-border)' : 'color-mix(in srgb, var(--editor-accent) 34%, var(--editor-border))'}`,
+              color: isPublishing || !hasSteps ? 'var(--editor-text-muted)' : 'var(--editor-text-primary)',
+              cursor: isPublishing || !hasSteps ? 'not-allowed' : 'pointer',
+            }}
+          >
+            {isPublishing ? 'Publishing…' : 'Publish workflow'}
+          </button>
+        )}
         {onUpdateTemplate && (
           <button
             type="button"
@@ -107,7 +131,6 @@ export default function WorkflowControls(props: Props) {
             Update Template (Dev)
           </button>
         )}
-        */}
       </div>
     </div>
   )

@@ -2,19 +2,31 @@
 
 import React from 'react'
 import { useRouter } from 'next/navigation'
-import Header from '@/components/Header'
 import { QuotaModal } from '@/components/workflow/QuotaModal'
-import { Button } from '@/components/ui/button'
-import { Loader2, PlusCircle, Sparkles } from 'lucide-react'
+import PublishWorkflowDialog from '@/components/workflow/PublishWorkflowDialog'
+import { PlusCircle, Sparkles } from 'lucide-react'
 import { useAuth } from '@/context/AuthProvider'
 import { supabase } from '@/lib/supabaseClient'
 import { createWorkflowFromTask } from '@/services/workflowActions'
 import { createWorkflowShareLink } from '@/services/workflowService'
+import { listMyMarketplaceTemplates, publishMarketplaceTemplate } from '@/services/templateService'
+import {
+  buildSupabasePublicUrlFromRef,
+  collectWorkflowPreviewCandidates,
+  inferPreviewKind,
+  MAX_MARKETPLACE_PREVIEWS,
+  normalizePreviewRaw,
+  normalizeStorageRef,
+  pickDefaultWorkflowPreviewCandidate,
+  resolveMediaUrl,
+  toWorkflowPublishPreview,
+  type WorkflowPreviewCandidate,
+} from '@/lib/workflowPreview'
 import { resetAppState } from '@/utils/stateReset'
 import { SavedWorkflowsCard } from '@/components/dashboard/SavedWorkflowsCard'
 import { NewWorkflowDialog } from '@/components/dashboard/NewWorkflowDialog'
-import { WorkflowTemplatesDialog } from '@/components/dashboard/WorkflowTemplatesDialog'
 import { GlowingEffect } from '@/components/ui/glowing-effect'
+import type { Template, WorkflowRequestPayload } from '@/types/workflow'
 
 type Run = {
   id: string | null
@@ -23,39 +35,64 @@ type Run = {
   created_at: string
 }
 
-type UserInfo = {
-  email?: string | null
-  plan?: string | null
-}
-
-type CreditsInfo = {
-  remaining: number
-  uploads: number
-  limit: number | null
-}
-
 type SavedWorkflow = {
   id: string
   owner_id?: string | null
   name: string
-  request?: string
+  request?: string | WorkflowRequestPayload
   steps?: any[]
+  preview?: any
   created_at: string
 }
-
-type WorkflowCreditsAgg = {
-  workflow_id: string
-  total_credits: number
-  run_count: number
-  last_run_at?: string | null
-}
-
-const CREDITS_PER_PACK = 250
-const PRICE_PER_PACK_NGN = 15000
-const PRICE_PER_PACK_USD = 10
-const MAX_PACK_QUANTITY = 20
 const SAVED_WORKFLOWS_CACHE_KEY = 'dashboard_saved_workflows_v1'
 const SAVED_WORKFLOWS_CACHE_TTL_MS = 5 * 60 * 1000
+
+const buildDashboardPreviewCandidate = (preview: any, label: string): WorkflowPreviewCandidate | null => {
+  try {
+    const storageRef = normalizeStorageRef(preview?.storage_ref)
+    const explicitSrc = String(preview?.src || '').trim()
+    const rawValue = String(preview?.raw || '').trim()
+    const normalizedRaw = rawValue ? normalizePreviewRaw(rawValue) : ''
+    const storageUrl = storageRef ? buildSupabasePublicUrlFromRef(storageRef) : ''
+    const src = explicitSrc || resolveMediaUrl(normalizedRaw || rawValue || storageUrl)
+    if (!src) return null
+    const normalizedSrc = normalizePreviewRaw(src)
+    const raw = normalizedRaw || rawValue || normalizedSrc || src
+    const id = storageRef ? `${storageRef.bucket}/${storageRef.key}` : (raw || normalizedSrc || src)
+    if (!id) return null
+    return {
+      id,
+      kind: preview?.kind === 'video' ? 'video' : inferPreviewKind(raw || src, preview),
+      raw,
+      src,
+      storage_ref: storageRef,
+      label,
+      stepTitle: label,
+    }
+  } catch {
+    return null
+  }
+}
+
+const buildDashboardPreviewCandidates = (previews: any[] | undefined, labelPrefix: string) => {
+  return (Array.isArray(previews) ? previews : [])
+    .map((preview, index) => buildDashboardPreviewCandidate(preview, index === 0 ? labelPrefix : `${labelPrefix} ${index + 1}`))
+    .filter(Boolean) as WorkflowPreviewCandidate[]
+}
+
+const mergeDashboardPreviewCandidates = (...groups: Array<WorkflowPreviewCandidate[] | WorkflowPreviewCandidate | null | undefined>) => {
+  const output: WorkflowPreviewCandidate[] = []
+  const seen = new Set<string>()
+  for (const group of groups) {
+    const items = Array.isArray(group) ? group : group ? [group] : []
+    for (const item of items) {
+      if (!item?.id || seen.has(item.id)) continue
+      seen.add(item.id)
+      output.push(item)
+    }
+  }
+  return output
+}
 
 const getStatusFromErrorMessage = (message: string): number | null => {
   const match = message.match(/\b(\d{3})\b/)
@@ -66,72 +103,54 @@ const getStatusFromErrorMessage = (message: string): number | null => {
 
 const getFriendlyDashboardMessage = (
   error: any,
-  options: { resource: 'workflows' | 'analytics'; background?: boolean }
+  options: { resource: 'workflows'; background?: boolean }
 ) => {
   const message = String(error?.message || '')
   const isAbort = error?.name === 'AbortError' || /aborted|timeout/i.test(message)
   const isNetworkError = /failed to fetch|networkerror|load failed/i.test(message)
   const status = getStatusFromErrorMessage(message)
 
-  if (options.resource === 'workflows') {
-    if (isAbort) {
-      return options.background
-        ? 'We could not refresh your workflows. Please check your internet connection. Showing your last loaded results.'
-        : 'No internet connection detected. Please check your connection and refresh the page.'
-    }
-
-    if (isNetworkError) {
-      return options.background
-        ? 'We could not refresh your workflows. Please check your internet connection. Showing your last loaded results.'
-        : 'We could not load your workflows. Please check your internet connection and refresh the page.'
-    }
-
-    if (status === 401 || status === 403) {
-      return options.background
-        ? 'We could not refresh your workflows right now. Please refresh the page and sign in again if needed.'
-        : 'We could not load your workflows right now. Please refresh the page and sign in again if needed.'
-    }
-
+  if (isAbort) {
     return options.background
-      ? 'We could not refresh your workflows right now. Please refresh and try again.'
-      : 'We could not load your workflows right now. Please refresh and try again.'
+      ? 'We could not refresh your workflows. Please check your internet connection. Showing your last loaded results.'
+      : 'No internet connection detected. Please check your connection and refresh the page.'
   }
 
-  if (isAbort || isNetworkError) {
-    return 'We could not load your analytics. Please check your internet connection and refresh the page.'
+  if (isNetworkError) {
+    return options.background
+      ? 'We could not refresh your workflows. Please check your internet connection. Showing your last loaded results.'
+      : 'We could not load your workflows. Please check your internet connection and refresh the page.'
   }
 
   if (status === 401 || status === 403) {
-    return 'We could not load your analytics right now. Please refresh the page and sign in again if needed.'
+    return options.background
+      ? 'We could not refresh your workflows right now. Please refresh the page and sign in again if needed.'
+      : 'We could not load your workflows right now. Please refresh the page and sign in again if needed.'
   }
 
-  return 'We could not load your analytics right now. Please refresh and try again.'
+  return options.background
+    ? 'We could not refresh your workflows right now. Please refresh and try again.'
+    : 'We could not load your workflows right now. Please refresh and try again.'
 }
 
 export default function DashboardPage() {
   const router = useRouter()
-  const { user: authUser, loading: authLoading, isAnonymous } = useAuth()
+  const { loading: authLoading, isAnonymous } = useAuth()
   const [runs, setRuns] = React.useState<Run[] | null>(null)
-  const [loading, setLoading] = React.useState<boolean>(true)
-  const [error, setError] = React.useState<string | null>(null)
-  const [user, setUser] = React.useState<UserInfo | null>(null)
-  const [userLoading, setUserLoading] = React.useState<boolean>(false)
-  const [credits, setCredits] = React.useState<CreditsInfo | null>(null)
   const [savedWorkflows, setSavedWorkflows] = React.useState<SavedWorkflow[] | null>(null)
   const [savedLoading, setSavedLoading] = React.useState<boolean>(false)
   const [savedError, setSavedError] = React.useState<string | null>(null)
-  const [buyLoading, setBuyLoading] = React.useState<boolean>(false)
-  const [buyDialogOpen, setBuyDialogOpen] = React.useState<boolean>(false)
-  const [buyQuantity, setBuyQuantity] = React.useState<number>(1)
-  const [buyDialogError, setBuyDialogError] = React.useState<string | null>(null)
+  const [myMarketplaceTemplates, setMyMarketplaceTemplates] = React.useState<Template[]>([])
+  const [publishingWorkflowId, setPublishingWorkflowId] = React.useState<string | null>(null)
+  const [publishDialogOpen, setPublishDialogOpen] = React.useState<boolean>(false)
+  const [pendingPublishWorkflowId, setPendingPublishWorkflowId] = React.useState<string | null>(null)
+  const [publishPreviewCandidates, setPublishPreviewCandidates] = React.useState<WorkflowPreviewCandidate[]>([])
+  const [selectedPublishPreviewIds, setSelectedPublishPreviewIds] = React.useState<string[]>([])
   const [creating, setCreating] = React.useState<boolean>(false)
   const creatingRef = React.useRef<boolean>(false)
   const [dialogOpen, setDialogOpen] = React.useState<boolean>(false)
   const [newTask, setNewTask] = React.useState<string>('')
-  const [templatesOpen, setTemplatesOpen] = React.useState<boolean>(false)
   const [quotaModal, setQuotaModal] = React.useState<{ visible: boolean; title: string; message: string; showSignIn: boolean; showBuy: boolean }>({ visible: false, title: '', message: '', showSignIn: false, showBuy: false })
-  const [workflowCredits, setWorkflowCredits] = React.useState<WorkflowCreditsAgg[] | null>(null)
-  const [analyticsError, setAnalyticsError] = React.useState<string | null>(null)
   const savedWorkflowsReqIdRef = React.useRef(0)
 
   const authFetch = React.useCallback(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -157,52 +176,23 @@ export default function DashboardPage() {
 
   const fetchRuns = React.useCallback(async () => {
     try {
-      setLoading(true)
-      setError(null)
       const res = await authFetch(`/api/runs`)
       if (!res.ok) throw new Error(`Failed to load runs: ${res.status}`)
       const data: Run[] = await res.json()
       setRuns(data)
-    } catch (e: any) {
-      setError(e.message || 'Failed to fetch')
+    } catch {
       setRuns(prev => prev ?? [])
-    } finally {
-      setLoading(false)
     }
   }, [authFetch])
 
-  const fetchWorkflowCredits = React.useCallback(async () => {
+  const fetchMyMarketplaceTemplates = React.useCallback(async () => {
     try {
-      setAnalyticsError(null)
-      const res = await authFetch(`/api/analytics/credits-by-workflow`)
-      if (!res.ok) throw new Error(`Failed to load analytics: ${res.status}`)
-      const data: WorkflowCreditsAgg[] = await res.json()
-      setWorkflowCredits(data)
-    } catch (e: any) {
-      setAnalyticsError(getFriendlyDashboardMessage(e, { resource: 'analytics' }))
-      setWorkflowCredits(prev => prev)
-    }
-  }, [authFetch])
-  // Fetch authenticated user and credits via Next.js proxy route
-  const fetchUser = React.useCallback(async () => {
-    try {
-      setUserLoading(true)
-      const res = await authFetch(`/api/auth/me`, { cache: 'no-store' })
-      if (!res.ok) {
-        setUser(null)
-        setCredits(null)
-        return
-      }
-      const data = await res.json()
-      setUser(data?.user ? { email: data.user.email, plan: data.user.plan } : null)
-      setCredits(data?.credits ?? null)
+      const data = await listMyMarketplaceTemplates()
+      setMyMarketplaceTemplates(Array.isArray(data) ? data : [])
     } catch {
-      setUser(null)
-      setCredits(null)
-    } finally {
-      setUserLoading(false)
+      setMyMarketplaceTemplates([])
     }
-  }, [authFetch])
+  }, [])
 
   const fetchSavedWorkflows = React.useCallback(async (options?: { background?: boolean }) => {
     let timeoutId: any = null
@@ -320,6 +310,196 @@ export default function DashboardPage() {
     })
   }, [authFetch])
 
+  const resetAllStateAndStorage = React.useCallback(() => {
+    try { resetAppState(); } catch {}
+  }, [])
+
+  const marketplaceByWorkflowId = React.useMemo(() => {
+    const out: Record<string, { templateId?: string; status?: string | null; isPublished: boolean }> = {}
+    for (const template of myMarketplaceTemplates || []) {
+      const workflowId = String(template.source_workflow_id || '').trim()
+      if (!workflowId) continue
+      const status = String(template.status || '').trim().toLowerCase()
+      out[workflowId] = {
+        templateId: template.marketplace_template_id || template.id,
+        status,
+        isPublished: status === 'published',
+      }
+    }
+    return out
+  }, [myMarketplaceTemplates])
+
+  const selectedPublishPreview = React.useMemo(
+    () => selectedPublishPreviewIds.map((id) => publishPreviewCandidates.find((candidate) => candidate.id === id) || null).filter(Boolean) as WorkflowPreviewCandidate[],
+    [publishPreviewCandidates, selectedPublishPreviewIds],
+  )
+
+  const togglePublishPreviewSelection = React.useCallback((id: string) => {
+    setSelectedPublishPreviewIds((current) => {
+      if (current.includes(id)) return current.filter((item) => item !== id)
+      if (current.length >= MAX_MARKETPLACE_PREVIEWS) return current
+      return [...current, id]
+    })
+  }, [])
+
+  const fetchWorkflowDetail = React.useCallback(async (workflowId: string): Promise<SavedWorkflow | null> => {
+    const res = await authFetch(`/api/workflows/${workflowId}`)
+    const text = await res.text()
+    let data: any
+    try { data = JSON.parse(text) } catch { data = { error: text } }
+    if (!res.ok) {
+      throw new Error(data?.detail || data?.error || data?.message || `Failed to load workflow: ${res.status}`)
+    }
+    const workflow = (data && typeof data === 'object' && data.workflow && typeof data.workflow === 'object')
+      ? data.workflow
+      : data
+    if (!workflow || typeof workflow !== 'object') return null
+    setSavedWorkflows((prev) => {
+      if (!Array.isArray(prev)) return prev
+      return prev.map((item) => (item.id === workflowId ? { ...item, ...workflow } : item))
+    })
+    return workflow as SavedWorkflow
+  }, [authFetch])
+
+  const openPublishDialogForWorkflow = React.useCallback(async (workflowId: string) => {
+    const workflowSummary = (savedWorkflows || []).find((item) => item.id === workflowId)
+    let workflow = workflowSummary
+    if (workflowSummary) {
+      try {
+        const hydratedWorkflow = await fetchWorkflowDetail(workflowId)
+        if (hydratedWorkflow) {
+          workflow = { ...workflowSummary, ...hydratedWorkflow }
+        }
+      } catch {}
+    }
+    if (!workflow) return false
+    const currentTemplate = (myMarketplaceTemplates || []).find((template) => String(template.source_workflow_id || '').trim() === workflowId)
+    const existingTemplatePreviews = mergeDashboardPreviewCandidates(
+      buildDashboardPreviewCandidates(currentTemplate?.previews, 'Current discover preview'),
+      buildDashboardPreviewCandidate(currentTemplate?.preview, 'Current discover preview'),
+    )
+    const persistedPreview = buildDashboardPreviewCandidate(workflow.preview, 'Saved workflow preview')
+    const workflowCandidates = collectWorkflowPreviewCandidates(Array.isArray(workflow.steps) ? workflow.steps : [])
+    const candidates = mergeDashboardPreviewCandidates(existingTemplatePreviews, persistedPreview, workflowCandidates)
+    if (candidates.length === 0) {
+      setSavedError('Generate or upload the image/video you want people to see before publishing this workflow.')
+      return false
+    }
+    const fallback = existingTemplatePreviews[0]
+      || persistedPreview
+      || pickDefaultWorkflowPreviewCandidate(candidates)
+      || candidates[0]
+      || null
+    const initialSelectedIds = existingTemplatePreviews.length > 0
+      ? existingTemplatePreviews.map((candidate) => candidate.id).slice(0, MAX_MARKETPLACE_PREVIEWS)
+      : fallback?.id
+        ? [fallback.id]
+        : []
+    setPendingPublishWorkflowId(workflowId)
+    setPublishPreviewCandidates(candidates)
+    setSelectedPublishPreviewIds(initialSelectedIds)
+    setSavedError(null)
+    setPublishDialogOpen(true)
+    return true
+  }, [fetchWorkflowDetail, myMarketplaceTemplates, savedWorkflows])
+
+  const closePublishDialog = React.useCallback(() => {
+    if (publishingWorkflowId) return
+    setPublishDialogOpen(false)
+    setPendingPublishWorkflowId(null)
+    setPublishPreviewCandidates([])
+    setSelectedPublishPreviewIds([])
+  }, [publishingWorkflowId])
+
+  const handleTogglePublish = React.useCallback(async (workflowId: string) => {
+    const workflow = (savedWorkflows || []).find((item) => item.id === workflowId)
+    if (!workflow || publishingWorkflowId) return
+
+    const current = marketplaceByWorkflowId[workflowId]
+    const isPublished = !!current?.isPublished
+    const requestValue = workflow.request
+    const description = typeof requestValue === 'string'
+      ? requestValue.trim()
+      : String(requestValue?.user_request || '').trim()
+
+    if (!isPublished) {
+      setPublishingWorkflowId(workflowId)
+      setSavedError(null)
+      try {
+        const opened = await openPublishDialogForWorkflow(workflowId)
+        if (!opened) {
+          setSavedError('This workflow is no longer available to publish.')
+        }
+      } catch (error: any) {
+        setSavedError(error?.message || 'Failed to load workflow previews.')
+      } finally {
+        setPublishingWorkflowId(null)
+      }
+      return
+    }
+
+    setPublishingWorkflowId(workflowId)
+    setSavedError(null)
+    try {
+      await publishMarketplaceTemplate({
+        workflow_id: workflowId,
+        template_id: current?.templateId,
+        title: String(workflow.name || '').trim() || 'Untitled Creator Workflow',
+        description: description || String(workflow.name || '').trim() || 'Untitled Creator Workflow',
+        status: isPublished ? 'draft' : 'published',
+      })
+      await fetchMyMarketplaceTemplates()
+    } catch (error: any) {
+      setSavedError(error?.message || `Failed to ${isPublished ? 'unpublish' : 'publish'} workflow.`)
+    } finally {
+      setPublishingWorkflowId(null)
+    }
+  }, [fetchMyMarketplaceTemplates, marketplaceByWorkflowId, openPublishDialogForWorkflow, publishingWorkflowId, savedWorkflows])
+
+  const handleConfirmPublishWorkflow = React.useCallback(async () => {
+    const workflowId = pendingPublishWorkflowId
+    if (!workflowId) return
+    const workflow = (savedWorkflows || []).find((item) => item.id === workflowId)
+    if (!workflow) {
+      setSavedError('This workflow is no longer available to publish.')
+      return
+    }
+    if (selectedPublishPreview.length === 0) {
+      setSavedError('Choose at least one image or video users should see before publishing this workflow.')
+      return
+    }
+    const primaryPreview = selectedPublishPreview[0]
+
+    const current = marketplaceByWorkflowId[workflowId]
+    const requestValue = workflow.request
+    const description = typeof requestValue === 'string'
+      ? requestValue.trim()
+      : String(requestValue?.user_request || '').trim()
+
+    setPublishingWorkflowId(workflowId)
+    setSavedError(null)
+    try {
+      await publishMarketplaceTemplate({
+        workflow_id: workflowId,
+        template_id: current?.templateId,
+        title: String(workflow.name || '').trim() || 'Untitled Creator Workflow',
+        description: description || String(workflow.name || '').trim() || 'Untitled Creator Workflow',
+        preview: toWorkflowPublishPreview(primaryPreview),
+        previews: selectedPublishPreview.map((candidate) => toWorkflowPublishPreview(candidate)),
+        status: 'published',
+      })
+      await fetchMyMarketplaceTemplates()
+      setPublishDialogOpen(false)
+      setPendingPublishWorkflowId(null)
+      setPublishPreviewCandidates([])
+      setSelectedPublishPreviewIds([])
+    } catch (error: any) {
+      setSavedError(error?.message || 'Failed to publish workflow.')
+    } finally {
+      setPublishingWorkflowId(null)
+    }
+  }, [fetchMyMarketplaceTemplates, marketplaceByWorkflowId, pendingPublishWorkflowId, savedWorkflows, selectedPublishPreview])
+
   React.useEffect(() => {
     if (authLoading) return
     // Ensure we clear any stale workflow/editor state when landing on dashboard
@@ -347,33 +527,11 @@ export default function DashboardPage() {
       }
     } catch {}
     fetchRuns()
-    fetchUser()
     // Always fetch the latest workflows from the backend on mount so a
     // full page refresh never relies solely on cached data.
     fetchSavedWorkflows({ background: hadCached })
-    fetchWorkflowCredits()
-  }, [authLoading, fetchRuns, fetchSavedWorkflows, fetchUser, fetchWorkflowCredits])
-
-  React.useEffect(() => {
-    const handler = () => {
-      fetchUser()
-    }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('credits-updated', handler)
-    }
-    return () => {
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('credits-updated', handler)
-      }
-    }
-  }, [fetchUser])
-
-  React.useEffect(() => {
-    // Re-fetch user/credits whenever the Supabase auth state changes (sign-in/out)
-    if (!authLoading) {
-      fetchUser()
-    }
-  }, [authLoading, authUser?.id, fetchUser])
+    fetchMyMarketplaceTemplates()
+  }, [authLoading, fetchMyMarketplaceTemplates, fetchRuns, fetchSavedWorkflows, resetAllStateAndStorage])
 
   // Auto-poll runs if any are recently active (running / pending / started)
   React.useEffect(() => {
@@ -396,70 +554,8 @@ export default function DashboardPage() {
     return () => clearInterval(interval)
   }, [runs, fetchRuns])
 
-  // Auto-start checkout if query indicates purchase intent
-  React.useEffect(() => {
-    try {
-      const url = new URL(window.location.href)
-      if (url.searchParams.get('purchase') === 'credits' && !buyLoading) {
-        handleBuyCredits()
-      }
-    } catch {}
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  const handleBuyCredits = React.useCallback(() => {
-    // Anonymous/guest users must upgrade before purchasing credits
-    if (isAnonymous) {
-      const next = encodeURIComponent('/dashboard')
-      router.push(`/auth?next=${next}`)
-      return
-    }
-    setBuyDialogError(null)
-    setBuyQuantity(1)
-    setBuyDialogOpen(true)
-  }, [isAnonymous, router])
-
-  const confirmBuyCredits = React.useCallback(async () => {
-    try {
-      let quantity = Math.floor(Number(buyQuantity) || 1)
-      if (quantity < 1) quantity = 1
-      if (quantity > MAX_PACK_QUANTITY) quantity = MAX_PACK_QUANTITY
-
-      setBuyLoading(true)
-      setBuyDialogError(null)
-
-      const resp = await authFetch('/api/billing/checkout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quantity }),
-      })
-      const text = await resp.text()
-      let data: any
-      try { data = JSON.parse(text) } catch { data = { message: text } }
-      if (!resp.ok) {
-        throw new Error(data?.error || data?.message || `Checkout failed (${resp.status})`)
-      }
-      const url = data?.url
-      if (url) {
-        setBuyDialogOpen(false)
-        window.location.assign(url)
-      } else {
-        throw new Error('No checkout URL returned')
-      }
-    } catch (e: any) {
-      setBuyDialogError(e?.message || 'Failed to start checkout')
-    } finally {
-      setBuyLoading(false)
-    }
-  }, [authFetch, buyQuantity])
-
   // Removed automatic anonymous sign-in to prevent granting new free credits after sign-out.
   // Guests can still try features from the home page or explicit CTAs.
-
-  // Helper: clear all persisted artifacts and in-memory stores before opening/creating workflows
-  const resetAllStateAndStorage = React.useCallback(() => {
-    try { resetAppState(); } catch {}
-  }, [])
 
   
 
@@ -469,7 +565,6 @@ export default function DashboardPage() {
       if (creatingRef.current) return
       creatingRef.current = true
       setCreating(true)
-      setError(null)
 
       resetAllStateAndStorage()
       const saved = await createWorkflowFromTask(task)
@@ -491,7 +586,6 @@ export default function DashboardPage() {
             showBuy: !isAnonymous,
           })
         } else {
-          setError(msg)
           alert(msg)
         }
       }
@@ -499,7 +593,7 @@ export default function DashboardPage() {
       setCreating(false)
       creatingRef.current = false
     }
-  }, [resetAllStateAndStorage, router])
+  }, [isAnonymous, resetAllStateAndStorage, router])
 
   const onConfirmCreate = React.useCallback(async () => {
     const task = newTask.trim()
@@ -511,23 +605,14 @@ export default function DashboardPage() {
 
   return (
     <>
-    <main 
-      className="min-h-screen flex flex-col relative overflow-hidden"
-      style={{ background: 'var(--editor-bg-primary)' }}
-    >
-      {/* Subtle radial gradient background */}
-      <div className="fixed inset-0 z-0" style={{ background: 'radial-gradient(ellipse 80% 50% at 50% -10%, rgba(139,92,246,0.08), transparent 60%), var(--editor-bg-primary)' }} />
-
-      <Header onReset={() => {}} />
-
-      <div className="relative z-10 flex-1 py-6 sm:py-8">
-        <div className="container mx-auto px-4 sm:px-6 max-w-6xl">
+      <div className="py-2 sm:py-4">
+        <div className="w-full">
           {/* Hero section */}
           <div className="mb-8 sm:mb-10">
             <h1 
               className="text-2xl sm:text-3xl font-semibold tracking-tight mb-1.5"
               style={{ color: 'var(--editor-text-primary)' }}
-            >Workflow Library</h1>
+            >Workflows</h1>
             <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>Create, manage, and reuse your AI media workflows.</p>
           </div>
 
@@ -551,9 +636,9 @@ export default function DashboardPage() {
               <div className="relative z-10 flex items-center gap-3">
                 <div 
                   className="flex items-center justify-center w-10 h-10 rounded-xl shrink-0 transition-transform duration-200 group-hover:scale-105"
-                  style={{ background: 'linear-gradient(135deg, var(--editor-gradient-start), var(--editor-gradient-end))' }}
+                  style={{ background: 'linear-gradient(180deg, color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent) 0%, color-mix(in srgb, var(--editor-accent-muted) 10%, var(--editor-bg-elevated)) 100%)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 18%, var(--editor-border-hover))', color: 'var(--editor-text-primary)', boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 20px rgba(0, 0, 0, 0.12)' }}
                 >
-                  <PlusCircle className="w-5 h-5 text-white" />
+                  <PlusCircle className="w-5 h-5" />
                 </div>
                 <div className="flex-1 min-w-0">
                   <h3 
@@ -562,7 +647,7 @@ export default function DashboardPage() {
                   >Create New Workflow</h3>
                   <p className="text-sm mt-0.5" style={{ color: 'var(--editor-text-muted)' }}>Describe what you want to do</p>
                 </div>
-                <Sparkles className="w-4 h-4 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity duration-200" style={{ color: 'var(--editor-accent)' }} />
+                <Sparkles className="w-4 h-4 shrink-0 opacity-60 group-hover:opacity-100 transition-opacity duration-200" style={{ color: 'color-mix(in srgb, var(--editor-text-secondary) 70%, var(--editor-accent) 30%)' }} />
               </div>
             </button>
           </div>
@@ -576,120 +661,6 @@ export default function DashboardPage() {
             onTaskChange={setNewTask}
             onConfirm={onConfirmCreate}
           />
-
-          {/* Stats row */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-10">
-            {/* Credits stat */}
-            <div 
-              className="relative overflow-hidden rounded-xl p-5"
-              style={{ 
-                background: 'var(--editor-bg-secondary)', 
-                border: '1px solid var(--editor-border)',
-              }}
-            >
-              <GlowingEffect
-                spread={30}
-                proximity={78}
-                inactiveZone={0.14}
-                borderWidth={1.5}
-                movementDuration={0.2}
-              />
-              <div className="relative z-10">
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-medium uppercase tracking-wider" style={{ color: 'var(--editor-text-muted)' }}>Credits</span>
-                  <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}>{user?.plan || 'free'}</span>
-                </div>
-                <div className="flex items-baseline gap-1 mb-4">
-                  <span className="text-3xl font-semibold tracking-tight" style={{ color: 'var(--editor-text-primary)' }}>{credits?.remaining ?? '—'}</span>
-                  <span className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>remaining</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <Button 
-                    size="sm" 
-                    variant="outline" 
-                    onClick={handleBuyCredits} 
-                    disabled={buyLoading}
-                    className="rounded-lg text-xs font-medium"
-                    style={{
-                      background: 'var(--editor-accent-subtle)',
-                      border: '1px solid rgba(139,92,246,0.25)',
-                      color: 'var(--editor-accent)',
-                    }}
-                  >
-                    {buyLoading ? <Loader2 className="animate-spin mr-1.5 h-3 w-3" /> : null} Buy credits
-                  </Button>
-                  <span className="text-xs" style={{ color: 'var(--editor-text-muted)' }}>
-                    250 credits ≅ $10 ≅ CNY74 ≅ ₦15000
-                  </span>
-                </div>
-                <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--editor-border)' }}>
-                  <span className="text-xs truncate block max-w-full" style={{ color: 'var(--editor-text-muted)' }}>
-                    {userLoading ? 'Loading...' : user?.email ? user.email : (authUser ? 'Guest account' : 'Not signed in')}
-                  </span>
-                </div>
-              </div>
-            </div>
-            {/* Analytics card */}
-            <div 
-              className="relative overflow-hidden rounded-xl p-5 cursor-pointer transition-all duration-200 group"
-              style={{ 
-                background: 'var(--editor-bg-secondary)', 
-                border: '1px solid var(--editor-border)',
-              }}
-              role="button"
-              tabIndex={0}
-              onClick={() => router.push('/analytics')}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  router.push('/analytics')
-                }
-              }}
-            >
-              <GlowingEffect
-                spread={34}
-                proximity={80}
-                inactiveZone={0.18}
-                borderWidth={1.5}
-                movementDuration={0.22}
-              />
-              <div className="relative z-10">
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-medium uppercase tracking-wider" style={{ color: 'var(--editor-text-muted)' }}>Recent Activity</span>
-                  <span className="text-xs opacity-0 group-hover:opacity-100 transition-opacity" style={{ color: 'var(--editor-accent)' }}>View all &rarr;</span>
-                </div>
-                <div className="space-y-2.5">
-                  {analyticsError && (
-                    <div className="text-xs" style={{ color: 'var(--editor-error)' }}>{analyticsError}</div>
-                  )}
-                  {workflowCredits && workflowCredits.length > 0 && savedWorkflows && savedWorkflows.length > 0 ? (
-                    workflowCredits
-                      .slice()
-                      .sort((a, b) => {
-                        const aTime = a.last_run_at ? new Date(a.last_run_at).getTime() : 0
-                        const bTime = b.last_run_at ? new Date(b.last_run_at).getTime() : 0
-                        return bTime - aTime
-                      })
-                      .slice(0, 3)
-                      .map(row => {
-                        const wf = savedWorkflows.find(w => w.id === row.workflow_id)
-                        const name = wf?.name || 'Untitled workflow'
-                        return (
-                          <div key={row.workflow_id} className="flex items-center justify-between py-1">
-                            <span className="text-sm truncate max-w-[60%]" style={{ color: 'var(--editor-text-secondary)' }} title={name}>{name}</span>
-                            <span className="text-xs tabular-nums" style={{ color: 'var(--editor-text-muted)' }}>
-                              {row.total_credits > 0 ? `${row.total_credits} cr` : '0 cr'}
-                            </span>
-                          </div>
-                        )
-                      })
-                  ) : (
-                    <div className="text-sm py-4 text-center" style={{ color: 'var(--editor-text-muted)' }}>No activity yet</div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
 
           {/* Saved Workflows section */}
           <div className="mb-8">
@@ -712,82 +683,14 @@ export default function DashboardPage() {
               onDeleteWorkflow={deleteWorkflow}
               onRenameWorkflow={renameWorkflow}
               onShareWorkflow={shareWorkflow}
+              publishStateByWorkflowId={marketplaceByWorkflowId}
+              onTogglePublish={handleTogglePublish}
+              publishingWorkflowId={publishingWorkflowId}
             />
           </div>
 
         </div>
       </div>
-    </main>
-
-		{buyDialogOpen && (
-			<div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--editor-overlay)' }}>
-				<div
-					className="relative overflow-hidden w-full max-w-md rounded-xl shadow-2xl p-6"
-					style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}
-				>
-					<GlowingEffect
-						spread={30}
-						proximity={88}
-						inactiveZone={0.14}
-						borderWidth={1.5}
-						movementDuration={0.22}
-					/>
-					<div className="relative z-10">
-						<h3 className="text-lg font-semibold mb-2" style={{ color: 'var(--editor-text-primary)' }}>Buy credits</h3>
-						<p className="text-sm mb-3" style={{ color: 'var(--editor-text-muted)' }}>
-							Each pack is ₦15,000 for {CREDITS_PER_PACK} credits (≈ ${PRICE_PER_PACK_USD.toLocaleString()}). Choose how many packs you want to purchase.
-						</p>
-						<div className="mb-3">
-							<label className="text-sm block mb-1" style={{ color: 'var(--editor-text-primary)' }}>Quantity (packs)</label>
-							<input
-								type="number"
-								min={1}
-								max={MAX_PACK_QUANTITY}
-								value={buyQuantity}
-								onChange={e => setBuyQuantity(Number(e.target.value) || 1)}
-								className="w-24 rounded border px-2 py-1 text-sm bg-transparent"
-								style={{ borderColor: 'var(--editor-border)', color: 'var(--editor-text-primary)' }}
-							/>
-						</div>
-						{(() => {
-							let quantity = Math.floor(Number(buyQuantity) || 1)
-							if (quantity < 1) quantity = 1
-							if (quantity > MAX_PACK_QUANTITY) quantity = MAX_PACK_QUANTITY
-							const totalCredits = quantity * CREDITS_PER_PACK
-							const totalNgn = quantity * PRICE_PER_PACK_NGN
-							const totalUsd = quantity * PRICE_PER_PACK_USD
-							return (
-								<p className="text-sm mb-2" style={{ color: 'var(--editor-text-muted)' }}>
-									You will purchase <span className="font-medium" style={{ color: 'var(--editor-text-primary)' }}>{totalCredits.toLocaleString()} credits </span>
-									 for <span className="font-medium" style={{ color: 'var(--editor-text-primary)' }}>₦{totalNgn.toLocaleString()} </span>
-									  ≈ <span className="font-medium" style={{ color: 'var(--editor-text-primary)' }}>${totalUsd.toLocaleString()}</span>.
-								</p>
-							)
-						})()}
-						{buyDialogError && (
-							<p className="text-xs mb-2" style={{ color: 'var(--editor-error)' }}>{buyDialogError}</p>
-						)}
-						<div className="mt-4 flex items-center justify-end gap-2">
-							<button
-								className="px-4 py-2 rounded-lg border text-sm font-medium transition-colors duration-150"
-								style={{ borderColor: 'var(--editor-border)', color: 'var(--editor-text-secondary)', background: 'transparent' }}
-								onClick={() => setBuyDialogOpen(false)}
-							>
-								Cancel
-							</button>
-							<button
-								className="px-4 py-2 rounded-lg text-sm font-medium flex items-center justify-center transition-colors duration-150"
-								style={{ background: 'linear-gradient(135deg, var(--editor-gradient-start), var(--editor-gradient-end))', color: 'var(--editor-accent-text)' }}
-								onClick={confirmBuyCredits}
-								disabled={buyLoading}
-							>
-								{buyLoading && <Loader2 className="animate-spin mr-2 h-3 w-3" />} Continue to payment
-							</button>
-						</div>
-					</div>
-				</div>
-			</div>
-		)}
     <QuotaModal
       visible={quotaModal.visible}
       title={quotaModal.title}
@@ -802,16 +705,18 @@ export default function DashboardPage() {
       } : undefined}
       onBuy={quotaModal.showBuy ? () => {
         setQuotaModal(m => ({ ...m, visible: false }))
-        router.push('/dashboard?purchase=credits')
+        router.push('/dashboard/buy-credits')
       } : undefined}
     />
-    <WorkflowTemplatesDialog
-      open={templatesOpen}
-      creating={creating}
-      onOpenChange={setTemplatesOpen}
-      onUseTemplate={async (task: string) => {
-        await createWorkflowForTask(task)
-        setTemplatesOpen(false)
+    <PublishWorkflowDialog
+      open={publishDialogOpen}
+      candidates={publishPreviewCandidates}
+      selectedIds={selectedPublishPreviewIds}
+      isPublishing={!!publishingWorkflowId}
+      onToggleSelect={togglePublishPreviewSelection}
+      onClose={closePublishDialog}
+      onConfirm={() => {
+        void handleConfirmPublishWorkflow()
       }}
     />
     </>

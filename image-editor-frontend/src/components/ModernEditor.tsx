@@ -2559,7 +2559,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     onClick={() => setActiveEditorTab('canvas')}
                     className={`px-3 py-1.5 rounded-full font-medium transition-colors ${
                       activeEditorTab === 'canvas'
-                        ? 'bg-violet-500 text-white shadow-sm'
+                        ? 'editor-glass-accent text-white shadow-sm'
                         : 'hover:bg-black/5 dark:hover:bg-white/[0.05]'
                     }`}
                     style={activeEditorTab === 'canvas' ? undefined : { color: 'var(--editor-text-secondary)' }}
@@ -2571,7 +2571,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     onClick={() => setActiveEditorTab('timeline')}
                     className={`px-3 py-1.5 rounded-full font-medium transition-colors ${
                       activeEditorTab === 'timeline'
-                        ? 'bg-violet-500 text-white shadow-sm'
+                        ? 'editor-glass-accent text-white shadow-sm'
                         : 'hover:bg-black/5 dark:hover:bg-white/[0.05]'
                     }`}
                     style={activeEditorTab === 'timeline' ? undefined : { color: 'var(--editor-text-secondary)' }}
@@ -2679,7 +2679,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                               type="button"
                               onClick={handleApplyCrop}
                               disabled={isLoading || !cropRect}
-                              className="px-3 py-2 text-xs font-medium text-white bg-gradient-to-r from-violet-500 to-fuchsia-500 hover:from-violet-400 hover:to-fuchsia-400 rounded-xl transition-all shadow-lg shadow-violet-500/25 disabled:opacity-60"
+                              className="px-3 py-2 text-xs font-medium text-white editor-glass-accent rounded-xl transition-all shadow-lg disabled:opacity-60"
                             >
                               {isLoading ? 'Applying...' : 'Apply crop'}
                             </button>
@@ -2721,7 +2721,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                               <select
                                 value={activeSelectionTask}
                                 onChange={(e) => handleSelectionTaskChange(e.target.value)}
-                                className="editor-select focus:border-violet-400 focus:outline-none"
+                                className="editor-select focus:outline-none"
                               >
                                 <option value="remove_background" disabled={!hasMaskSelections}>Remove background</option>
                                 <option value="upscale" disabled={!canUpscaleSelection}>Upscale</option>
@@ -2733,7 +2733,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                                 value={selectionProviderId}
                                 onChange={(e) => handleSelectionProviderChange(e.target.value)}
                                 disabled={activeSelectionTask === 'remove_background' || isUpscaleSelectionTask}
-                                className="editor-select focus:border-violet-400 focus:outline-none disabled:opacity-50"
+                                className="editor-select focus:outline-none disabled:opacity-50"
                               >
                                 <option value="" disabled>Provider</option>
                                 {(Array.isArray(compatibleSelectionProviders) ? compatibleSelectionProviders : []).map((p: any) => (
@@ -2746,7 +2746,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                                 value={selectionModelId}
                                 onChange={(e) => handleSelectionModelChange(e.target.value)}
                                 disabled={activeSelectionTask === 'remove_background'}
-                                className="editor-select focus:border-violet-400 focus:outline-none disabled:opacity-50"
+                                className="editor-select focus:outline-none disabled:opacity-50"
                               >
                                 <option value="" disabled>Model</option>
                                 {(Array.isArray(selectedInpaintModels) ? selectedInpaintModels : []).map((m: any) => (
@@ -2759,7 +2759,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                                 type="button"
                                 onClick={handleRunSelectionAction}
                                 disabled={isLoading || (isUpscaleSelectionTask && !canUpscaleSelection)}
-                                className="w-full md:w-auto px-3 py-2 text-sm font-medium text-white bg-gradient-to-r from-violet-500 to-fuchsia-500 hover:from-violet-400 hover:to-fuchsia-400 rounded-md transition-all shadow-lg shadow-violet-500/25 disabled:opacity-60"
+                                className="w-full md:w-auto px-3 py-2 text-sm font-medium text-white editor-glass-accent rounded-md transition-all shadow-lg disabled:opacity-60"
                               >
                                 {isLoading ? 'Running...' : 'Run'}
                               </button>
@@ -2771,7 +2771,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                               onChange={(e) => handleSelectionPromptChange(e.target.value)}
                               rows={2}
                               placeholder="Tell the editor what to do with the selected area"
-                              className="editor-input w-full resize-y placeholder:text-[var(--editor-text-muted)] focus:border-violet-400 focus:outline-none"
+                              className="editor-input w-full resize-y placeholder:text-[var(--editor-text-muted)] focus:outline-none"
                             />
                           )}
                           </div>
@@ -2985,7 +2985,8 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                       step={0.25}
                       value={timelineZoom}
                       onChange={event => setTimelineZoom(parseFloat(event.target.value))}
-                      className="w-24 accent-violet-400"
+                      className="w-24"
+                      style={{ accentColor: 'var(--editor-accent-muted)' }}
                     />
                     <span className="text-[10px] min-w-[38px]" style={{ color: 'var(--editor-text-secondary)' }}>{timelineZoom.toFixed(2)}x</span>
                   </div>
@@ -3065,7 +3066,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
             </button>
             <button 
               onClick={handleConfirmClick}
-              className="px-5 py-2.5 text-sm font-medium text-white bg-gradient-to-r from-violet-500 to-fuchsia-500 hover:from-violet-400 hover:to-fuchsia-400 rounded-lg transition-all shadow-lg shadow-violet-500/25"
+              className="px-5 py-2.5 text-sm font-medium text-white editor-glass-accent rounded-lg transition-all shadow-lg"
             >
               Confirm
             </button>
@@ -3093,7 +3094,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     onClick={() => setExportResolution('match_first')}
                     className={`px-2 py-2 rounded border text-left transition-all ${
                       exportResolution === 'match_first'
-                        ? 'border-blue-400 bg-blue-500/10 text-blue-200'
+                        ? 'editor-glass-accent-soft text-white'
                         : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                     }`}
                     style={exportResolution === 'match_first' ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-secondary)' }}
@@ -3106,7 +3107,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     onClick={() => setExportResolution('v_1080x1920')}
                     className={`px-2 py-2 rounded border text-left transition-all ${
                       exportResolution === 'v_1080x1920'
-                        ? 'border-blue-400 bg-blue-500/10 text-blue-200'
+                        ? 'editor-glass-accent-soft text-white'
                         : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                     }`}
                     style={exportResolution === 'v_1080x1920' ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-secondary)' }}
@@ -3119,7 +3120,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                     onClick={() => setExportResolution('h_1920x1080')}
                     className={`px-2 py-2 rounded border text-left transition-all ${
                       exportResolution === 'h_1920x1080'
-                        ? 'border-blue-400 bg-blue-500/10 text-blue-200'
+                        ? 'editor-glass-accent-soft text-white'
                         : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                     }`}
                     style={exportResolution === 'h_1920x1080' ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-secondary)' }}
@@ -3140,7 +3141,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                       onClick={() => setExportFps(fps as 24 | 30 | 60)}
                       className={`px-2 py-2 rounded border transition-all ${
                         exportFps === fps
-                          ? 'border-blue-400 bg-blue-500/10 text-blue-200'
+                          ? 'editor-glass-accent-soft text-white'
                           : 'hover:bg-black/5 dark:hover:bg-white/[0.06]'
                       }`}
                       style={exportFps === fps ? undefined : { borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-secondary)' }}

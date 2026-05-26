@@ -277,8 +277,8 @@ function AuthContent() {
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-2 rounded text-white font-medium"
-            style={{ background: 'var(--editor-accent)' }}
+            className="w-full py-2 rounded text-white font-medium editor-btn-primary"
+            // style={{ background: 'var(--editor-accent)' }}
           >
             {busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : (isAnonymous ? 'Upgrade account' : 'Create account')}
           </button>

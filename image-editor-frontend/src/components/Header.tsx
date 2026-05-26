@@ -9,13 +9,14 @@ import { useTheme } from 'next-themes'
 import { MANUAL_TOOL_PRESETS, createWorkflowFromManualTool, type ManualToolKind } from '@/services/workflowActions'
 
 interface HeaderProps {
-  onReset: () => void
+  onReset?: () => void
+  centerContent?: React.ReactNode
 }
 
 const PENDING_MANUAL_TOOL_KIND_KEY = 'pending_manual_tool_kind'
 const PUBLIC_FEEDBACK_EMAIL = 'founder@midflow.ai'
 
-const Header: React.FC<HeaderProps> = ({ onReset }) => {
+const Header: React.FC<HeaderProps> = ({ onReset, centerContent }) => {
   const pathname = usePathname();
   const isEditor = pathname === '/editor';
   const isHome = pathname === '/';
@@ -124,15 +125,16 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
   return (
     <>
     <header 
-      className={`w-full py-3 px-4 sm:px-6 flex items-center justify-between transition-all duration-300 ${
-        isHome ? 'bg-transparent absolute top-0 left-0 right-0 z-50' : 'backdrop-blur-2xl relative z-50'
+      className={`w-full py-3 px-4 sm:px-6 transition-all duration-300 ${
+        isHome ? 'bg-transparent fixed top-0 left-0 right-0 z-50' : 'backdrop-blur-2xl relative z-50'
       }`}
       style={!isHome ? {
         background: 'color-mix(in srgb, var(--editor-bg-primary) 85%, transparent)',
         borderBottom: '1px solid var(--editor-border)',
       } : undefined}
     >
-      <div className="flex items-center">
+      <div className="flex w-full items-center justify-between md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,44rem)_minmax(0,1fr)] md:gap-4">
+      <div className="flex min-w-0 items-center">
         <Link href="/" className="flex items-center gap-2">
           <span className="sr-only">MidFlow</span>
           <div 
@@ -159,9 +161,15 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
           </span>
         </Link>
       </div>
+
+      <div className="hidden min-w-0 items-center justify-center md:flex">
+        <div className="w-full max-w-xl">
+          {centerContent}
+        </div>
+      </div>
       
       {/* Desktop nav */}
-      <div className="hidden md:flex items-center gap-2">
+      <div className="hidden min-w-0 items-center justify-end gap-2 md:flex">
         <nav className="flex items-center gap-1 mr-2">
           {!loading && user && (
             <Link 
@@ -178,7 +186,7 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
           )}
           {!isWorkflowDetail && (
             <div className="relative" ref={toolsMenuRef}>
-              <button
+              {/* <button
                 type="button"
                 onClick={() => setToolsMenuOpen((prev) => !prev)}
                 className="px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 flex items-center gap-2"
@@ -189,7 +197,7 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
               >
                 <span>Tools</span>
                 <FiChevronDown className="h-4 w-4" />
-              </button>
+              </button> */}
               {toolsMenuOpen && (
                 <div
                   className="absolute right-0 mt-2 rounded-xl z-[70] overflow-hidden"
@@ -263,7 +271,7 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
 
               <div style={{ borderTop: '1px solid var(--editor-border)' }} />
 
-              {isEditor && (
+              {isEditor && onReset && (
                 <button
                   type="button"
                   onClick={() => {
@@ -344,7 +352,7 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
       </div>
 
       {/* Mobile hamburger */}
-      <div className="flex md:hidden items-center gap-2">
+      <div className="flex items-center gap-2 md:hidden">
         <button
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
           className="p-2 rounded-lg transition-colors"
@@ -352,6 +360,7 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
         >
           {mobileMenuOpen ? <FiX className="h-5 w-5" /> : <FiMenu className="h-5 w-5" />}
         </button>
+      </div>
       </div>
     </header>
 
@@ -424,8 +433,9 @@ const Header: React.FC<HeaderProps> = ({ onReset }) => {
             </div>
           )}
 
-          {isEditor && (
+          {isEditor && onReset && (
             <button 
+              type="button"
               onClick={() => { onReset(); setMobileMenuOpen(false); }}
               className="flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-colors w-full text-left"
               style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-primary)' }}

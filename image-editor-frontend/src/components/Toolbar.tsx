@@ -46,7 +46,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
           disabled={disabled}
           className={`w-12 h-12 flex flex-col items-center justify-center rounded-xl transition-all duration-200 
             ${activeTool === tool.id 
-              ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-500/25'
+              ? 'editor-glass-accent text-white shadow-lg'
               : 'hover:bg-black/5 dark:hover:bg-white/[0.05]'
             } 
             ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}

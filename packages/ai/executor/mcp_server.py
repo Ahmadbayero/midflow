@@ -138,9 +138,10 @@ def _register_celery_tool(spec: ToolSpec) -> None:
             dest = pm.get(k, k)
             celery_kwargs[dest] = v
         # Pop run_id to avoid breaking tasks that don't accept it,
-        # then re-add for sequential tools that support per-item streaming.
+        # then re-add for tools that support per-item streaming/cancellation.
         _streaming_run_id = celery_kwargs.pop("run_id", None)
         _STREAMING_TOOLS = {
+            "image.gen.text_to_image_batch",
             "image.gen.text_to_image_sequential",
             "video.gen.image_to_video_sequential",
         }
@@ -217,7 +218,7 @@ def _register_celery_tool(spec: ToolSpec) -> None:
             # Optional per-item context for sequential T2I tools
             items_ctx_by_path: Dict[str, Dict[str, Any]] = {}
             try:
-                if spec.name == "image.gen.text_to_image_sequential" and isinstance(res.get("items_context"), list):
+                if spec.name in {"image.gen.text_to_image_sequential", "image.gen.text_to_image_batch"} and isinstance(res.get("items_context"), list):
                     for ctx in (res.get("items_context") or []):
                         if not isinstance(ctx, dict):
                             continue
@@ -234,7 +235,7 @@ def _register_celery_tool(spec: ToolSpec) -> None:
 
             def _attach_t2i_meta(art: Dict[str, Any], original_path: str) -> Dict[str, Any]:
                 try:
-                    if spec.name != "image.gen.text_to_image_sequential" or not items_ctx_by_path:
+                    if spec.name not in {"image.gen.text_to_image_sequential", "image.gen.text_to_image_batch"} or not items_ctx_by_path:
                         return art
                     ctx = items_ctx_by_path.get(original_path)
                     if not isinstance(ctx, dict):
@@ -246,6 +247,8 @@ def _register_celery_tool(spec: ToolSpec) -> None:
                         meta.setdefault("t2i_item_index", ctx.get("item_index"))
                     if "prompt_index" in ctx:
                         meta.setdefault("t2i_prompt_index", ctx.get("prompt_index"))
+                    if "variant_index" in ctx:
+                        meta.setdefault("t2i_variant_index", ctx.get("variant_index"))
                     if "prompt_at_generation" in ctx:
                         meta.setdefault("t2i_prompt_at_generation", ctx.get("prompt_at_generation"))
                     if "init_from_prev" in ctx:

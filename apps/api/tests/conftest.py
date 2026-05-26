@@ -45,6 +45,10 @@ class MockDatabase:
             "events": [],
             "tasks": [],
             "profit_ledger": [],
+            "marketplace_templates": [],
+            "run_marketplace_attribution": [],
+            "creator_profit_share_ledger": [],
+            "workflow_previews": [],
         }
     
     def reset(self):

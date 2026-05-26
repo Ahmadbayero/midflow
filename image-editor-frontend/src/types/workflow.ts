@@ -79,6 +79,11 @@ export interface WorkflowRequestPayload {
   source_template_id?: string;
   /** Optional id of the curated template variation used to create this workflow. */
   source_template_variation_id?: string;
+  marketplace_template_id?: string;
+  marketplace_creator_owner_id?: string;
+  marketplace_source_workflow_id?: string;
+  marketplace_origin?: 'published_template' | 'shared_workflow' | 'curated_template' | string;
+  marketplace_template_title?: string;
 }
 
 export interface Workflow {
@@ -135,6 +140,14 @@ export interface TemplateVariation {
   overrides?: TemplateVariationOverrides;
 }
 
+export interface TemplatePreviewMedia {
+  kind: 'image' | 'video';
+  raw?: string | null;
+  src?: string | null;
+  storage_ref?: { bucket: string; key: string } | null;
+  updated_at?: string | null;
+}
+
 export interface Template {
   id: string;
   title: string;
@@ -142,6 +155,83 @@ export interface Template {
   icon: string;
   badge?: string | null;
   image_url: string;
+  template_kind?: 'curated' | 'marketplace';
+  marketplace_template_id?: string;
+  creator_owner_id?: string;
+  creator_display_name?: string;
+  creator_avatar_url?: string | null;
+  creator_profit_share_pct?: number | null;
+  category?: string | null;
+  tags?: string[];
+  preview?: TemplatePreviewMedia | null;
+  previews?: TemplatePreviewMedia[];
+  source_workflow_id?: string;
+  status?: 'draft' | 'published' | 'unlisted' | 'archived' | string;
+  slug?: string;
+  published_at?: string | null;
+  updated_at?: string | null;
   /** Optional curated examples/presets for this template. */
   variations?: TemplateVariation[];
+}
+
+export interface MarketplaceTemplateDetail extends Template {
+  workflow?: {
+    name: string;
+    request?: string | WorkflowRequestPayload;
+    steps?: Step[];
+    graph_spec?: any;
+    timeline?: Timeline | any;
+    preview?: TemplatePreviewMedia | null;
+    previews?: TemplatePreviewMedia[];
+  };
+}
+
+export interface MarketplacePublishPayload {
+  workflow_id: string;
+  template_id?: string;
+  title?: string;
+  description?: string;
+  category?: string;
+  tags?: string[];
+  badge?: string;
+  image_url?: string;
+  preview?: TemplatePreviewMedia;
+  previews?: TemplatePreviewMedia[];
+  creator_profit_share_pct?: number;
+  status?: 'draft' | 'published' | 'unlisted' | 'archived';
+}
+
+export interface CreatorMarketplaceSummary {
+  qualifying_runs: number;
+  credits_used: number;
+  revenue_ngn: number;
+  provider_cost_ngn: number;
+  platform_profit_ngn: number;
+  creator_earnings_ngn: number;
+  platform_retained_ngn: number;
+  price_per_credit_ngn?: number;
+  platform_profit_credits?: number;
+  creator_earnings_credits?: number;
+  platform_retained_credits?: number;
+}
+
+export interface CreatorMarketplaceTemplateAnalytics {
+  marketplace_template_id: string;
+  title: string;
+  qualifying_runs: number;
+  credits_used: number;
+  creator_earnings_ngn: number;
+  platform_profit_ngn: number;
+  creator_earnings_credits?: number;
+  platform_profit_credits?: number;
+  creator_share_pct?: number;
+  last_settled_at?: string | null;
+}
+
+export interface CreatorMarketplaceAnalytics {
+  summary: CreatorMarketplaceSummary;
+  templates: Template[];
+  template_earnings?: CreatorMarketplaceTemplateAnalytics[];
+  published_workflows?: Template[];
+  rows: Array<Record<string, any>>;
 }

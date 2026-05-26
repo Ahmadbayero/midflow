@@ -609,7 +609,7 @@ def _register_default_tools() -> None:
                 celery_task="tasks.image_gen_text_to_image_batch",
                 param_mapping={},
                 uri_params=["items[].output_uri", "items[].init_image_uri"],
-                passthrough_params=["owner_id", "workflow_id", "step_id"],
+                passthrough_params=["owner_id", "workflow_id", "step_id", "run_id"],
             ),
             batchable=True,
             tags=["image-gen", "text-to-image", "replicate"],

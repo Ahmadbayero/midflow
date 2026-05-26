@@ -11,6 +11,7 @@ import tempfile
 import requests
 from fastapi import APIRouter, HTTPException, Header, Cookie, Query, Request
 from ..auth import get_bearer_token
+from ..marketplace import normalize_workflow_request
 from .auth import verify_any_token
 from .static_cleanup import _cleanup_empty_parents
 from ..storage import upload_to_bucket, delete_from_bucket, delete_prefix_from_bucket, read_json_from_bucket
@@ -405,6 +406,7 @@ def _duplicate_shared_workflow_for_owner(source_workflow: Dict[str, Any], source
     if isinstance(request_payload, dict):
         request_payload["shared_from_workflow_id"] = source_workflow.get("id")
         request_payload["shared_from_owner_id"] = source_owner_id
+        request_payload = normalize_workflow_request(request_payload, existing_request=source_workflow.get("request"))
     duplicated = {
         "id": new_workflow_id,
         "owner_id": recipient_owner_id,
@@ -2471,11 +2473,13 @@ def create_workflow(request: Request, payload: Dict[str, Any], authorization: Op
             base_graph_spec = {"value": base_graph_spec}
         base_graph_spec["timeline"] = payload.get("timeline")
 
+    normalized_request = normalize_workflow_request(payload.get("request", ""))
+
     wf = {
         "id": wf_id,
         "name": payload.get("name", "Untitled"),
         "graph_spec": base_graph_spec,
-        "request": payload.get("request", ""),
+        "request": normalized_request,
         "steps": rewritten_steps,
         "created_at": now_iso(),
     }
@@ -2512,7 +2516,7 @@ def update_workflow(request: Request, workflow_id: str, payload: Dict[str, Any],
     if "name" in payload:
         patch["name"] = payload["name"]
     if "request" in payload:
-        patch["request"] = payload["request"]
+        patch["request"] = normalize_workflow_request(payload["request"], existing_request=existing.get("request"))
 
     # Persist graph_spec and, if present, embed timeline JSON inside it.
     if "graph_spec" in payload:
@@ -2632,6 +2636,8 @@ def delete_workflow(request: Request, workflow_id: str, authorization: Optional[
 
     # Finally, delete the workflow row itself.
     if db_enabled():
+        db_delete_where("workflow_previews", {"workflow_id": workflow_id, "owner_id": owner_id})
+        db_delete_where("marketplace_templates", {"creator_owner_id": owner_id, "source_workflow_id": workflow_id})
         db_delete_where("workflows", {"id": workflow_id})
         logger.info("[delete_workflow] wf_id=%s owner=%s deleted", workflow_id, owner_id)
 

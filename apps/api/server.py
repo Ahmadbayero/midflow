@@ -9,7 +9,7 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from app.config import STATIC_DIR, API_ALLOWED_ORIGINS
 from app.limiter import limiter
-from app.routers import core, ai, vision, auth, workflows, admin
+from app.routers import core, ai, vision, auth, workflows, admin, marketplace
 from app.routers import image_gen, video_gen
 from app.routers import uploads, assets
 from app.routers import static_cleanup
@@ -46,6 +46,7 @@ app.include_router(assets.router)
 
 app.include_router(workflows.router)
 app.include_router(templates_router)
+app.include_router(marketplace.router)
 app.include_router(admin.router)
 app.include_router(static_cleanup.router)
 

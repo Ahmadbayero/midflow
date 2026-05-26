@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 import os
 import base64
 import json
@@ -47,6 +47,7 @@ _HEAVY_IMAGE_MODELS: set[str] = {
     "google/nano-banana-pro/edit",
     "google/nano-banana-pro/edit-ultra",
     "google/nano-banana-2/edit",
+    "openai/gpt-image-2/edit",
     "bytedance/seedream-v4.5/edit",
     "alibaba/qwen-image/edit-plus",
 }
@@ -56,6 +57,7 @@ _EDIT_MODELS_USING_IMAGES_ARRAY: set[str] = {
     "google/nano-banana-pro/edit",
     "google/nano-banana-pro/edit-ultra",
     "google/nano-banana-2/edit",
+    "openai/gpt-image-2/edit",
     "bytedance/seedream-v4.5/edit",
     "alibaba/qwen-image/edit-plus",
 }
@@ -262,7 +264,7 @@ def _encode_image_to_data_url(image_path: str, *, force_data_url: bool = False) 
     return f"data:{mime};base64,{b64}"
 
 
-def _run_prediction(payload: Dict[str, Any]) -> Dict[str, Any]:
+def _run_prediction(payload: Dict[str, Any], should_cancel: Optional[Callable[[], bool]] = None) -> Dict[str, Any]:
     url = f"{_ATLASCLOUD_BASE_URL}/api/v1/model/generateImage"
     headers = _build_headers()
     # Compute an effective timeout, allowing heavy synchronous models extra
@@ -281,6 +283,8 @@ def _run_prediction(payload: Dict[str, Any]) -> Dict[str, Any]:
     resp = None  # type: ignore[assignment]
     last_text: Optional[str] = None
     for attempt in range(2):
+        if should_cancel and should_cancel():
+            raise RuntimeError("Execution cancelled")
         try:
             resp = requests.post(url, json=payload, headers=headers, timeout=timeout_sec)
         except Exception as e:  # pragma: no cover - network errors
@@ -371,6 +375,8 @@ def _run_prediction(payload: Dict[str, Any]) -> Dict[str, Any]:
     delay_s = 2.0
     max_attempts = max(30, int(IMAGE_POLL_TIMEOUT_SEC / delay_s))
     for attempt in range(max_attempts):
+        if should_cancel and should_cancel():
+            raise RuntimeError("Execution cancelled")
         try:
             if result_url:
                 r2 = requests.get(result_url, headers=headers, timeout=DEFAULT_HTTP_TIMEOUT_SEC)
@@ -443,6 +449,23 @@ def _extract_first_output_url(pred: Dict[str, Any]) -> Optional[str]:
     except Exception:
         return None
     return None
+
+
+def _extract_output_urls(pred: Dict[str, Any]) -> List[str]:
+    urls: List[str] = []
+    try:
+        out = pred.get("output")
+        if not out:
+            out = pred.get("outputs")
+        if isinstance(out, list):
+            for item in out:
+                if isinstance(item, str) and item.strip():
+                    urls.append(item.strip())
+        elif isinstance(out, str) and out.strip():
+            urls.append(out.strip())
+    except Exception:
+        return urls
+    return urls
 
 
 def _extract_first_video_output_url(pred: Dict[str, Any]) -> Optional[str]:
@@ -611,9 +634,12 @@ def generate_text_to_image(
     model_id: str,
     prompt: str,
     init_image_path: Optional[str] = None,
+    init_image_paths: Optional[List[str]] = None,
     options: Optional[Dict[str, Any]] = None,
     strict_init: bool = False,  # kept for API compatibility; AtlasCloud always accepts image when provided
-) -> bytes:
+    should_cancel: Optional[Callable[[], bool]] = None,
+    return_all: bool = False,
+) -> Any:
     """Call an AtlasCloud image generation model and return image bytes.
 
     This mirrors the Replicate provider interface used by Celery tasks so that
@@ -627,21 +653,30 @@ def generate_text_to_image(
     payload: Dict[str, Any] = {"model": base_model, "prompt": prompt}
     payload_fallback: Optional[Dict[str, Any]] = None
 
-    if init_image_path:
+    image_paths: List[str] = []
+    if isinstance(init_image_paths, list):
+        image_paths = [p for p in init_image_paths if isinstance(p, str) and p]
+    if not image_paths and init_image_path:
+        image_paths = [init_image_path]
+
+    if image_paths:
         try:
             # Force inline data URLs for init images. This avoids provider-side
             # remote download failures on signed storage links during regenerate.
-            encoded = _encode_image_to_data_url(init_image_path, force_data_url=True)
+            encoded_images = [
+                _encode_image_to_data_url(path, force_data_url=True)
+                for path in image_paths
+            ]
             if _model_uses_images_array(base_model):
-                payload["images"] = [encoded]
+                payload["images"] = encoded_images
                 payload_fallback = dict(payload)
                 payload_fallback.pop("images", None)
-                payload_fallback["image"] = encoded
+                payload_fallback["image"] = encoded_images[0]
             else:
-                payload["image"] = encoded
+                payload["image"] = encoded_images[0]
                 payload_fallback = dict(payload)
                 payload_fallback.pop("image", None)
-                payload_fallback["images"] = [encoded]
+                payload_fallback["images"] = encoded_images
         except Exception as e:
             if strict_init:
                 raise RuntimeError(f"Failed to load init image for AtlasCloud: {e}")
@@ -658,7 +693,7 @@ def generate_text_to_image(
     payload.setdefault("enable_base64_output", False)
 
     try:
-        pred = _run_prediction(payload)
+        pred = _run_prediction(payload, should_cancel=should_cancel)
     except Exception as e:
         emsg = str(e).lower()
         can_retry_async = bool(payload.get("enable_sync_mode")) and _is_timeoutish_error_message(emsg)
@@ -669,12 +704,14 @@ def generate_text_to_image(
                 "[atlascloud] generate_text_to_image retry with async polling after sync timeout for model=%s",
                 base_model,
             )
-            pred = _run_prediction(payload_async)
+            pred = _run_prediction(payload_async, should_cancel=should_cancel)
             _check_nsfw(pred)
-            url = _extract_first_output_url(pred)
-            if not isinstance(url, str) or not url:
+            urls = _extract_output_urls(pred)
+            if not urls:
                 raise RuntimeError("AtlasCloud output did not contain an image URL")
-            return _download_image(url)
+            if return_all:
+                return [_download_image(url) for url in urls]
+            return _download_image(urls[0])
         can_retry_shape = payload_fallback is not None and (
             "invalid argument" in emsg
             or "invalid input" in emsg
@@ -686,12 +723,14 @@ def generate_text_to_image(
             "[atlascloud] generate_text_to_image retry with alternate image field shape for model=%s",
             base_model,
         )
-        pred = _run_prediction(payload_fallback)
+        pred = _run_prediction(payload_fallback, should_cancel=should_cancel)
     _check_nsfw(pred)
-    url = _extract_first_output_url(pred)
-    if not isinstance(url, str) or not url:
+    urls = _extract_output_urls(pred)
+    if not urls:
         raise RuntimeError("AtlasCloud output did not contain an image URL")
-    return _download_image(url)
+    if return_all:
+        return [_download_image(url) for url in urls]
+    return _download_image(urls[0])
 
 
 def generate_inpaint_result(

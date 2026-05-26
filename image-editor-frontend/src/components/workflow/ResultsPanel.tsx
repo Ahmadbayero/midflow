@@ -4,7 +4,9 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Step } from '../../types/workflow';
 import { UploadedMediaFile } from '../../types/media';
-import { GlowingEffect } from '@/components/ui/glowing-effect';
+import { inferWorkflowDisplayStepKind } from '../../lib/workflowStepPresentation';
+
+const AUDIO_VISUAL_BARS = [0.45, 0.72, 0.56, 0.82, 0.38];
 
 export interface ResultsPanelProps {
   step: Step | null;
@@ -130,6 +132,9 @@ export function ResultsPanel({
 
   const isVideoStep = (step as any)?.media_type === 'video';
   const isAudioStep = (step as any)?.media_type === 'audio';
+  const isUploadStep = (step as any)?.component_type === 'upload';
+  const isDownloadStep = (step as any)?.component_type === 'download';
+  const isUpscaleStep = useMemo(() => inferWorkflowDisplayStepKind(step) === 'upscale', [step]);
   const isEditorLikeStep = useMemo(() => {
     try {
       if (!step) return false;
@@ -148,17 +153,17 @@ export function ResultsPanel({
   const previewGroups = useMemo(() => {
     if (!step) return [];
     const componentType = (step as any)?.component_type;
-    if (componentType === 'download') {
-      return [];
-    }
+    const isDownloadStepPreview = componentType === 'download';
     // Only show media that were produced by this step (metadata.step_id matches)
     const raw = (Array.isArray((step as any)?.media) && ((step as any).media as any[]).length > 0)
       ? ((step as any).media as any[])
       : (Array.isArray(mediaFilesForStep) ? mediaFilesForStep : []);
-    const previewSourceRaw = raw.filter((m: any) => {
-      const mdStep = (m as any)?.metadata?.step_id || (m as any)?.metadata?.target_step_id;
-      return !mdStep || String(mdStep) === String(step.id);
-    });
+    const previewSourceRaw = isDownloadStepPreview
+      ? raw
+      : raw.filter((m: any) => {
+          const mdStep = (m as any)?.metadata?.step_id || (m as any)?.metadata?.target_step_id;
+          return !mdStep || String(mdStep) === String(step.id);
+        });
     const items = previewSourceRaw.filter((m: any) => {
       const afterSrc = preferredMediaSrc(m);
       if (afterSrc) return true;
@@ -214,12 +219,19 @@ export function ResultsPanel({
   }, [effectiveColumnCount, hasAnyResults, onResultsCountChange]);
 
   const gridColumnsClass = useMemo(() => {
-    if (effectiveColumnCount >= 3) return 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3';
-    if (effectiveColumnCount === 2) return 'grid-cols-1 sm:grid-cols-2';
-    return 'grid-cols-1';
+    return 'grid-cols-1 justify-start';
+  }, []);
+
+  const gridStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (effectiveColumnCount <= 1) {
+      return undefined;
+    }
+    return {
+      gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 15rem), 15rem))',
+    };
   }, [effectiveColumnCount]);
 
-  const previewItems = useMemo(() => {
+  const previewItems = useMemo(() => { 
     return previewGroups.flatMap(([gkey, items], groupIndex) => {
       const firstItem = items[0];
       const groupMeta = (firstItem as any)?.metadata;
@@ -272,6 +284,60 @@ export function ResultsPanel({
     if (len === 0) return;
     setPreviewIndex((i) => (i + 1) % len);
   }, [previewItems.length]);
+
+  const handleDownloadMedia = useCallback(async (media: any) => {
+    try {
+      const downloadUrl = resolveMediaUrl(preferredMediaSrc(media));
+      if (!downloadUrl) return;
+
+      const typeLower = String(media?.type || '').toLowerCase();
+      const pathLower = String(media?.serverFilePath || media?.uri || media?.url || media?.name || '').toLowerCase();
+      const looksVideoByExt = pathLower.endsWith('.mp4') || pathLower.endsWith('.webm') || pathLower.endsWith('.mov');
+      const isVideoItem = isVideoStep || typeLower.startsWith('video') || looksVideoByExt;
+
+      const response = await fetch(downloadUrl);
+      const blob = await response.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+
+      const defaultExt = isVideoItem ? '.mp4' : '.png';
+      const urlParts = downloadUrl.split('/');
+      let urlFilename = urlParts[urlParts.length - 1] || '';
+      urlFilename = urlFilename.split('?')[0].split('#')[0];
+
+      let ext = '';
+      const lastDotInUrl = urlFilename.lastIndexOf('.');
+      if (lastDotInUrl > 0 && lastDotInUrl < urlFilename.length - 1) {
+        ext = urlFilename.slice(lastDotInUrl);
+      }
+      if (!ext) {
+        ext = defaultExt;
+      }
+
+      let baseName = media?.name || urlFilename || `output_${media?.id || 'file'}`;
+      baseName = String(baseName).split('?')[0].split('#')[0];
+      const lastDotInBase = baseName.lastIndexOf('.');
+      if (lastDotInBase > 0) {
+        baseName = baseName.slice(0, lastDotInBase);
+      }
+      if (!baseName) {
+        baseName = `output_${media?.id || 'file'}`;
+      }
+
+      link.download = `${baseName}${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      console.error('Download failed:', err);
+      const fallbackUrl = resolveMediaUrl(preferredMediaSrc(media));
+      if (fallbackUrl) {
+        window.open(fallbackUrl, '_blank');
+      }
+    }
+  }, [isVideoStep]);
 
   const allItems = useMemo(() => {
     return previewItems.map((entry) => entry.media);
@@ -334,6 +400,9 @@ export function ResultsPanel({
   }
 
   if (previewGroups.length === 0) {
+    if (isUploadStep || isDownloadStep) {
+      return <div className="h-full w-full" />;
+    }
     return (
       <div className="h-full w-full flex items-center justify-center" style={{ color: 'var(--editor-text-muted)' }}>
         <div className="text-center p-6">
@@ -349,7 +418,7 @@ export function ResultsPanel({
 
   return (
     <div className="h-full w-full scrollbar-hide flex flex-col">
-      <div className="px-4 py-3">
+      <div className="px-4 py-1">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold" style={{ color: 'var(--editor-text-primary)' }}>Results</h3>
           {(() => {
@@ -358,7 +427,7 @@ export function ResultsPanel({
             if (selectedCount > 0) {
               return (
                 <span 
-                  className="text-xs px-2 py-1 rounded-full font-medium"
+                  className="text-xs px-2 rounded-full font-medium"
                   style={{ background: 'var(--editor-bg-tertiary)', color: 'var(--editor-text-secondary)' }}
                 >
                   {selectedCount} of {totalCount} selected
@@ -371,7 +440,7 @@ export function ResultsPanel({
       </div>
       
       <div className="flex-1 overflow-y-auto scrollbar-hide">
-        <div className={`grid ${gridColumnsClass}`}>
+        <div className={`grid ${gridColumnsClass} content-start items-start`} style={gridStyle}>
           {previewItems.map((entry, globalIndex) => {
             const { groupKey: gkey, groupIndex: gi, media: m, itemIndex: i, groupMeta } = entry;
               const modelBadge = formatModelBadge((m as any)?.metadata?.model_id || (groupMeta as any)?.model_id);
@@ -381,165 +450,203 @@ export function ResultsPanel({
               const looksAudioByExt = pathLower.endsWith('.mp3') || pathLower.endsWith('.wav') || pathLower.endsWith('.m4a') || pathLower.endsWith('.ogg');
               const isVideoItem = isVideoStep || typeLower.startsWith('video') || looksVideoByExt;
               const isAudioItem = isAudioStep || typeLower.startsWith('audio') || looksAudioByExt;
-              const canRegenerate = !!onRegenerateMedia && !isVideoItem && !isAudioItem && (step as any)?.component_type !== 'upload';
+              const isEditorOutputItem = isEditorLikeStep || (m as any)?.metadata?.editor_output === true;
+              const canRegenerate = !!onRegenerateMedia && !isDownloadStep && !isUpscaleStep && !isVideoItem && !isAudioItem && !isEditorOutputItem && (step as any)?.component_type !== 'upload';
               const baseKey = String((m as any)?.url || (m as any)?.serverFilePath || (m as any)?.id || gkey || 'item');
               const itemKey = `${baseKey}__${gi}_${i}`;
               return (
-                <div 
-                  key={itemKey} 
-                  className="relative rounded-xl overflow-hidden group"
-                  style={{ background: 'transparent' }}
-                  onMouseEnter={() => {
-                    const promptIdx = (m as any)?.metadata?.t2i_prompt_index ?? (m as any)?.metadata?.t2i_item_index;
-                    if (typeof promptIdx === 'number' && onHoverPromptIndex) {
-                      onHoverPromptIndex(promptIdx);
-                    }
-                  }}
-                  onMouseLeave={() => onHoverPromptIndex?.(null)}
-                >
-                  {(m as any)?.selected && (
-                    <div className="absolute top-2 right-2 z-20 bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white rounded-full">
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
-                        <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                      </svg>
-                    </div>
-                  )}
-                  <div className="absolute inset-0 z-10 flex flex-col justify-end bg-gradient-to-t from-black/80 via-black/40 to-transparent opacity-0 transition-all duration-200 group-hover:opacity-100">
-                    <div className="absolute top-2 left-2 right-2 flex items-start justify-between text-[10px]" style={{ color: 'var(--editor-text-muted)' }}>
-                      <span className="rounded-md bg-black/50 px-1.5 py-0.5 backdrop-blur-sm">Gen {gi + 1}</span>
-                      {modelBadge && (
-                        <span className="max-w-[55%] truncate rounded-md bg-black/50 px-1.5 py-0.5 text-white/70 backdrop-blur-sm">{modelBadge}</span>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-center gap-1.5 px-2 pb-2">
-                      <button
-                        onClick={() => openPreviewAtIndex(globalIndex)}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/15 text-white backdrop-blur-sm transition-all hover:bg-white/25"
-                        title="View"
-                      >
-                        <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
-                          <path d="M10 12a2 2 0 100-4 2 2 0 000 4z" />
-                          <path fillRule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" clipRule="evenodd" />
-                        </svg>
-                      </button>
-                      {onMediaToggleSelection && (
-                        <button
-                          onClick={() => onMediaToggleSelection(m.id)}
-                          className={`flex h-7 w-7 items-center justify-center rounded-lg backdrop-blur-sm transition-all ${
-                            (m as any)?.selected 
-                              ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white' 
-                              : 'bg-white/15 text-white hover:bg-white/25'
-                          }`}
-                          title={(m as any)?.selected ? 'Selected' : 'Select'}
-                        >
-                          <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
-                            <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                          </svg>
-                        </button>
-                      )}
-                      {canRegenerate && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (onRegenerateMedia) {
-                              onRegenerateMedia(String(m.id));
-                            }
-                          }}
-                          className="inline-flex h-7 items-center justify-center gap-1 rounded-lg bg-blue-500/80 px-2.5 text-[11px] font-medium text-white backdrop-blur-sm transition-all hover:bg-blue-500"
-                          title="Regenerate"
-                        >
-                          <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
-                            <path fillRule="evenodd" d="M4 4a1 1 0 011-1h5a5 5 0 014.546 7.032 1 1 0 11-1.832-.804A3 3 0 0010 5H6v2a1 1 0 01-2 0V4zm.454 5.968a1 1 0 011.832.804A3 3 0 0010 15h4v-2a1 1 0 112 0v3a1 1 0 01-1 1h-5a5 5 0 01-4.546-7.032z" clipRule="evenodd" />
-                          </svg>
-                          <span>Regenerate</span>
-                        </button>
-                      )}
-                      {onFileDelete && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const deleteId = String(
-                              (m as any)?.id
-                              || (m as any)?.media_id
-                              || (m as any)?.mediaId
-                              || (m as any)?.serverFileId
-                              || (m as any)?.serverFilePath
-                              || (m as any)?.url
-                              || (m as any)?.uri
-                              || ''
-                            );
-                            if (deleteId) onFileDelete(deleteId);
-                          }}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-500/70 text-white backdrop-blur-sm transition-all hover:bg-red-500"
-                          title="Delete"
-                        >
-                          <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
-                            <path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2h.293l.853 9.447A2 2 0 007.14 17h5.72a2 2 0 001.994-1.553L15.707 6H16a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zm-1 6a1 1 0 112 0v6a1 1 0 11-2 0V8zm4 0a1 1 0 112 0v6a1 1 0 11-2 0V8z" clipRule="evenodd" />
-                          </svg>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div
-                    className={`grid grid-cols-1 ${(showBeforePreview && (m as any)?.before_url) ? 'md:grid-cols-2' : 'md:grid-cols-1'} cursor-pointer`}
-                    onClick={() => openPreviewAtIndex(globalIndex)}
+                <div key={itemKey} className="flex items-start justify-start">
+                  <div 
+                    className="relative group aspect-square w-full max-w-[18rem] rounded-xl overflow-hidden"
+                    style={{ background: 'transparent' }}
+                    onMouseEnter={() => {
+                      const promptIdx = (m as any)?.metadata?.t2i_prompt_index ?? (m as any)?.metadata?.t2i_item_index;
+                      if (typeof promptIdx === 'number' && onHoverPromptIndex) {
+                        onHoverPromptIndex(promptIdx);
+                      }
+                    }}
+                    onMouseLeave={() => onHoverPromptIndex?.(null)}
                   >
-                    {(showBeforePreview && (m as any)?.before_url) && (
-                      <div className="p-1 h-40 xl:h-48" style={{ background: 'transparent' }} data-before-col>
-                        <img
-                          src={resolveMediaUrl((m as any).before_url)}
-                          alt="Before"
-                          className="w-full h-full object-cover rounded-lg"
-                          onError={(e) => {
-                            try {
-                              const container = (e.currentTarget as HTMLImageElement).closest('[data-before-col]') as HTMLElement | null;
-                              if (container) {
-                                container.style.display = 'none';
-                                const grid = container.parentElement as HTMLElement | null;
-                                if (grid) {
-                                  grid.classList.remove('md:grid-cols-2');
-                                  grid.classList.add('md:grid-cols-1');
-                                }
-                              }
-                            } catch {
-                              // no-op
-                            }
-                          }}
-                        />
+                    {(m as any)?.selected && (
+                      <div className="absolute top-2 right-2 z-20 editor-glass-accent-soft text-white rounded-full">
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                          <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                        </svg>
                       </div>
                     )}
-                    <div className="p-1 h-40 xl:h-48" style={{ background: 'transparent' }}>
-                      {isVideoItem ? (
-                        <video
-                          src={resolveMediaUrl(preferredMediaSrc(m))}
-                          className="w-full h-full object-cover rounded-lg"
-                          controls
-                          playsInline
-                          muted
-                          loop
-                          onError={handleMediaLoadError}
-                        />
-                      ) : isAudioItem ? (
-                        <div className="w-full h-full flex flex-col items-start justify-center gap-2">
-                          <audio
+                    <div className="absolute inset-0 z-10 flex flex-col justify-end bg-gradient-to-t from-black/80 via-black/40 to-transparent opacity-0 transition-all duration-200 group-hover:opacity-100">
+                      <div className="absolute top-2 left-2 right-2 flex items-start justify-between text-[10px]" style={{ color: 'var(--editor-text-muted)' }}>
+                        <span className="rounded-md bg-black/50 px-1.5 py-0.5 backdrop-blur-sm">Gen {gi + 1}</span>
+                        {modelBadge && (
+                          <span className="max-w-[55%] truncate rounded-md bg-black/50 px-1.5 py-0.5 text-white/70 backdrop-blur-sm">{modelBadge}</span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-center gap-1.5 px-2 pb-2">
+                        <button
+                          onClick={() => openPreviewAtIndex(globalIndex)}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/15 text-white backdrop-blur-sm transition-all hover:bg-white/25"
+                          title="View"
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
+                            <path d="M10 12a2 2 0 100-4 2 2 0 000 4z" />
+                            <path fillRule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" />
+                          </svg>
+                        </button>
+                        {isDownloadStep && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDownloadMedia(m);
+                            }}
+                            className="inline-flex h-7 items-center justify-center gap-1 rounded-lg bg-white/15 px-2.5 text-[11px] font-medium text-white backdrop-blur-sm transition-all hover:bg-white/25"
+                            title="Download"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
+                              <path fillRule="evenodd" d="M3 14a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm7-12a1 1 0 011 1v6.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 111.414-1.414L9 9.586V3a1 1 0 011-1z" clipRule="evenodd" />
+                            </svg>
+                            <span>Download</span>
+                          </button>
+                        )}
+                        {!isDownloadStep && onMediaToggleSelection && (
+                          <button
+                            onClick={() => onMediaToggleSelection(m.id)}
+                            className={`flex h-7 w-7 items-center justify-center rounded-lg backdrop-blur-sm transition-all ${
+                              (m as any)?.selected 
+                                ? 'editor-glass-accent-soft text-white' 
+                                : 'bg-white/15 text-white hover:bg-white/25'
+                            }`}
+                            title={(m as any)?.selected ? 'Selected' : 'Select'}
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
+                              <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                            </svg>
+                          </button>
+                        )}
+                        {canRegenerate && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (onRegenerateMedia) {
+                                onRegenerateMedia(String(m.id));
+                              }
+                            }}
+                            className="inline-flex h-7 items-center justify-center gap-1 rounded-lg editor-glass-accent px-2.5 text-[11px] font-medium text-white transition-all"
+                            title="Regenerate"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
+                              <path fillRule="evenodd" d="M4 4a1 1 0 011-1h5a5 5 0 014.546 7.032 1 1 0 11-1.832-.804A3 3 0 0010 5H6v2a1 1 0 01-2 0V4zm.454 5.968a1 1 0 011.832.804A3 3 0 0010 15h4v-2a1 1 0 112 0v3a1 1 0 01-1 1h-5a5 5 0 01-4.546-7.032z" clipRule="evenodd" />
+                            </svg>
+                            <span>Regenerate</span>
+                          </button>
+                        )}
+                        {!isDownloadStep && onFileDelete && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const deleteId = String(
+                                (m as any)?.id
+                                || (m as any)?.media_id
+                                || (m as any)?.mediaId
+                                || (m as any)?.serverFileId
+                                || (m as any)?.serverFilePath
+                                || (m as any)?.url
+                                || (m as any)?.uri
+                                || ''
+                              );
+                              if (deleteId) onFileDelete(deleteId);
+                            }}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-500/70 text-white backdrop-blur-sm transition-all hover:bg-red-500"
+                            title="Delete"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
+                              <path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2h.293l.853 9.447A2 2 0 007.14 17h5.72a2 2 0 001.994-1.553L15.707 6H16a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zm-1 6a1 1 0 112 0v6a1 1 0 11-2 0V8zm4 0a1 1 0 112 0v6a1 1 0 11-2 0V8z" clipRule="evenodd" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className={`grid h-full grid-cols-1 ${(showBeforePreview && (m as any)?.before_url) ? 'md:grid-cols-2' : 'md:grid-cols-1'} cursor-pointer`}
+                      onClick={() => openPreviewAtIndex(globalIndex)}
+                    >
+                      {(showBeforePreview && (m as any)?.before_url) && (
+                        <div className="p-1 h-full" style={{ background: 'transparent' }} data-before-col>
+                          <img
+                            src={resolveMediaUrl((m as any).before_url)}
+                            alt="Before"
+                            className="w-full h-full object-cover rounded-lg"
+                            onError={(e) => {
+                              try {
+                                const container = (e.currentTarget as HTMLImageElement).closest('[data-before-col]') as HTMLElement | null;
+                                if (container) {
+                                  container.style.display = 'none';
+                                  const grid = container.parentElement as HTMLElement | null;
+                                  if (grid) {
+                                    grid.classList.remove('md:grid-cols-2');
+                                    grid.classList.add('md:grid-cols-1');
+                                  }
+                                }
+                              } catch {
+                                // no-op
+                              }
+                            }}
+                          />
+                        </div>
+                      )}
+                      <div className="p-1 h-full min-h-0" style={{ background: 'transparent' }}>
+                        {isVideoItem ? (
+                          <video
                             src={resolveMediaUrl(preferredMediaSrc(m))}
-                            className="w-full"
+                            className="w-full h-full object-cover rounded-lg"
                             controls
+                            playsInline
+                            muted
+                            loop
                             onError={handleMediaLoadError}
                           />
-                          {m.name && (
-                            <div className="text-xs truncate" style={{ color: 'var(--editor-text-muted)' }} title={m.name}>{m.name}</div>
-                          )}
-                        </div>
-                      ) : (
-                        <img
-                          src={resolveMediaUrl(preferredMediaSrc(m))}
-                          alt="After"
-                          className="w-full h-full object-cover rounded-lg"
-                          onError={handleMediaLoadError}
-                        />
-                      )}
+                        ) : isAudioItem ? (
+                          <div className="w-full h-full min-h-0">
+                            <div className="editor-audio-card">
+                              <div className="editor-audio-card__glow" />
+                              <div className="editor-audio-card__header">
+                                <div className="editor-audio-card__icon">
+                                  <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                                    <path d="M14 3.23v17.54a3.5 3.5 0 1 1-2-3.15V6.5l8-2v9.77a3.5 3.5 0 1 1-2-3.15V5.06l-4 1v11.56a3.5 3.5 0 1 1-2-3.15V3.73l2-.5Z" />
+                                  </svg>
+                                </div>
+                                <div className="editor-audio-card__meta">
+                                  <span className="editor-audio-card__eyebrow">Audio preview</span>
+                                  <span className="editor-audio-card__title" title={m.name || 'Audio result'}>{m.name || 'Generated audio'}</span>
+                                  <span className="editor-audio-card__hint">Play, inspect, and keep the takes you want.</span>
+                                </div>
+                              </div>
+                              <div className="editor-audio-card__visual" aria-hidden="true">
+                                {AUDIO_VISUAL_BARS.map((height, index) => (
+                                  <span
+                                    key={index}
+                                    className="editor-audio-card__bar"
+                                    style={{ height: `${Math.round(height * 100)}%` }}
+                                  />
+                                ))}
+                              </div>
+                              <audio
+                                src={resolveMediaUrl(preferredMediaSrc(m))}
+                                className="w-full"
+                                controls
+                                onError={handleMediaLoadError}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <img
+                            src={resolveMediaUrl(preferredMediaSrc(m))}
+                            alt="After"
+                            className="w-full h-full object-cover rounded-lg"
+                            onError={handleMediaLoadError}
+                          />
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -559,13 +666,6 @@ export function ResultsPanel({
                   className={`relative overflow-hidden grid grid-cols-1 ${(showBeforePreview && ((currentPreviewItem as any)?.before_url)) ? 'md:grid-cols-2' : 'md:grid-cols-1'} gap-4 h-full min-h-0 rounded-2xl p-4 md:p-6`}
                   style={{ background: '#050507', border: '1px solid var(--editor-border)' }}
                 >
-                  <GlowingEffect
-                    spread={28}
-                    proximity={90}
-                    inactiveZone={0.18}
-                    borderWidth={1.5}
-                    movementDuration={0.22}
-                  />
                   {(showBeforePreview && ((currentPreviewItem as any)?.before_url)) && (
                     <div className="relative w-full h-full min-h-0 rounded-xl overflow-hidden" style={{ background: 'transparent' }} data-before-col>
                       <img
@@ -599,7 +699,7 @@ export function ResultsPanel({
                       )}
                     </div>
                     <div className="absolute top-14 left-3 z-10 flex items-center gap-2">
-                      <span className="text-xs px-3 py-1.5 rounded-full bg-gradient-to-r from-violet-500/80 to-fuchsia-500/80 backdrop-blur-sm text-white font-medium">After</span>
+                      <span className="text-xs px-3 py-1.5 rounded-full editor-glass-accent-soft text-white font-medium">After</span>
                     </div>
                     {(() => {
                       const current: any = currentPreviewItem as any;
@@ -619,17 +719,40 @@ export function ResultsPanel({
                       }
                       if (currentPreviewKind.isAudio) {
                         return (
-                          <div className="absolute inset-0 w-full h-full flex flex-col items-center justify-center gap-4">
-                            <audio
-                              src={resolveMediaUrl(preferredMediaSrc(current))}
-                              className="w-full max-w-xl"
-                              controls
-                              autoPlay
-                              onError={handleMediaLoadError}
-                            />
-                            {current?.name && (
-                              <div className="text-xs text-gray-400 truncate max-w-xl" title={current.name}>{current.name}</div>
-                            )}
+                          <div className="absolute inset-0 w-full h-full flex items-center justify-center p-6">
+                            <div className="w-full max-w-2xl">
+                              <div className="editor-audio-card">
+                                <div className="editor-audio-card__glow" />
+                                <div className="editor-audio-card__header">
+                                  <div className="editor-audio-card__icon">
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                                      <path d="M14 3.23v17.54a3.5 3.5 0 1 1-2-3.15V6.5l8-2v9.77a3.5 3.5 0 1 1-2-3.15V5.06l-4 1v11.56a3.5 3.5 0 1 1-2-3.15V3.73l2-.5Z" />
+                                    </svg>
+                                  </div>
+                                  <div className="editor-audio-card__meta">
+                                    <span className="editor-audio-card__eyebrow">Audio preview</span>
+                                    <span className="editor-audio-card__title" title={current?.name || 'Audio result'}>{current?.name || 'Generated audio'}</span>
+                                    <span className="editor-audio-card__hint">Review the waveform-style card and play back this result in full.</span>
+                                  </div>
+                                </div>
+                                <div className="editor-audio-card__visual" aria-hidden="true">
+                                  {AUDIO_VISUAL_BARS.map((height, index) => (
+                                    <span
+                                      key={index}
+                                      className="editor-audio-card__bar"
+                                      style={{ height: `${Math.round(height * 100)}%` }}
+                                    />
+                                  ))}
+                                </div>
+                                <audio
+                                  src={resolveMediaUrl(preferredMediaSrc(current))}
+                                  className="w-full"
+                                  controls
+                                  autoPlay
+                                  onError={handleMediaLoadError}
+                                />
+                              </div>
+                            </div>
                           </div>
                         );
                       }

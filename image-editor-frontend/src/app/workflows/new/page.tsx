@@ -118,14 +118,14 @@ export default function NewWorkflowBuilderPage() {
         return {
           id: s.id,
           kind: 'upload',
-          title: isReferenceMediaUpload ? 'Upload reference media' : 'Upload images',
-          description: isReferenceMediaUpload ? 'Upload reference images or videos to analyze.' : 'Upload one or more images to stylize.',
+          title: isReferenceMediaUpload ? 'Upload reference media' : 'Upload media',
+          description: isReferenceMediaUpload ? 'Upload reference media to analyze.' : 'Upload one or more media files to use in this workflow.',
           input_from: [],
           ui: {
             component_type: 'upload',
             props: {
               max_files: 8,
-              allowed_file_types: isReferenceMediaUpload ? ['image', 'video'] : ['image'],
+              allowed_file_types: ['image', 'video', 'audio'],
             },
           },
         };
@@ -427,11 +427,11 @@ export default function NewWorkflowBuilderPage() {
         const isReferenceMediaUpload = next?.type === 'analyze_video';
         const uploadStep: Step = {
           id: s.id,
-          title: isReferenceMediaUpload ? 'Upload reference media' : 'Upload images',
-          description: isReferenceMediaUpload ? 'Upload reference images or videos to analyze.' : 'Upload one or more images to stylize.',
+          title: isReferenceMediaUpload ? 'Upload reference media' : 'Upload media',
+          description: isReferenceMediaUpload ? 'Upload reference media to analyze.' : 'Upload one or more media files to use in this workflow.',
           component_type: 'upload',
           required_parameters: [],
-          allowed_file_types: isReferenceMediaUpload ? ['image', 'video'] : ['image'],
+          allowed_file_types: ['image', 'video', 'audio'],
           max_files: 8,
           media: [],
         } as Step;

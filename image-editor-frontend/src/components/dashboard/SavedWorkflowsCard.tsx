@@ -1,14 +1,15 @@
 'use client'
 
 import React from 'react';
-import { Loader2, Play, Trash2, Pencil, Check, X, Share2 } from 'lucide-react';
+import { Loader2, Trash2, Pencil, Check, X, Share2, Globe, EyeOff } from 'lucide-react';
 import { GlowingEffect } from '@/components/ui/glowing-effect';
+import type { WorkflowRequestPayload } from '@/types/workflow';
 
 interface SavedWorkflow {
   id: string;
   owner_id?: string | null;
   name: string;
-  request?: string;
+  request?: string | WorkflowRequestPayload;
   steps?: any[];
   preview?: any;
   created_at: string;
@@ -30,6 +31,9 @@ interface SavedWorkflowsCardProps {
   onDeleteWorkflow?: (workflowId: string) => Promise<void>;
   onRenameWorkflow?: (workflowId: string, newName: string) => Promise<void>;
   onShareWorkflow?: (workflowId: string) => Promise<void>;
+  publishStateByWorkflowId?: Record<string, { templateId?: string; status?: string | null; isPublished: boolean }>;
+  onTogglePublish?: (workflowId: string) => Promise<void>;
+  publishingWorkflowId?: string | null;
 }
 
 const WORKFLOW_PREVIEW_CACHE_KEY = 'workflowPreviewCache.v1';
@@ -43,6 +47,9 @@ export function SavedWorkflowsCard({
   onDeleteWorkflow,
   onRenameWorkflow,
   onShareWorkflow,
+  publishStateByWorkflowId,
+  onTogglePublish,
+  publishingWorkflowId,
 }: SavedWorkflowsCardProps) {
   // Build a set of workflow IDs that have running tasks
   const runningWorkflowIds = React.useMemo(() => {
@@ -151,6 +158,11 @@ export function SavedWorkflowsCard({
       setSharingId(current => (current === wfId ? null : current));
     }
   };
+  const isRecreatedWorkflow = (wf: SavedWorkflow): boolean => {
+    if (!wf.request || typeof wf.request === 'string') return false;
+    return (wf.request as WorkflowRequestPayload).marketplace_origin === 'published_template';
+  };
+
   const sortedWorkflows = React.useMemo(() => {
     if (!savedWorkflows || savedWorkflows.length === 0) return [] as SavedWorkflow[];
     return [...savedWorkflows].sort((a, b) => {
@@ -350,6 +362,10 @@ export function SavedWorkflowsCard({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {visibleWorkflows.map((wf) => {
           const preview = getWorkflowPreview(wf);
+          const publishState = publishStateByWorkflowId?.[wf.id];
+          const isPublished = !!publishState?.isPublished;
+          const isPublishing = publishingWorkflowId === wf.id;
+          const isRecreated = isRecreatedWorkflow(wf);
           return (
             <div
               key={wf.id}
@@ -554,14 +570,43 @@ export function SavedWorkflowsCard({
                   {new Date(wf.created_at).toLocaleDateString()} · {new Date(wf.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </div>
 
-                {editingId !== wf.id && (
+                {editingId !== wf.id && !isRecreated && (
+                  <div className="text-[11px]" style={{ color: isPublished ? 'var(--editor-success)' : 'var(--editor-text-muted)' }}>
+                    {isPublished ? 'Live on Discover' : 'Hidden from Discover'}
+                  </div>
+                )}
+
+                {editingId !== wf.id && isRecreated && (
+                  <div className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>
+                    Recreated from Discover
+                  </div>
+                )}
+
+                {editingId !== wf.id && !isRecreated && (
                   <button
                     type="button"
-                    onClick={() => onOpenWorkflow(wf.id)}
+                    onClick={() => {
+                      if (!onTogglePublish || isPublishing) return;
+                      void onTogglePublish(wf.id);
+                    }}
+                    disabled={!onTogglePublish || isPublishing}
                     className="mt-1.5 w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors duration-150"
-                    style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}
+                    style={{
+                      background: isPublished
+                        ? 'color-mix(in srgb, var(--editor-bg-tertiary) 88%, transparent)'
+                        : 'var(--editor-accent-subtle)',
+                      color: isPublished ? 'var(--editor-text-primary)' : 'var(--editor-accent)',
+                      border: `1px solid ${isPublished ? 'var(--editor-border)' : 'color-mix(in srgb, var(--editor-accent) 24%, var(--editor-border))'}`,
+                    }}
                   >
-                    <Play className="h-3.5 w-3.5" /> Open
+                    {isPublishing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : isPublished ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Globe className="h-3.5 w-3.5" />
+                    )}
+                    {isPublishing ? (isPublished ? 'Unpublishing…' : 'Publishing…') : (isPublished ? 'Unpublish' : 'Publish')}
                   </button>
                 )}
               </div>

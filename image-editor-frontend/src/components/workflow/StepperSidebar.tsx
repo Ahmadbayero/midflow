@@ -16,6 +16,7 @@ import {
   ArrowUp as ArrowUpIcon,
   ArrowDown as ArrowDownIcon,
   Maximize as MaximizeIcon,
+  Trash2 as Trash2Icon,
 } from "lucide-react";
 import { Step } from "../../types/workflow";
 import { UploadedMediaFile } from "../../types/media";
@@ -135,6 +136,23 @@ export default function StepperSidebar({
     setDragOverInfo(null);
   };
 
+  const handleTrashDragOver = (e: React.DragEvent) => {
+    if (!canReorder || !draggingStepId) return;
+    e.preventDefault();
+    try {
+      e.dataTransfer.dropEffect = 'move';
+    } catch {}
+    setDragOverInfo(null);
+  };
+
+  const handleTrashDrop = (e: React.DragEvent) => {
+    if (!canReorder || !draggingStepId) return;
+    e.preventDefault();
+    const stepId = draggingStepId;
+    clearDragState();
+    onDeleteStep(stepId);
+  };
+
   const handleDragStart = (e: React.DragEvent, stepId: string) => {
     if (!canReorder) return;
     setDraggingStepId(stepId);
@@ -201,6 +219,8 @@ export default function StepperSidebar({
       document.removeEventListener("mousedown", handleClickOutside);
     };
   }, []);
+
+  const trashActive = Boolean(draggingStepId);
 
   // Compact mode: render minimal stepper with just numbers
   if (compact) {
@@ -506,9 +526,9 @@ export default function StepperSidebar({
                 </div>
               )}
             </div>
-          )}
-        </div>
-        <ol className="py-2 lg:py-3 px-2 lg:px-0 flex-1 flex flex-row lg:flex-col items-center gap-1 overflow-x-auto lg:overflow-x-visible overflow-y-visible lg:overflow-y-auto">
+            )}
+          </div>
+        <ol className="py-2 lg:py-3 px-2 lg:px-0 flex-1 flex flex-row lg:flex-col items-center justify-center gap-1 overflow-x-auto lg:overflow-x-visible overflow-y-visible lg:overflow-y-auto">
           {steps.map((step, idx) => {
             const isSelected = step.id === selectedStepId;
             const isDisabled = disabledStepIds.has(step.id);
@@ -538,7 +558,7 @@ export default function StepperSidebar({
                         : ''
                     } ${isDragging ? 'opacity-60' : ''}`}
                     style={isSelected 
-                      ? { background: 'var(--editor-accent)', color: 'var(--editor-accent-text)' }
+                      ? { background: 'color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent)', color: 'var(--editor-text-primary)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 16%, var(--editor-border-hover))', boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 24px rgba(0, 0, 0, 0.16)' }
                       : { background: 'var(--editor-bg-tertiary)', color: 'var(--editor-text-muted)' }
                     }
                     aria-current={isSelected ? 'step' : undefined}
@@ -563,13 +583,27 @@ export default function StepperSidebar({
             );
           })}
         </ol>
+        <div className="px-2 py-2 lg:px-0 lg:py-3 flex items-center justify-center">
+          <div
+            onDragOver={handleTrashDragOver}
+            onDrop={handleTrashDrop}
+            onDragEnd={clearDragState}
+            className="flex items-center justify-center w-10 h-10 rounded-xl transition-all duration-200"
+            style={trashActive
+              ? { background: 'rgba(239, 68, 68, 0.14)', color: '#fca5a5', border: '1px solid rgba(239, 68, 68, 0.28)', boxShadow: '0 10px 24px rgba(239, 68, 68, 0.16)' }
+              : { background: 'color-mix(in srgb, var(--editor-bg-elevated) 88%, transparent)', color: 'var(--editor-text-muted)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 12%, var(--editor-border))' }}
+            title={trashActive ? 'Drop here to delete this step' : 'Drag a step here to delete it'}
+          >
+            <Trash2Icon className="h-4 w-4" />
+          </div>
+        </div>
       </aside>
     );
   }
 
   // Full mode: original stepper with titles
   return (
-    <aside className="h-full w-full" style={{ background: 'transparent' }}>
+    <aside className="h-full w-full flex flex-col" style={{ background: 'transparent' }}>
       <div className="px-5 py-4 border-b flex items-center justify-between" style={{ borderColor: 'var(--editor-border)' }}>
         <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--editor-text-muted)' }}>
           Workflow Steps
@@ -885,7 +919,7 @@ export default function StepperSidebar({
                     <span
                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-all"
                       style={isSelected 
-                        ? { background: 'var(--editor-accent)', color: 'var(--editor-accent-text)' }
+                        ? { background: 'color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent)', color: 'var(--editor-text-primary)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 16%, var(--editor-border-hover))', boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 24px rgba(0, 0, 0, 0.16)' }
                         : { background: 'var(--editor-bg-tertiary)', color: 'var(--editor-text-muted)' }
                       }
                     >
@@ -959,6 +993,21 @@ export default function StepperSidebar({
           );
         })}
       </ol>
+      <div className="px-4 py-4 mt-auto">
+        <div
+          onDragOver={handleTrashDragOver}
+          onDrop={handleTrashDrop}
+          onDragEnd={clearDragState}
+          className="flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-medium transition-all duration-200"
+          style={trashActive
+            ? { background: 'rgba(239, 68, 68, 0.14)', color: '#fca5a5', border: '1px solid rgba(239, 68, 68, 0.28)', boxShadow: '0 12px 30px rgba(239, 68, 68, 0.16)' }
+            : { background: 'color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent)', color: 'var(--editor-text-muted)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 12%, var(--editor-border))' }}
+          title={trashActive ? 'Drop here to delete this step' : 'Drag a step into the bin to delete it'}
+        >
+          <Trash2Icon className="h-4 w-4" />
+          <span>{trashActive ? 'Drop to delete step' : 'Drag step to bin'}</span>
+        </div>
+      </div>
     </aside>
   );
 }

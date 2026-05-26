@@ -25,17 +25,17 @@ module.exports = {
         },
         // Accent color
         accent: {
-          50: '#f5f3ff',
-          100: '#ede9fe',
-          200: '#ddd6fe',
-          300: '#c4b5fd',
-          400: '#a78bfa',
-          500: '#8b5cf6',  // Main accent color
-          600: '#7c3aed',
-          700: '#6d28d9',
-          800: '#5b21b6',
-          900: '#4c1d95',
-          950: '#2e1065',
+          50: '#EFF5FF',
+          100: '#DBE8FE',
+          200: '#BDD3FD',
+          300: '#8FB7FA',
+          400: '#6BA3F7',
+          500: '#4B8BF5',  // Main accent color
+          600: '#3B7BE5',
+          700: '#2D6BD4',
+          800: '#255BBF',
+          900: '#1F4DA6',
+          950: '#132E66',
         },
         // Custom background colors for dark and light mode
         background: {

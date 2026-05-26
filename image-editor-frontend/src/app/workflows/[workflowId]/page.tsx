@@ -22,7 +22,7 @@ import {
   type WorkflowStepSpecPayload,
   type WorkflowStepKind,
 } from '../../../services/workflowService'; 
-import { updateTemplate } from '@/services/templateService';
+import { publishMarketplaceTemplate, updateTemplate } from '@/services/templateService';
 import { Step, Workflow } from '../../../types/workflow';
 import { UploadedMediaFile } from '../../../types/media';
 import { StepCard } from '../../../components/workflow/StepCard';
@@ -34,7 +34,7 @@ import { useWorkflowEditor } from '@/hooks/useWorkflowEditor';
 import { useWorkflowAutosave } from '@/hooks/useWorkflowAutosave';
 import { useNodeStatusSync } from '@/hooks/useNodeStatusSync';
 import { useFileUpload } from '@/hooks/useFileUpload';
-import { getCanonicalStepDescription, getCanonicalStepTitle } from '@/lib/workflowStepPresentation';
+import { getCanonicalStepDescription, getCanonicalStepTitle, inferWorkflowDisplayStepKind } from '@/lib/workflowStepPresentation';
 import { useTaskPolling } from '@/hooks/useTaskPolling';
 import { useWorkflowValidation } from '@/hooks/useWorkflowValidation';
 import { QuotaModal } from '@/components/workflow/QuotaModal';
@@ -43,7 +43,8 @@ import { useInpaint } from '@/hooks/useInpaint';
 import { usePlanV2Execution } from '@/hooks/usePlanV2Execution';
 import { resetAppState } from '@/utils/stateReset';
 import { classifyWorkflowCaseFromSteps } from '@/utils/workflowCaseClassifier';
-import { GlowingEffect } from '@/components/ui/glowing-effect';
+import PublishWorkflowDialog from '@/components/workflow/PublishWorkflowDialog';
+import { collectWorkflowPreviewCandidates, MAX_MARKETPLACE_PREVIEWS, pickDefaultWorkflowPreviewCandidate, toWorkflowPublishPreview } from '@/lib/workflowPreview';
 
 const WORKFLOW_PREVIEW_CACHE_KEY = 'workflowPreviewCache.v1';
 
@@ -87,9 +88,11 @@ export default function WorkflowPage() {
     setGraphDirty,
     hasExecuted,
     setHasExecuted,
+    hasPersistedData,
     setHasPersistedData,
     hasUnsavedChanges,
     setHasUnsavedChanges: _setHasUnsavedChanges,
+    refinementRequests,
     sourceTemplateId,
     sourceTemplateVariationId,
   } = useWorkflowStore((state) => state);
@@ -326,6 +329,64 @@ export default function WorkflowPage() {
     }
   };
 
+  const handlePublishWorkflow = async () => {
+    const targetWorkflowId = workflowId || workflowIdFromUrl;
+    if (!targetWorkflowId || targetWorkflowId === 'new') {
+      setSaveError('Save the workflow before publishing it for discovery.');
+      setSaveMessage(null);
+      return;
+    }
+    if (publishPreviewCandidates.length === 0) {
+      setSaveError('Generate or upload the image/video you want people to see before publishing this workflow.');
+      setSaveMessage(null);
+      return;
+    }
+    const fallback = pickDefaultWorkflowPreviewCandidate(publishPreviewCandidates) || publishPreviewCandidates[0] || null;
+    setSelectedPublishPreviewIds((current) => {
+      const next = current.filter((id) => publishPreviewCandidates.some((candidate) => candidate.id === id)).slice(0, MAX_MARKETPLACE_PREVIEWS);
+      if (next.length > 0) return next;
+      return fallback?.id ? [fallback.id] : [];
+    });
+    setPublishDialogOpen(true);
+  };
+
+  const handleConfirmPublishWorkflow = async () => {
+    const targetWorkflowId = workflowId || workflowIdFromUrl;
+    if (!targetWorkflowId || targetWorkflowId === 'new') {
+      setSaveError('Save the workflow before publishing it for discovery.');
+      setSaveMessage(null);
+      return;
+    }
+    if (selectedPublishPreview.length === 0) {
+      setSaveError('Choose at least one image or video users should see before publishing this workflow.');
+      setSaveMessage(null);
+      return;
+    }
+    const primaryPreview = selectedPublishPreview[0];
+    setIsPublishing(true);
+    setSaveError(null);
+    setSaveMessage(null);
+    try {
+      const title = (workflowName && workflowName.trim()) || (initialRequest && initialRequest.trim()) || 'Untitled Creator Workflow';
+      const description = (currentRequest && currentRequest.trim()) || (initialRequest && initialRequest.trim()) || title;
+      await publishMarketplaceTemplate({
+        workflow_id: targetWorkflowId,
+        title,
+        description,
+        preview: toWorkflowPublishPreview(primaryPreview),
+        previews: selectedPublishPreview.map((candidate) => toWorkflowPublishPreview(candidate)),
+        status: 'published',
+      });
+      setPublishDialogOpen(false);
+      setSaveMessage('Workflow published for discovery.');
+    } catch (e: any) {
+      setSaveError(e?.message || 'Failed to publish workflow.');
+    } finally {
+      setIsPublishing(false);
+      setTimeout(() => setSaveMessage(null), 3000);
+    }
+  };
+
   const canAddKind = useMemo(() => {
     const initial: Record<SidebarAddStepKind, boolean> = {
       upload: true,
@@ -359,6 +420,7 @@ export default function WorkflowPage() {
           description: getCanonicalStepDescription('upload'),
           component_type: 'upload',
           required_parameters: [],
+          allowed_file_types: ['image', 'video', 'audio'],
         } as Step;
       }
       if (kind === 'analyze_video') {
@@ -523,6 +585,25 @@ export default function WorkflowPage() {
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isClearing, setIsClearing] = useState<boolean>(false);
+  const [isPublishing, setIsPublishing] = useState<boolean>(false);
+  const [publishDialogOpen, setPublishDialogOpen] = useState<boolean>(false);
+  const [selectedPublishPreviewIds, setSelectedPublishPreviewIds] = useState<string[]>([]);
+  const publishPreviewCandidates = useMemo(
+    () => collectWorkflowPreviewCandidates(Array.isArray(steps) ? steps : [], stepUploadedMediaFiles as any),
+    [steps, stepUploadedMediaFiles]
+  );
+  const selectedPublishPreview = useMemo(
+    () => selectedPublishPreviewIds.map((id) => publishPreviewCandidates.find((candidate) => candidate.id === id) || null).filter(Boolean) as typeof publishPreviewCandidates,
+    [publishPreviewCandidates, selectedPublishPreviewIds]
+  );
+
+  const togglePublishPreviewSelection = useCallback((id: string) => {
+    setSelectedPublishPreviewIds((current) => {
+      if (current.includes(id)) return current.filter((item) => item !== id);
+      if (current.length >= MAX_MARKETPLACE_PREVIEWS) return current;
+      return [...current, id];
+    });
+  }, []);
   const [notFound, setNotFound] = useState<boolean>(false);
   const [workflowLoadError, setWorkflowLoadError] = useState<string | null>(null);
   // Initialize loading to true if we have a workflow ID to fetch (not 'new')
@@ -967,7 +1048,7 @@ export default function WorkflowPage() {
         name: desiredName,
         request: {
           user_request: initialRequest || currentRequest || '',
-          refinement_requests: [],
+          refinement_requests: refinementRequests || [],
         },
         steps: stepsForSave,
         graph_spec: graphSpec || undefined,
@@ -1083,7 +1164,7 @@ export default function WorkflowPage() {
   const { runInpaint: _runInpaint, runUpscale: _runUpscale, runTextToImage: _runTextToImage } = useInpaint();
 
   // PlanV2 execution hook for action buttons
-  const { executeStep: executePlanV2Step, isExecuting: _isPlanExecuting, error: _planExecutionError, cancelExecution } = usePlanV2Execution();
+  const { executeStep: executePlanV2Step, isExecuting: _isPlanExecuting, error: _planExecutionError, cancelExecutionForStep } = usePlanV2Execution();
 
   // Selected step state for stepper sidebar layout
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
@@ -1290,6 +1371,45 @@ export default function WorkflowPage() {
     }
   }, [currentEditorStep]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        const tagName = target.tagName?.toLowerCase();
+        const isTextInput = tagName === 'input' || tagName === 'textarea' || tagName === 'select';
+        const isEditable = target.isContentEditable || Boolean(target.closest('[contenteditable="true"]'));
+        const isInsideTextboxRole = Boolean(target.closest('[role="textbox"]'));
+        if (isTextInput || isEditable || isInsideTextboxRole) {
+          return;
+        }
+      }
+
+      if (visibleSteps.length <= 1) return;
+      const currentIndex = visibleSteps.findIndex((step) => step.id === selectedStepId);
+      const fallbackIndex = currentIndex >= 0 ? currentIndex : 0;
+      const nextIndex = event.key === 'ArrowUp'
+        ? Math.max(0, fallbackIndex - 1)
+        : Math.min(visibleSteps.length - 1, fallbackIndex + 1);
+
+      if (nextIndex === fallbackIndex) return;
+
+      const nextStep = visibleSteps[nextIndex];
+      if (!nextStep) return;
+
+      event.preventDefault();
+      setSelectedStepId(nextStep.id);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [visibleSteps, selectedStepId]);
+
   const selectedStep = useMemo(() => {
     if (visibleSteps.length === 0) return null;
     return visibleSteps.find(s => s.id === selectedStepId) || visibleSteps[0] || null;
@@ -1321,7 +1441,7 @@ export default function WorkflowPage() {
         metadata: (m as any)?.metadata,
       } as UploadedMediaFile));
     }
-    if (s.component_type === 'button_action' || s.component_type === 'download') {
+    if (s.component_type === 'button_action') {
       return [] as UploadedMediaFile[];
     }
     return selectedStepId && stepUploadedMediaFiles[selectedStepId]
@@ -1692,12 +1812,32 @@ export default function WorkflowPage() {
   const handleDeleteStep = async (stepId: string) => {
     const target = steps.find(step => step.id === stepId);
     if (!target) return;
+    const previousSteps = steps;
+    const previousSelectedStepId = selectedStepId;
+    const previousEditingStepId = editingStepId;
+    const previousGraphDirty = graphDirty;
     const updatedSteps = steps.filter(step => step.id !== stepId);
+
+    setWorkflowStoreSteps(updatedSteps);
+    if (selectedStepId === stepId) {
+      setSelectedStepId(updatedSteps[0]?.id || null);
+    }
+    if (editingStepId === stepId) {
+      setEditingStepId(null)
+    }
+    if (currentEditorStep?.id === stepId) {
+      cancelEditor()
+    }
+    setGraphDirty(true);
 
     let nextPlan: any | null = null;
     if (updatedSteps.length > 0) {
       const nextSpec = buildWorkflowSpecFromSteps(updatedSteps);
       if (!nextSpec) {
+        setWorkflowStoreSteps(previousSteps);
+        setSelectedStepId(previousSelectedStepId);
+        setEditingStepId(previousEditingStepId);
+        setGraphDirty(previousGraphDirty);
         try {
           alert('This step could not be removed because the remaining workflow could not be rebuilt.');
         } catch {}
@@ -1715,6 +1855,10 @@ export default function WorkflowPage() {
         }
       } catch (e: any) {
         console.error('[Workflow] Failed to compile workflow after deleting step:', e);
+        setWorkflowStoreSteps(previousSteps);
+        setSelectedStepId(previousSelectedStepId);
+        setEditingStepId(previousEditingStepId);
+        setGraphDirty(previousGraphDirty);
         try {
           useWorkflowStore.getState().setError(e?.message || 'Failed to recompile workflow after deleting step.');
         } catch {}
@@ -1725,16 +1869,12 @@ export default function WorkflowPage() {
       }
     }
 
-    setWorkflowStoreSteps(updatedSteps);
-    if (editingStepId === stepId) {
-      setEditingStepId(null)
-    }
     setGraphSpec(nextPlan);
     setGraphSpecStore(nextPlan);
     setGraphDirty(false);
     // Persist deletion to Supabase
     if (workflowId) {
-      autoSaveGeneratedWorkflow({ steps: updatedSteps, graphSpecOverride: nextPlan });
+      autoSaveGeneratedWorkflow({ steps: updatedSteps, graphSpecOverride: nextPlan, perform_uploads: false, preserveStepData: true });
     }
   }
 
@@ -1823,7 +1963,7 @@ export default function WorkflowPage() {
         description: getCanonicalStepDescription('upload'),
         component_type: 'upload',
         required_parameters: [],
-        allowed_file_types: ['image'],
+        allowed_file_types: ['image', 'video', 'audio'],
         max_files: 8,
         origin: 'manual',
       } as Step;
@@ -2008,7 +2148,7 @@ export default function WorkflowPage() {
       setGraphDirty(true);
       // Persist new step to Supabase
       if (workflowId) {
-        autoSaveGeneratedWorkflow({ steps: updatedSteps });
+        autoSaveGeneratedWorkflow({ steps: updatedSteps, perform_uploads: false, preserveStepData: true });
       }
     }
   };
@@ -2031,7 +2171,7 @@ export default function WorkflowPage() {
     setGraphDirty(true);
     // Persist reorder to Supabase
     if (workflowId) {
-      autoSaveGeneratedWorkflow({ steps: reordered });
+      autoSaveGeneratedWorkflow({ steps: reordered, perform_uploads: false, preserveStepData: true });
     }
   };
 
@@ -2055,7 +2195,7 @@ export default function WorkflowPage() {
     setGraphDirty(true);
     // Persist reorder to Supabase
     if (workflowId) {
-      autoSaveGeneratedWorkflow({ steps: reordered });
+      autoSaveGeneratedWorkflow({ steps: reordered, perform_uploads: false, preserveStepData: true });
     }
   };
 
@@ -2082,7 +2222,7 @@ export default function WorkflowPage() {
     setWorkflowStoreSteps(reordered);
     setGraphDirty(true);
     if (workflowId) {
-      autoSaveGeneratedWorkflow({ steps: reordered });
+      autoSaveGeneratedWorkflow({ steps: reordered, perform_uploads: false, preserveStepData: true });
     }
   };
 
@@ -2320,7 +2460,7 @@ export default function WorkflowPage() {
               max_files: typeof step.max_files === 'number' ? step.max_files : 8,
               allowed_file_types: Array.isArray(step.allowed_file_types) && step.allowed_file_types.length > 0
                 ? step.allowed_file_types
-                : ['image'],
+                : ['image', 'video', 'audio'],
             },
           },
         });
@@ -2686,7 +2826,7 @@ export default function WorkflowPage() {
       if (newType === 'upload') {
         return {
           ...base,
-          allowed_file_types: base.allowed_file_types && base.allowed_file_types.length ? base.allowed_file_types : ['image'],
+          allowed_file_types: base.allowed_file_types && base.allowed_file_types.length ? base.allowed_file_types : ['image', 'video', 'audio'],
           max_files: typeof base.max_files === 'number' ? base.max_files : 10,
         } as Step;
       }
@@ -3261,10 +3401,28 @@ export default function WorkflowPage() {
     // Special handling for Video Cloning Analysis Step
     // This step is unique as it calls a specialized endpoint rather than the generic PlanV2 executor
     const isVideoCloningAnalysisStep = isAnalyzeVideoStep(step);
+    const stepKind = inferWorkflowDisplayStepKind(step);
+    const isUpscaleStep = stepKind === 'upscale';
+    const isAutoCaptionStep = stepKind === 'auto_caption';
 
     if (isVideoCloningAnalysisStep) {
       await runAnalyzeVideoStep(stepId);
       return;
+    }
+
+    if (isUpscaleStep || isAutoCaptionStep) {
+      const inputMediaForThisStep = getInputMediaForStep(stepId);
+      const excludedSet = excludedInputMediaByStep[stepId];
+      const includedInputMedia = (inputMediaForThisStep || []).filter((m: any) => !excludedSet || !excludedSet.has(m.id));
+      if (includedInputMedia.length === 0) {
+        const errorMessage = isAutoCaptionStep
+          ? 'Select at least one input video from a previous step before running auto-caption.'
+          : 'Select at least one input image from a previous step before running upscale.';
+        setStepExecutionStatus(prev => ({ ...prev, [stepId]: 'error' }));
+        setStepExecutionErrors(prev => ({ ...prev, [stepId]: errorMessage }));
+        setNodeStatusForStep(stepId, 'error');
+        return;
+      }
     }
 
     // For all other action steps, optimistically mark the step as running so
@@ -4281,6 +4439,64 @@ export default function WorkflowPage() {
         const streamingApiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
         const streamStamp = Date.now();
         let streamIdx = 0;
+        const normalizeMediaAssetRef = (raw: unknown): string => {
+          const value = typeof raw === 'string' ? raw.trim() : '';
+          if (!value) return '';
+          try {
+            if (value.startsWith('http://') || value.startsWith('https://')) {
+              const u = new URL(value);
+              return `${u.origin}${u.pathname}`;
+            }
+          } catch {
+          }
+          if (value.startsWith('static://')) return `static:/${value.slice('static://'.length).replace(/^\/+/, '')}`;
+          if (value.startsWith('/static/')) return `static:/${value.replace(/^\/+/, '')}`;
+          if (value.startsWith('static/')) return `static:/${value}`;
+          try {
+            return value.split('?')[0]?.split('#')[0] || value;
+          } catch {
+            return value;
+          }
+        };
+        const buildRunScopedMediaDedupKey = (m: any): string => {
+          if (!m) return '';
+          const meta = (m as any)?.metadata;
+          const runId = typeof meta?.run_id === 'string' ? meta.run_id.trim() : '';
+          const itemIndex = meta?.t2i_item_index;
+          const promptIndex = meta?.t2i_prompt_index;
+          const position = itemIndex !== undefined && itemIndex !== null
+            ? `item:${String(itemIndex)}`
+            : promptIndex !== undefined && promptIndex !== null
+              ? `prompt:${String(promptIndex)}`
+              : '';
+          const sourceMediaId = typeof meta?.source_media_id === 'string' ? meta.source_media_id.trim() : '';
+          if (runId && position) {
+            return `exec:${runId}:${position}`;
+          }
+          if (runId && sourceMediaId) {
+            return `exec:${runId}:source:${sourceMediaId}`;
+          }
+
+          const assetRef = normalizeMediaAssetRef((m as any)?.uri)
+            || normalizeMediaAssetRef((m as any)?.serverFilePath)
+            || normalizeMediaAssetRef((m as any)?.url);
+          if (runId && assetRef) {
+            return `exec:${runId}:asset:${assetRef}`;
+          }
+
+          const storageRef = (m as any)?.storage_ref || (m as any)?.metadata?.storage_ref;
+          const storageBucket = typeof storageRef?.bucket === 'string' ? storageRef.bucket.trim() : '';
+          const storageKey = typeof storageRef?.key === 'string' ? storageRef.key.trim().replace(/^\/+/, '') : '';
+          if (storageKey) {
+            const storagePath = storageBucket ? `${storageBucket}/${storageKey}` : storageKey;
+            return runId ? `exec:${runId}:storage:${storagePath}` : `storage:${storagePath}`;
+          }
+
+          if (assetRef) return `asset:${assetRef}`;
+          const id = (m as any)?.id != null ? String((m as any).id) : '';
+          if (id) return `id:${id}`;
+          return '';
+        };
         const result = await executePlanV2Step({
           stepId,
           datasetAssets,
@@ -4317,8 +4533,11 @@ export default function WorkflowPage() {
               // Build metadata from artifact
               const artMeta = artifact.metadata || {};
               const metadata: any = { step_id: stepId, streaming: true };
+              if (typeof artMeta.run_id === 'string' && artMeta.run_id.trim()) metadata.run_id = artMeta.run_id;
+              if (artMeta.t2i_item_index !== undefined) metadata.t2i_item_index = artMeta.t2i_item_index;
               if (artMeta.t2i_prompt_index !== undefined) metadata.t2i_prompt_index = artMeta.t2i_prompt_index;
               if (typeof artMeta.t2i_prompt_at_generation === 'string') metadata.t2i_prompt_at_generation = artMeta.t2i_prompt_at_generation;
+              if (typeof artMeta.source_media_id === 'string' && artMeta.source_media_id) metadata.source_media_id = artMeta.source_media_id;
 
               const streamMedia = {
                 id: mediaId,
@@ -4339,29 +4558,9 @@ export default function WorkflowPage() {
                 if (s.id !== stepId) return s;
                 const existing = Array.isArray(s.media) ? s.media : [];
 
-                const buildStreamDedupKey = (m: any): string => {
-                  if (!m) return '';
-                  const uriVal = typeof m.uri === 'string' ? m.uri : '';
-                  if (uriVal) return `uri:${uriVal}`;
-                  const serverPathVal = typeof m.serverFilePath === 'string' ? m.serverFilePath : '';
-                  if (serverPathVal) return `server:${serverPathVal}`;
-                  const rawUrl = typeof m.url === 'string' ? m.url : '';
-                  if (rawUrl) {
-                    try {
-                      if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-                        const u = new URL(rawUrl);
-                        return `url:${u.origin}${u.pathname}`;
-                      }
-                    } catch {
-                    }
-                    return `url:${rawUrl}`;
-                  }
-                  return '';
-                };
-
-                const incomingKey = buildStreamDedupKey(streamMedia);
+                const incomingKey = buildRunScopedMediaDedupKey(streamMedia);
                 if (incomingKey) {
-                  const alreadyExists = existing.some((m: any) => buildStreamDedupKey(m) === incomingKey);
+                  const alreadyExists = existing.some((m: any) => buildRunScopedMediaDedupKey(m) === incomingKey);
                   if (alreadyExists) return s;
                 }
 
@@ -4406,6 +4605,7 @@ export default function WorkflowPage() {
         if (typeof warningMessage === 'string' && warningMessage.trim()) {
           try { alert(warningMessage.trim()); } catch {}
         }
+        const executionRunId = typeof (result as any)?.run_id === 'string' ? String((result as any).run_id).trim() : '';
         
         // Extract artifacts from successful result
         const artifacts = (result as any).artifacts || [];
@@ -4482,7 +4682,8 @@ export default function WorkflowPage() {
         if (serverPersistedMedia && serverPersistedMedia.length > 0) {
           // Filter to only include media marked as server_persisted (from this execution)
           const newlyPersisted = serverPersistedMedia.filter((m: any) => 
-            m?.metadata?.server_persisted === true
+            m?.metadata?.server_persisted === true &&
+            (!executionRunId || m?.metadata?.run_id === executionRunId)
           );
           if (newlyPersisted.length > 0) {
             outputMedia = newlyPersisted.map((m: any) => ({
@@ -4494,6 +4695,7 @@ export default function WorkflowPage() {
                 ...(m.metadata || {}),
                 // Prefer backend-provided model_id, but fall back to the model used for this execution
                 model_id: (m.metadata && (m.metadata as any).model_id) ? (m.metadata as any).model_id : (modelIdForGeneration || undefined),
+                run_id: (m.metadata && (m.metadata as any).run_id) ? (m.metadata as any).run_id : executionRunId,
               },
             }));
             console.log(`[handleActionClick] Using ${outputMedia.length} server-persisted media items with Supabase URLs`);
@@ -4570,6 +4772,7 @@ export default function WorkflowPage() {
                 step_id: stepId,
                 source_media_id: mid,
                 model_id: modelIdFromArtifact,
+                run_id: executionRunId,
               };
 
               // Forward any sequential T2I context from artifact metadata so the
@@ -4608,42 +4811,35 @@ export default function WorkflowPage() {
         console.log(`[handleActionClick] Extracted ${outputMedia.length} output media items`);
         
         // Update step.media with outputs (always append, deduping by url/id)
-        const nextSteps = steps.map(s => {
+        const latestSteps = (useWorkflowStore.getState().steps || []) as Step[];
+        const nextSteps = latestSteps.map(s => {
           if (s.id !== stepId) return s;
           const existing = Array.isArray((s as any).media) ? (s as any).media : [];
           const merged = [...existing, ...outputMedia];
-          // Dedupe by url
-          const seen = new Set<string>();
-          const buildMediaDedupKey = (m: any): string => {
-            if (!m) return '';
-            const storageRefKey = (m as any)?.storage_ref?.key || (m as any)?.metadata?.storage_ref?.key;
-            if (storageRefKey) return `storage:${String(storageRefKey)}`;
-            const uri = typeof (m as any)?.uri === 'string' ? (m as any).uri : '';
-            if (uri) return `uri:${uri}`;
-            const serverPath = typeof (m as any)?.serverFilePath === 'string' ? (m as any).serverFilePath : '';
-            if (serverPath) return `server:${serverPath}`;
-            const rawUrl = typeof (m as any)?.url === 'string' ? (m as any).url : '';
-            if (rawUrl) {
-              try {
-                if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-                  const u = new URL(rawUrl);
-                  return `url:${u.origin}${u.pathname}`;
-                }
-              } catch {
-                // ignore URL parse errors and fall back to rawUrl
-              }
-              return `url:${rawUrl}`;
+          const dedupedByKey = new Map<string, any>();
+          merged.forEach((m: any) => {
+            const key = buildRunScopedMediaDedupKey(m);
+            if (!key) return;
+            const existingMatch = dedupedByKey.get(key);
+            if (!existingMatch) {
+              dedupedByKey.set(key, m);
+              return;
             }
-            const id = (m as any)?.id != null ? String((m as any).id) : '';
-            if (id) return `id:${id}`;
-            return '';
-          };
-          const deduped = merged.filter((m: any) => {
-            const key = buildMediaDedupKey(m);
-            if (!key || seen.has(key)) return false;
-            seen.add(key);
-            return true;
+            const existingIsStreaming = existingMatch?.metadata?.streaming === true;
+            const incomingIsStreaming = m?.metadata?.streaming === true;
+            if (existingIsStreaming && !incomingIsStreaming) {
+              dedupedByKey.set(key, {
+                ...existingMatch,
+                ...m,
+                metadata: {
+                  ...(existingMatch?.metadata || {}),
+                  ...(m?.metadata || {}),
+                  streaming: false,
+                },
+              });
+            }
           });
+          const deduped = Array.from(dedupedByKey.values());
           return { ...s, media: deduped } as Step;
         });
         const dlIdxAfterPlan = nextSteps.findIndex((s: Step) => s.component_type === 'download');
@@ -4819,10 +5015,20 @@ export default function WorkflowPage() {
 
   // Editor handlers (openEditor, confirmEditor, cancelEditor) are now provided by useWorkflowEditor hook.
   const openEditor = (step: Step) => {
-    if (!step.requires_editor_input) {
+    const title = String(step.title || '').trim().toLowerCase();
+    const wantsEditor = !!step.requires_editor_input || !!step.editor_mode || title.includes('make selection') || title === 'editor';
+    if (!wantsEditor) {
       console.warn("[WorkflowPage] Attempted to open editor for a step that doesn't require it:", step.title);
       return;
     }
+
+    const editorStep: Step = step.requires_editor_input
+      ? step
+      : {
+          ...step,
+          requires_editor_input: true,
+          editor_mode: step.editor_mode || 'foreground_selection',
+        };
 
     const store = useWorkflowStore.getState();
     const storeActiveMedia = store.activeMedia;
@@ -4834,14 +5040,14 @@ export default function WorkflowPage() {
     try {
       const selectionMediaIds: string[] = Array.from(
         new Set<string>(
-          (Array.isArray((step as any).selections) ? (step as any).selections : [])
+          (Array.isArray((editorStep as any).selections) ? (editorStep as any).selections : [])
             .map((sel: any) => sel && typeof sel.mediaId === 'string' ? sel.mediaId : null)
             .filter((mid: string | null | undefined): mid is string => !!mid)
         )
       );
 
       if (selectionMediaIds.length > 0) {
-        const mediaSourceStepId = (step as any).media_source_step_id as string | undefined;
+        const mediaSourceStepId = (editorStep as any).media_source_step_id as string | undefined;
         const candidateStepIds: string[] = [];
 
         // Most likely source: explicit media_source_step_id for this editor
@@ -4850,8 +5056,8 @@ export default function WorkflowPage() {
         }
 
         // Also consider this editor step's own uploaded media bucket, if any
-        if (storeStepUploadedMediaFiles[step.id]) {
-          candidateStepIds.push(step.id);
+        if (storeStepUploadedMediaFiles[editorStep.id]) {
+          candidateStepIds.push(editorStep.id);
         }
 
         // Fallback: search all steps that currently have uploaded media
@@ -4879,15 +5085,15 @@ export default function WorkflowPage() {
     // 2) If no media could be resolved from selections, fall back to the
     //    previous heuristics (active media, media_source_step_id, then back-search).
     if (!initialMediaFileForEditor) {
-      if (storeActiveMedia && storeActiveMedia.stepId === step.id && storeActiveMedia.mediaId) {
-        initialMediaFileForEditor = storeStepUploadedMediaFiles[step.id]?.[storeActiveMedia.mediaId] || null;
+      if (storeActiveMedia && storeActiveMedia.stepId === editorStep.id && storeActiveMedia.mediaId) {
+        initialMediaFileForEditor = storeStepUploadedMediaFiles[editorStep.id]?.[storeActiveMedia.mediaId] || null;
       }
 
       if (!initialMediaFileForEditor) {
-        const currentStepIndex = steps.findIndex(s => s.id === step.id);
+        const currentStepIndex = steps.findIndex(s => s.id === editorStep.id);
         
         // First check media_source_step_id if specified (e.g., editor step after generate)
-        const mediaSourceStepId = (step as any).media_source_step_id;
+        const mediaSourceStepId = (editorStep as any).media_source_step_id;
         if (mediaSourceStepId) {
           // Check stepUploadedMediaFiles for the source step
           const sourceStepMedia = storeStepUploadedMediaFiles[mediaSourceStepId];
@@ -4945,9 +5151,9 @@ export default function WorkflowPage() {
     }
 
     if (initialMediaFileForEditor) {
-      openEditorFromHook(step, initialMediaFileForEditor);
+      openEditorFromHook(editorStep, initialMediaFileForEditor);
     } else {
-      useWorkflowStore.getState().setError(`Cannot open editor for step "${step.title}": No suitable media file found.`);
+      useWorkflowStore.getState().setError(`Cannot open editor for step "${editorStep.title}": No suitable media file found.`);
     }
   };
 
@@ -5632,8 +5838,7 @@ export default function WorkflowPage() {
                 window.location.reload();
               }
             }}
-            className="px-4 py-2 rounded-md text-white text-sm font-medium transition-colors duration-200"
-            style={{ background: 'var(--editor-accent)' }}
+            className="editor-btn-primary editor-glass-accent h-10 min-h-[2.5rem] px-5 rounded-xl text-sm font-semibold"
           >
             Reload page
           </button>
@@ -5689,22 +5894,15 @@ export default function WorkflowPage() {
         <div className={`relative z-10 flex flex-col lg:flex-row flex-1 min-h-0 ${isEditorOpen ? 'overflow-hidden' : ''}`}>
           {/* Column 1: Compact stepper sidebar (numbers only) when editor is closed */}
           {!isEditorOpen && (
-          <div 
-            className="relative flex w-full lg:w-16 shrink-0 overflow-visible z-30 border-b lg:border-b-0 lg:border-r" 
-            style={{ borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)' }}
-          >
-            <GlowingEffect
-              spread={22}
-              proximity={72}
-              inactiveZone={0.24}
-              borderWidth={1}
-              movementDuration={0.22}
-            />
-            <div className="relative z-10 w-full">
-              <StepperSidebar
-                steps={steps}
+            <div 
+              className="relative flex w-full lg:w-16 shrink-0 overflow-visible z-30 border-b lg:border-b-0 lg:border-r" 
+              style={{ borderColor: 'var(--editor-border)', background: 'var(--editor-bg-secondary)' }}
+            >
+              <StepperSidebar 
+                steps={visibleSteps}
                 selectedStepId={selectedStepId}
-                onSelectStep={(id) => setSelectedStepId(id)}
+                onSelectStep={setSelectedStepId}
+                onAddStep={handleAddStep}
                 onDeleteStep={(id) => handleDeleteStep(id)}
                 disabledStepIds={disabledStepIds}
                 validationErrors={validationErrors}
@@ -5712,7 +5910,6 @@ export default function WorkflowPage() {
                 uploadErrors={uploadErrors}
                 stepUploadedMediaFiles={stepUploadedMediaFiles}
                 completedSteps={completedSteps}
-                onAddStep={isTemplateWorkflow ? undefined : handleAddStep}
                 onMoveStepUp={handleMoveStepUp}
                 onMoveStepDown={handleMoveStepDown}
                 onReorderSteps={handleReorderSteps}
@@ -5720,7 +5917,6 @@ export default function WorkflowPage() {
                 canAddKind={canAddKind}
               />
             </div>
-          </div>
           )}
 
           {/* Editor Section - on the LEFT when open */}
@@ -5914,13 +6110,6 @@ export default function WorkflowPage() {
               className="relative order-first flex w-full lg:order-none lg:w-[30%] h-auto max-h-[12.5rem] lg:h-full lg:max-h-none shrink-0 backdrop-blur-sm flex-col overflow-hidden border-b lg:border-b-0"
               style={{ background: 'color-mix(in srgb, var(--editor-bg-primary) 90%, transparent)', borderColor: 'var(--editor-border)', borderLeft: '1px solid var(--editor-border)' }}
             >
-              <GlowingEffect
-                spread={24}
-                proximity={76}
-                inactiveZone={0.22}
-                borderWidth={1}
-                movementDuration={0.22}
-              />
               <div className="relative z-10 flex-1 overflow-x-auto overflow-y-hidden lg:overflow-x-hidden lg:overflow-y-auto">
                 <MediaLibraryPanel 
                   steps={steps}
@@ -5941,150 +6130,56 @@ export default function WorkflowPage() {
               </div>
             </div>
           ) : (
-            <>
-            {/* Column 2: Step card configuration (middle - flexes to fill remaining space) */}
-            <div 
-              className="flex-1 min-h-0 lg:h-full py-4 px-2 md:py-6 md:px-4 overflow-y-auto scrollbar-hide bg-transparent"
-            >
-              <WorkflowControls
-                currentRequest={currentRequest}
-                initialRequest={initialRequest}
-                workflowAction="create"
-                isDropdownOpen={isDropdownOpen}
-                isLoading={isLoading}
-                isSaving={isSaving}
-                isClearing={isClearing}
-                stepsCount={steps.length}
-                hasExecuted={hasExecuted}
-                hasUnsavedChanges={hasUnsavedChanges}
-                saveError={saveError}
-                saveMessage={saveMessage}
-                dropdownRef={dropdownRef}
-                onChangeRequest={(value) => setCurrentRequest(value)}
-                onPrimaryAction={handlePrimaryAction}
-                onToggleDropdown={() => setIsDropdownOpen(!isDropdownOpen)}
-                onSelectAction={() => {}}
-                onSave={handleSaveWorkflow}
-                onClearData={handleClearWorkflowData}
-                onUpdateTemplate={sourceTemplateId ? handleUpdateTemplate : undefined}
-              />
+            /* ── New layout: vertical stack with results as main content, step dock at bottom ── */
+            <div className="flex-1 flex flex-col min-h-0 lg:h-full">
+              {/* Top: Workflow title / controls bar */}
+              <div className="shrink-0 px-2 md:px-4 pt-3 pb-1">
+                <WorkflowControls
+                  currentRequest={currentRequest}
+                  initialRequest={initialRequest}
+                  workflowAction="create"
+                  isDropdownOpen={isDropdownOpen}
+                  isLoading={isLoading}
+                  isSaving={isSaving}
+                  isClearing={isClearing}
+                  isPublishing={isPublishing}
+                  stepsCount={steps.length}
+                  hasExecuted={hasExecuted}
+                  hasUnsavedChanges={hasUnsavedChanges}
+                  saveError={saveError}
+                  saveMessage={saveMessage}
+                  dropdownRef={dropdownRef}
+                  onChangeRequest={(value) => setCurrentRequest(value)}
+                  onPrimaryAction={handlePrimaryAction}
+                  onToggleDropdown={() => setIsDropdownOpen(!isDropdownOpen)}
+                  onSelectAction={() => {}}
+                  onSave={handleSaveWorkflow}
+                  onClearData={handleClearWorkflowData}
+                  onPublish={handlePublishWorkflow}
+                  onUpdateTemplate={sourceTemplateId ? handleUpdateTemplate : undefined}
+                />
+              </div>
 
-            <div className="space-y-4 mb-8">
-              {visibleSteps.length > 0 && isEditorOpen ? (
-                visibleSteps.map((step, index) => {
-                  if (!step) return null;
-
-                  let mediaFilesForStep: UploadedMediaFile[] = [];
-                  const hasStepMedia = Array.isArray((step as any).media) && (step as any).media.length > 0;
-
-                  if (step.component_type === 'upload') {
-                    // Upload steps: prefer step.media so selection state stays in sync,
-                    // then fall back to the uploaded media pool.
-                    mediaFilesForStep = hasStepMedia
-                      ? (step.media as any[]).map((m: any) => ({
-                          id: m.id || m.name,
-                          file: new File([], m.name, { type: inferMimeTypeFromMedia(m) }),
-                          url: m.url,
-                          name: m.name,
-                          type: inferMimeTypeFromMedia(m),
-                          serverFilePath: m.serverFilePath,
-                          before_url: m.before_url,
-                          gen_group: (m as any)?.gen_group,
-                          selected: (m as any)?.selected,
-                          metadata: (m as any)?.metadata,
-                        } as UploadedMediaFile))
-                      : (stepUploadedMediaFiles[step.id]
-                          ? Object.values(stepUploadedMediaFiles[step.id])
-                          : []);
-                  } else if (step.component_type === 'button_action' || step.component_type === 'download') {
-                    // Generation / processing and download steps: show only media generated for that step
-                    mediaFilesForStep = hasStepMedia
-                      ? (step.media as any[]).map((m: any) => ({
-                          id: m.id || m.name,
-                          file: new File([], m.name, { type: inferMimeTypeFromMedia(m) }),
-                          url: m.url,
-                          name: m.name,
-                          type: inferMimeTypeFromMedia(m),
-                          serverFilePath: m.serverFilePath,
-                          before_url: m.before_url,
-                          gen_group: (m as any)?.gen_group,
-                          selected: (m as any)?.selected,
-                          metadata: (m as any)?.metadata,
-                        } as UploadedMediaFile))
-                      : [];
-                  } else {
-                    // Other steps (editor/input/info): prefer their own media, otherwise fall back to uploaded media
-                    mediaFilesForStep = hasStepMedia
-                      ? (step.media as any[]).map((m: any) => ({
-                          id: m.id || m.name,
-                          file: new File([], m.name, { type: inferMimeTypeFromMedia(m) }),
-                          url: m.url,
-                          name: m.name,
-                          type: inferMimeTypeFromMedia(m),
-                          serverFilePath: m.serverFilePath,
-                          before_url: m.before_url,
-                          gen_group: (m as any)?.gen_group,
-                          selected: (m as any)?.selected,
-                          metadata: (m as any)?.metadata,
-                        } as UploadedMediaFile))
-                      : (stepUploadedMediaFiles[step.id]
-                          ? Object.values(stepUploadedMediaFiles[step.id])
-                          : []);
-                  }
-
-                  if (step.component_type === 'download') {
-                    console.log(`[WorkflowPage] Rendering 'download' StepCard (${step.title}). Props being passed:`,
-                      {
-                        step: JSON.stringify(step, null, 2),
-                        mediaFilesForStep: JSON.stringify(mediaFilesForStep, null, 2),
-                      }
-                    );
-                  }
-
-                  return (
-                    <StepCard
-                      key={step.id}
-                      step={step}
-                      stepNumber={index + 1}
-                      mediaFilesForStep={mediaFilesForStep}
-                      activeMediaFileForStep={activeMedia && activeMedia.stepId === step.id && activeMedia.mediaId && stepUploadedMediaFiles[step.id]?.[activeMedia.mediaId] ? stepUploadedMediaFiles[step.id][activeMedia.mediaId] : null}
-                      onSetActiveMediaForStep={(mediaId: string) => setActiveMedia(step.id, mediaId)}
-                      inputMediaForStep={getInputMediaForStep(step.id)}
-                      excludedInputMediaIds={excludedInputMediaByStep[step.id]}
-                      onToggleInputMediaExclusion={(mediaId) => handleToggleInputMediaExclusion(step.id, mediaId)}
-                      onReorderInputMedia={(newOrderIds) => handleReorderInputMedia(step.id, newOrderIds)}
-                      excludedPromptLineIndexes={excludedPromptLineIndexesByStep[step.id]}
-                      onTogglePromptLineExclusion={(promptIndex) => handleTogglePromptLineExclusion(step.id, promptIndex)}
-                      inputValues={stepInputValues[step.id] || {}}
-                      onInputChange={(paramKey: string, value: string) => handleInputChange(step.id, paramKey, value)}
-                      onFilesChange={(files) => handleFilesChange(step.id, files)}
-                      onFileDelete={(fileId) => handleFileDelete(step.id, fileId)}
-                      onMediaToggleSelection={(mediaId) => handleMediaToggleSelection(step.id, mediaId)}
-                      onEdit={() => setEditingStepId(step.id)}
-                      onOpenEditor={step.requires_editor_input ? () => openEditor(step) : undefined}
-                      onManualMaskCreation={() => handleManualMaskCreation(step)}
-                      onActionClick={() => handleActionClick(step.id, step)}
-                      onCancelExecution={cancelExecution}
-                      isEditing={editingStepId === step.id}
-                      onSave={(id, title, desc) => handleSaveStep(id, title, desc)}
-                      onDelete={() => handleDeleteStep(step.id)}
-                      onChangeType={(t) => handleChangeType(step.id, t)}
-                      refiningStepId={refiningStepId}
-                      allSteps={visibleSteps}
-                      isEditorOpen={isEditorOpen}
-                      validationError={validationErrors[step.id]}
-                      isStepDisabledByUpload={disabledStepIds.has(step.id)}
-                      isActionLoading={!!uploadingStates[step.id]}
-                      actionError={stepExecutionErrors[step.id] || uploadErrors[step.id] || null}
-                      executionStatus={stepExecutionStatus[step.id] || null}
-                      resultsPanelColumnCount={selectedStepId === step.id ? resultsCount : 0}
-                      hoveredPromptIndex={selectedStepId === step.id ? hoveredPromptIndex : null}
-                      analysisPrompts={analysisPromptsMap[step.id]}
+              {/* Middle: Results panel fills the remaining space */}
+              <div className="flex-1 min-h-0 overflow-y-auto scrollbar-hide">
+                <div className="w-full h-full">
+                  <div className="w-full h-full">
+                    <ResultsPanel
+                      step={selectedStep}
+                      mediaFilesForStep={selectedMediaFilesForStep}
+                      onMediaToggleSelection={(mediaId) => selectedStep && handleMediaToggleSelection(selectedStep.id, mediaId)}
+                      onFileDelete={(fileId) => selectedStep && handleFileDelete(selectedStep.id, fileId)}
+                      onRegenerateMedia={(mediaId) => selectedStep && handleRegenerateMedia(selectedStep.id, mediaId)}
+                      onHoverPromptIndex={setHoveredPromptIndex}
+                      onResultsCountChange={setResultsCount}
                     />
-                  );
-                })
-              ) : (
-                selectedStep ? (
+                  </div>
+                </div>
+              </div>
+
+              {/* Bottom: Step configuration dock */}
+              <div className="shrink-0">
+                {selectedStep ? (
                   <StepCard
                     key={selectedStep.id}
                     step={selectedStep}
@@ -6104,10 +6199,10 @@ export default function WorkflowPage() {
                     onFileDelete={(fileId) => handleFileDelete(selectedStep.id, fileId)}
                     onMediaToggleSelection={(mediaId) => handleMediaToggleSelection(selectedStep.id, mediaId)}
                     onEdit={() => setEditingStepId(selectedStep.id)}
-                    onOpenEditor={selectedStep.requires_editor_input ? () => openEditor(selectedStep) : undefined}
+                    onOpenEditor={() => openEditor(selectedStep)}
                     onManualMaskCreation={() => handleManualMaskCreation(selectedStep)}
                     onActionClick={() => handleActionClick(selectedStep.id, selectedStep)}
-                    onCancelExecution={cancelExecution}
+                    onCancelExecution={() => cancelExecutionForStep(selectedStep.id)}
                     isEditing={editingStepId === selectedStep.id}
                     onSave={(id, title, desc) => handleSaveStep(id, title, desc)}
                     onDelete={() => handleDeleteStep(selectedStep.id)}
@@ -6124,196 +6219,11 @@ export default function WorkflowPage() {
                     resultsPanelColumnCount={resultsCount}
                     hoveredPromptIndex={hoveredPromptIndex}
                     analysisPrompts={analysisPromptsMap[selectedStep.id]}
+                    dockMode={true}
                   />
-                ) : null
-              )}
-              
-              {/* Show Execute Workflow as last step when editor is open */}
-              {visibleSteps.length > 0 && isEditorOpen && (
-                <div className="relative mt-4 rounded-xl p-6 overflow-hidden" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
-                  <GlowingEffect
-                    spread={30}
-                    proximity={80}
-                    inactiveZone={0.18}
-                    borderWidth={1.5}
-                    movementDuration={0.22}
-                  />
-                  <div className="relative z-10">
-                    <div className="flex items-center gap-3 mb-4">
-                      <div className="flex items-center justify-center w-8 h-8 rounded-full font-semibold text-sm" style={{ background: 'var(--editor-accent-subtle)', color: 'var(--editor-accent)' }}>
-                        {visibleSteps.length + 1}
-                      </div>
-                      <h3 className="text-lg font-medium" style={{ color: 'var(--editor-text-primary)' }}>Execute Workflow</h3>
-                    </div>
-                    <p className="text-sm mb-4" style={{ color: 'var(--editor-text-muted)' }}>
-                      Final step: Execute the complete workflow to process all media operations.
-                    </p>
-                  
-                  {Object.keys(validationErrors).length > 0 && (
-                    <div className="p-3 mb-4 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800 rounded-md">
-                      <div className="flex items-center gap-2 text-red-700 dark:text-red-400">
-                        <AlertOctagonIcon size={16} />
-                        <span className="text-sm font-medium">Please resolve validation issues first</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* LLM Validation Feedback */}
-                  {validationResult && !validationResult.ready && validationResult.blockers && validationResult.blockers.length > 0 && (
-                    <div className="p-4 mb-4 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md">
-                      <div className="flex items-center gap-2 mb-3">
-                        <AlertCircleIcon size={18} className="text-yellow-600 dark:text-yellow-400" />
-                        <h3 className="font-semibold text-yellow-900 dark:text-yellow-300">
-                          🤖 Cannot Execute Yet
-                        </h3>
-                      </div>
-                      <div className="space-y-3">
-                        {validationResult.blockers.map((blocker: any, i: number) => (
-                          <div key={i} className="text-sm pl-6 border-l-2 border-yellow-300 dark:border-yellow-700">
-                            <p className="font-medium text-yellow-800 dark:text-yellow-400">
-                              {blocker.step_title}: {blocker.issue}
-                            </p>
-                            <p className="text-yellow-700 dark:text-yellow-500 mt-1">
-                              → {blocker.suggestion}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Validation Warnings (non-blocking) */}
-                  {validationResult && validationResult.ready && validationResult.warnings && validationResult.warnings.length > 0 && (
-                    <div className="p-3 mb-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-md">
-                      <div className="flex items-start gap-2">
-                        <AlertCircleIcon size={16} className="text-blue-600 dark:text-blue-400 mt-0.5" />
-                        <div className="text-sm text-blue-700 dark:text-blue-400">
-                          <p className="font-medium mb-1">⚠️ Validation Warnings:</p>
-                          <ul className="list-disc list-inside space-y-1">
-                            {validationResult.warnings.map((warning: string, i: number) => (
-                              <li key={i}>{warning}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  
-                  {executionResult && (
-                    <div className={`p-3 mb-4 rounded-md ${executionResult.success 
-                      ? 'bg-green-50 dark:bg-green-900/20 border border-green-100 dark:border-green-800' 
-                      : 'bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800'}`}>
-                      <div className="flex items-center gap-2 text-sm font-medium">
-                        {executionResult.success ? (
-                          <>
-                            <CheckCircleIcon size={16} className="text-green-600 dark:text-green-400" />
-                            <span className="text-green-700 dark:text-green-400">{executionResult.message}</span>
-                          </>
-                        ) : (
-                          <>
-                            <AlertCircleIcon size={16} className="text-red-600 dark:text-red-400" />
-                            <span className="text-red-700 dark:text-red-400">{executionResult.message || 'An error occurred during execution.'}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                  
-                    <button
-                      onClick={handleExecuteWorkflow}
-                      disabled={
-                        isLoading ||
-                        isExecuting ||
-                        isValidating ||
-                        visibleSteps.length === 0 ||
-                        !!refiningStepId ||
-                        !canExecuteNow
-                      }
-                      className="flex items-center justify-center gap-2 px-4 py-2 rounded-md font-medium transition-colors duration-200"
-                      style={{
-                        background: (
-                          isLoading ||
-                          isExecuting ||
-                          isValidating ||
-                          visibleSteps.length === 0 ||
-                          !!refiningStepId ||
-                          Object.keys(validationErrors).length > 0 ||
-                          !canExecuteNow
-                        ) ? 'var(--editor-bg-elevated)' : 'var(--editor-accent)',
-                        color: (
-                          isLoading ||
-                          isExecuting ||
-                          isValidating ||
-                          visibleSteps.length === 0 ||
-                          !!refiningStepId ||
-                          Object.keys(validationErrors).length > 0 ||
-                          !canExecuteNow
-                        ) ? 'var(--editor-text-muted)' : 'var(--editor-accent-text)',
-                        cursor: (
-                          isLoading ||
-                          isExecuting ||
-                          isValidating ||
-                          visibleSteps.length === 0 ||
-                          !!refiningStepId ||
-                          !canExecuteNow
-                        ) ? 'not-allowed' : 'pointer',
-                      }}
-                    >
-                      {isValidating ? (
-                        <>
-                          <LoaderIcon size={16} className="animate-spin" />
-                          <span>Validating...</span>
-                        </>
-                      ) : isExecuting ? (
-                        <>
-                          <LoaderIcon size={16} className="animate-spin" />
-                          <span>Processing...</span>
-                        </>
-                      ) : (
-                        <>
-                          <PlayIcon size={16} />
-                          <span>Execute Workflow</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-            </div>
-            
-            {/* Column 3: Results panel (right side - dynamic width based on content) */}
-            <div 
-              className={`relative flex shrink-0 w-full lg:w-auto lg:h-full min-h-0 max-h-[45vh] lg:max-h-none overflow-hidden overflow-y-auto scrollbar-hide transition-all duration-300 ease-in-out border-t lg:border-t-0 lg:border-l
-                ${resultsCount === 0
-                  ? 'lg:w-[260px] xl:w-[280px]'
-                  : resultsCount === 1
-                    ? 'lg:w-[420px] xl:w-[460px]'
-                    : resultsCount === 2
-                      ? 'lg:w-[560px] xl:w-[640px] lg:max-w-[55vw]'
-                      : 'lg:w-[760px] xl:w-[880px] lg:max-w-[60vw]'}`}
-              style={{ borderColor: 'var(--editor-border)' }}
-            >
-              <GlowingEffect
-                spread={24}
-                proximity={78}
-                inactiveZone={0.22}
-                borderWidth={1}
-                movementDuration={0.22}
-              />
-              <div className="relative z-10 w-full">
-                <ResultsPanel
-                  step={selectedStep}
-                  mediaFilesForStep={selectedMediaFilesForStep}
-                  onMediaToggleSelection={(mediaId) => selectedStep && handleMediaToggleSelection(selectedStep.id, mediaId)}
-                  onFileDelete={(fileId) => selectedStep && handleFileDelete(selectedStep.id, fileId)}
-                  onRegenerateMedia={(mediaId) => selectedStep && handleRegenerateMedia(selectedStep.id, mediaId)}
-                  onHoverPromptIndex={setHoveredPromptIndex}
-                  onResultsCountChange={setResultsCount}
-                />
+                ) : null}
               </div>
             </div>
-            </>
           )}
         </div>
 
@@ -6333,8 +6243,22 @@ export default function WorkflowPage() {
         } : undefined}
         onBuy={quotaModal.showBuy ? () => {
           setQuotaModal(m => ({ ...m, visible: false }))
-          router.push('/dashboard?purchase=credits')
+          router.push('/dashboard/buy-credits')
         } : undefined}
+      />
+      <PublishWorkflowDialog
+        open={publishDialogOpen}
+        candidates={publishPreviewCandidates}
+        selectedIds={selectedPublishPreviewIds}
+        isPublishing={isPublishing}
+        onToggleSelect={togglePublishPreviewSelection}
+        onClose={() => {
+          if (isPublishing) return
+          setPublishDialogOpen(false)
+        }}
+        onConfirm={() => {
+          void handleConfirmPublishWorkflow()
+        }}
       />
     </>
   );

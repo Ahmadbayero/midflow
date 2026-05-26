@@ -110,13 +110,13 @@ export function WorkflowTemplatesDialog({
           movementDuration={0.22}
         />
         {/* Glow border */}
-        <div className="absolute -inset-0.5 bg-gradient-to-r from-violet-500 via-fuchsia-500 to-pink-500 rounded-2xl blur opacity-20" />
+        <div className="absolute -inset-0.5 bg-gradient-to-r from-white/10 via-[rgba(168,192,215,0.12)] to-transparent rounded-2xl blur opacity-15" />
         <div className="relative z-10 bg-[#0f0f15] rounded-2xl overflow-hidden">
           {/* Header */}
           <div className="px-6 pt-5 pb-3 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="p-2 rounded-xl bg-gradient-to-br from-violet-500/20 to-fuchsia-500/20">
-                <Sparkles className="h-5 w-5 text-violet-400" />
+              <div className="p-2 rounded-xl editor-glass-accent-soft">
+                <Sparkles className="h-5 w-5" style={{ color: 'var(--editor-accent-muted)' }} />
               </div>
               <div>
                 <h2 className="text-lg font-semibold text-white">Workflow templates for creators</h2>
@@ -155,7 +155,7 @@ export function WorkflowTemplatesDialog({
                   />
                   <div className="relative z-10 flex flex-col gap-3">
                     <div className="flex items-start gap-3">
-                      <div className="mt-0.5 flex h-9 w-9 items-center justify-center rounded-lg bg-violet-500/15 text-violet-300">
+                      <div className="mt-0.5 flex h-9 w-9 items-center justify-center rounded-lg editor-glass-accent-soft" style={{ color: 'var(--editor-accent-muted)' }}>
                         {tpl.media === 'video' ? (
                           <Video className="h-4 w-4" />
                         ) : tpl.media === 'image' ? (
@@ -167,7 +167,7 @@ export function WorkflowTemplatesDialog({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 mb-0.5">
                           <h3 className="text-sm font-semibold text-white truncate">{tpl.title}</h3>
-                          <span className="text-[10px] uppercase tracking-wide text-violet-300/80 bg-violet-500/10 rounded-full px-2 py-0.5">
+                          <span className="text-[10px] uppercase tracking-wide rounded-full px-2 py-0.5 editor-glass-accent-soft" style={{ color: 'var(--editor-accent-muted)' }}>
                             Template
                           </span>
                         </div>
@@ -185,7 +185,7 @@ export function WorkflowTemplatesDialog({
                           </span>
                         ))}
                       </div>
-                      <div className="flex items-center gap-1 text-[11px] font-medium text-violet-200 group-hover:text-white">
+                      <div className="flex items-center gap-1 text-[11px] font-medium group-hover:text-white" style={{ color: 'var(--editor-accent-muted)' }}>
                         <MonitorPlay className="h-3 w-3" />
                         <span>{creating ? 'Working…' : 'Use template'}</span>
                       </div>

@@ -76,6 +76,13 @@ def list_providers() -> List[Dict[str, Any]]:
                         "image_input": "required",
                     },
                     {
+                        "id": "openai/gpt-image-2",
+                        "name": "GPT Image 2 (OpenAI)",
+                        "modes": ["text_to_image", "edit"],
+                        "default_for": [],
+                        "image_input": "optional",
+                    },
+                    {
                         "id": "google/nano-banana",
                         "name": "Nano Banana (Google)",
                         "modes": ["edit", "text_to_image"],
@@ -186,6 +193,20 @@ def list_providers() -> List[Dict[str, Any]]:
                     {
                         "id": "google/nano-banana-2/edit",
                         "name": "Nano Banana 2 Edit (Google, AtlasCloud)",
+                        "modes": ["edit"],
+                        "default_for": [],
+                        "image_input": "required",
+                    },
+                    {
+                        "id": "openai/gpt-image-2/text-to-image",
+                        "name": "GPT Image 2 (OpenAI, AtlasCloud)",
+                        "modes": ["text_to_image"],
+                        "default_for": [],
+                        "image_input": "none",
+                    },
+                    {
+                        "id": "openai/gpt-image-2/edit",
+                        "name": "GPT Image 2 Edit (OpenAI, AtlasCloud)",
                         "modes": ["edit"],
                         "default_for": [],
                         "image_input": "required",

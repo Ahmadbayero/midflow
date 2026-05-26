@@ -277,9 +277,9 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                     key={media.id}
                     className={`relative aspect-square rounded-xl border-2 overflow-hidden cursor-pointer shadow-sm transition-all
                                 ${isCurrentlyActive
-                                  ? 'border-violet-500'
+                                  ? 'border-white/10'
                                   : 'hover:shadow-md'}`}
-                    style={isCurrentlyActive ? { background: 'var(--editor-bg-secondary)', boxShadow: '0 0 0 2px color-mix(in srgb, var(--editor-accent) 42%, transparent)' } : { background: 'var(--editor-bg-secondary)', borderColor: 'var(--editor-border)' }}
+                    style={isCurrentlyActive ? { background: 'var(--editor-bg-secondary)', boxShadow: '0 0 0 1px color-mix(in srgb, var(--editor-accent-muted) 24%, var(--editor-border-hover)), 0 16px 32px rgba(0, 0, 0, 0.22)' } : { background: 'var(--editor-bg-secondary)', borderColor: 'var(--editor-border)' }}
                     draggable
                     onDragStart={(e) => handleDragStart(e, media, step.id)}
                     onClick={(e) => {
@@ -356,7 +356,7 @@ const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                     )}
                     {/* Selection count badge */}
                     {selectionCount > 0 && (
-                      <div className="absolute top-1.5 right-1.5 bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white text-xs font-bold rounded-full w-5 h-5 flex items-center justify-center shadow-md">
+                      <div className="absolute top-1.5 right-1.5 editor-glass-accent-soft text-white text-xs font-bold rounded-full w-5 h-5 flex items-center justify-center shadow-md">
                         {selectionCount}
                       </div>
                     )}

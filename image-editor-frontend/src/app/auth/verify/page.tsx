@@ -106,8 +106,7 @@ function VerifyContent() {
       </p>
       <button
         onClick={() => router.replace(next)}
-        className="w-full py-2 rounded text-white font-medium"
-        style={{ background: 'var(--editor-accent)' }}
+        className="w-full editor-btn-primary editor-glass-accent font-medium"
       >
         Continue
       </button>

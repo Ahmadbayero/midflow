@@ -34,7 +34,7 @@ import { useWorkflowEditor } from '@/hooks/useWorkflowEditor';
 import { useWorkflowAutosave } from '@/hooks/useWorkflowAutosave';
 import { useNodeStatusSync } from '@/hooks/useNodeStatusSync';
 import { useFileUpload } from '@/hooks/useFileUpload';
-import { getCanonicalStepDescription, getCanonicalStepTitle, inferWorkflowDisplayStepKind } from '@/lib/workflowStepPresentation';
+import { getCanonicalStepDescription, getCanonicalStepTitle, inferWorkflowDisplayStepKind, normalizeStepTitle } from '@/lib/workflowStepPresentation';
 import { useTaskPolling } from '@/hooks/useTaskPolling';
 import { useWorkflowValidation } from '@/hooks/useWorkflowValidation';
 import { QuotaModal } from '@/components/workflow/QuotaModal';
@@ -1415,6 +1415,10 @@ export default function WorkflowPage() {
     return visibleSteps.find(s => s.id === selectedStepId) || visibleSteps[0] || null;
   }, [visibleSteps, selectedStepId]);
 
+  const selectedStepDisplayTitle = useMemo(() => {
+    return normalizeStepTitle(selectedStep);
+  }, [selectedStep]);
+
   // setNodeStatusForStep helper is now defined earlier near the hook declarations
 
 
@@ -1804,6 +1808,32 @@ export default function WorkflowPage() {
     setWorkflowStoreSteps(steps.map(s => s.id === stepId ? { ...s, title: newTitle, description: newDescription } : s));
     setEditingStepId(null)
   }
+
+  const handleRenameCurrentStep = useCallback((newTitle: string) => {
+    if (!selectedStep) return;
+    const trimmedTitle = newTitle.trim();
+    if (!trimmedTitle) return;
+    if (trimmedTitle === String(selectedStep.title || '').trim()) return;
+
+    const updatedSteps = steps.map((step) => (
+      step.id === selectedStep.id
+        ? { ...step, title: trimmedTitle }
+        : step
+    ));
+
+    setWorkflowStoreSteps(updatedSteps);
+    setGraphDirty(true);
+
+    const currentWorkflowId = useWorkflowStore.getState().workflowId || workflowId;
+    if (currentWorkflowId) {
+      autoSaveGeneratedWorkflow({
+        workflowId: currentWorkflowId,
+        steps: updatedSteps,
+        perform_uploads: false,
+        preserveStepData: true,
+      });
+    }
+  }, [selectedStep, steps, setWorkflowStoreSteps, setGraphDirty, workflowId, autoSaveGeneratedWorkflow]);
   
   const _handleEditStep = (stepId: string) => { // This function is for UI state (e.g. inline editing of step title/desc)
     setEditingStepId(stepId);
@@ -6137,6 +6167,7 @@ export default function WorkflowPage() {
                 <WorkflowControls
                   currentRequest={currentRequest}
                   initialRequest={initialRequest}
+                  currentStepTitle={selectedStepDisplayTitle}
                   workflowAction="create"
                   isDropdownOpen={isDropdownOpen}
                   isLoading={isLoading}
@@ -6156,6 +6187,7 @@ export default function WorkflowPage() {
                   onSave={handleSaveWorkflow}
                   onClearData={handleClearWorkflowData}
                   onPublish={handlePublishWorkflow}
+                  onRenameCurrentStep={handleRenameCurrentStep}
                   onUpdateTemplate={sourceTemplateId ? handleUpdateTemplate : undefined}
                 />
               </div>

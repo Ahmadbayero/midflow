@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { BarChart3, Coins, FolderOpen, Home, WalletCards } from 'lucide-react'
+import { BarChart3, Coins, FolderOpen, Home, UserCircle, WalletCards } from 'lucide-react'
 
 const NAV_ITEMS = [
   {
@@ -25,6 +25,13 @@ const NAV_ITEMS = [
     description: 'Review workflow activity, runs, and credit usage',
     icon: BarChart3,
     match: (pathname: string) => pathname === '/dashboard/analytics',
+  },
+  {
+    href: '/dashboard/profile',
+    label: 'Profile',
+    description: 'Manage your creator identity and account settings',
+    icon: UserCircle,
+    match: (pathname: string) => pathname === '/dashboard/profile',
   },
   {
     href: '/dashboard/buy-credits',

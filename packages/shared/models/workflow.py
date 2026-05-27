@@ -17,6 +17,7 @@ class WorkflowStep(BaseModel):
     """A single step in a media editing workflow."""
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), description="Unique identifier for the step")
     title: str = Field(..., description="Title of the workflow step")
+    header_title: Optional[str] = Field(None, description="Optional creator-facing header label for the step")
     description: str = Field(..., description="Brief, action-oriented description of this step")
     component_type: str = Field(..., description="UI component type (e.g., 'upload', 'input_text', 'button_action', 'display_info')")
     required_parameters: List[WorkflowParameter] = Field(default_factory=list, description="List of parameters required for this step, applicable mainly for 'input_text'.")

@@ -1416,7 +1416,8 @@ export default function WorkflowPage() {
   }, [visibleSteps, selectedStepId]);
 
   const selectedStepDisplayTitle = useMemo(() => {
-    return normalizeStepTitle(selectedStep);
+    const customHeaderTitle = String(selectedStep?.header_title || '').trim();
+    return customHeaderTitle || normalizeStepTitle(selectedStep);
   }, [selectedStep]);
 
   // setNodeStatusForStep helper is now defined earlier near the hook declarations
@@ -1813,11 +1814,16 @@ export default function WorkflowPage() {
     if (!selectedStep) return;
     const trimmedTitle = newTitle.trim();
     if (!trimmedTitle) return;
-    if (trimmedTitle === String(selectedStep.title || '').trim()) return;
+    const canonicalTitle = normalizeStepTitle(selectedStep);
+    const currentHeaderTitle = String(selectedStep.header_title || '').trim() || canonicalTitle;
+    if (trimmedTitle === currentHeaderTitle) return;
 
     const updatedSteps = steps.map((step) => (
       step.id === selectedStep.id
-        ? { ...step, title: trimmedTitle }
+        ? {
+            ...step,
+            header_title: trimmedTitle === canonicalTitle ? undefined : trimmedTitle,
+          }
         : step
     ));
 

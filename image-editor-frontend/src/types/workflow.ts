@@ -22,6 +22,7 @@ import { SelectionArea } from './media';
 export interface Step {
   id: string;
   title: string;
+  header_title?: string;
   description: string;
   component_type: string; // e.g., 'upload', 'input_text', 'button_action', 'display_info'
   required_parameters: WorkflowParameter[]; // Changed from string[]

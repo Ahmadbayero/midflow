@@ -6168,6 +6168,7 @@ export default function WorkflowPage() {
                   currentRequest={currentRequest}
                   initialRequest={initialRequest}
                   currentStepTitle={selectedStepDisplayTitle}
+                  isCurrentStepTitleEditable={!isTemplateWorkflow}
                   workflowAction="create"
                   isDropdownOpen={isDropdownOpen}
                   isLoading={isLoading}

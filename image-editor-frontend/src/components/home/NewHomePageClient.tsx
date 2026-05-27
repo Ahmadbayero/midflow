@@ -8,8 +8,6 @@ import { resetAppState } from '@/utils/stateReset'
 import { listMarketplaceTemplates } from '@/services/templateService'
 import type { Template } from '@/types/workflow'
 
-type FeedSlot = Template | null
-
 const HERO_TAGLINE_VARIANTS = [
   'Run them with your team.',
   'Publish them to discovery.',
@@ -154,33 +152,6 @@ function DiscoverFeedCard({ template, priority = false }: { template: Template; 
   )
 }
 
-function DiscoverBlankCard() {
-  return (
-    <div
-      className="flex w-full flex-col overflow-hidden rounded-[6px]"
-      style={{
-        background: 'color-mix(in srgb, var(--editor-bg-elevated) 74%, transparent)',
-        border: '1px solid color-mix(in srgb, white 4%, var(--editor-border))',
-        boxShadow: '0 18px 48px rgba(0,0,0,0.12)',
-        backdropFilter: 'blur(18px)',
-      }}
-    >
-      <div
-        className="aspect-video w-full"
-        style={{
-          background: 'linear-gradient(135deg, rgba(255,255,255,0.03) 0%, rgba(255,255,255,0.015) 35%, rgba(255,255,255,0.025) 100%)',
-          borderBottom: '1px solid rgba(255,255,255,0.05)',
-        }}
-      />
-      <div className="flex flex-1 flex-col gap-3 px-4 py-4 sm:px-5">
-        <div className="h-4 w-4/5 rounded-full" style={{ background: 'rgba(255,255,255,0.06)' }} />
-        <div className="h-3 w-2/5 rounded-full" style={{ background: 'rgba(255,255,255,0.045)' }} />
-        <div className="h-3 w-3/5 rounded-full" style={{ background: 'rgba(255,255,255,0.035)' }} />
-      </div>
-    </div>
-  )
-}
-
 function NewHomePage() {
   const searchParams = useSearchParams()
   const router = useRouter()
@@ -282,11 +253,6 @@ function NewHomePage() {
       return haystack.includes(q)
     })
   }, [templates, headerSearch])
-
-  const feedSlots = useMemo<FeedSlot[]>(() => {
-    const source = filteredTemplates.slice(0, 16)
-    return Array.from({ length: 16 }, (_, index) => source[index] || null)
-  }, [filteredTemplates])
 
   const headerSearchNode = (
     <div className={`hidden w-full max-w-xl transition-all duration-300 lg:block ${discoverVisible ? 'opacity-100 translate-y-0' : 'pointer-events-none opacity-0 -translate-y-2'}`}>
@@ -439,19 +405,25 @@ function NewHomePage() {
 
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {isLoadingTemplates
-              ? Array.from({ length: 16 }, (_, index) => <DiscoverBlankCard key={`loading-${index}`} />)
-              : feedSlots.map((template, index) =>
-                  template ? (
-                    <DiscoverFeedCard
-                      key={`${template.marketplace_template_id || template.id}-feed-${index}`}
-                      template={template}
-                      priority={index < 4}
-                    />
-                  ) : (
-                    <DiscoverBlankCard key={`blank-${index}`} />
-                  ),
-                )}
+              ? null
+              : filteredTemplates.map((template, index) => (
+                  <DiscoverFeedCard
+                    key={`${template.marketplace_template_id || template.id}-feed-${index}`}
+                    template={template}
+                    priority={index < 4}
+                  />
+                ))}
           </div>
+          {isLoadingTemplates && (
+            <div className="px-1 py-10 text-sm" style={{ color: 'var(--editor-text-muted)' }}>
+              Loading creator workflows...
+            </div>
+          )}
+          {!isLoadingTemplates && filteredTemplates.length === 0 && (
+            <div className="px-1 py-10 text-sm" style={{ color: 'var(--editor-text-muted)' }}>
+              No creator workflows found.
+            </div>
+          )}
         </div>
       </section>
     </main>

@@ -8,6 +8,7 @@ type Props = {
   currentRequest: string
   initialRequest: string
   currentStepTitle?: string | null
+  isCurrentStepTitleEditable?: boolean
   workflowAction: WorkflowAction
   isDropdownOpen: boolean
   isLoading: boolean
@@ -34,6 +35,7 @@ type Props = {
 export default function WorkflowControls(props: Props) {
   const {
     currentStepTitle,
+    isCurrentStepTitleEditable = true,
     isSaving,
     stepsCount,
     saveError,
@@ -44,6 +46,7 @@ export default function WorkflowControls(props: Props) {
   } = props
 
   const hasSteps = stepsCount > 0
+  const canEditCurrentStepTitle = hasSteps && isCurrentStepTitleEditable && !!onRenameCurrentStep
   const displayStepTitle = (currentStepTitle || '').trim() || 'Untitled Step'
   const [isEditingTitle, setIsEditingTitle] = React.useState(false)
   const [draftTitle, setDraftTitle] = React.useState(displayStepTitle)
@@ -55,8 +58,14 @@ export default function WorkflowControls(props: Props) {
     }
   }, [displayStepTitle, isEditingTitle])
 
+  React.useEffect(() => {
+    if (!canEditCurrentStepTitle && isEditingTitle) {
+      setIsEditingTitle(false)
+    }
+  }, [canEditCurrentStepTitle, isEditingTitle])
+
   const beginTitleEdit = () => {
-    if (!hasSteps || !onRenameCurrentStep) return
+    if (!canEditCurrentStepTitle) return
     setDraftTitle(displayStepTitle)
     setIsEditingTitle(true)
   }
@@ -80,10 +89,7 @@ export default function WorkflowControls(props: Props) {
     <div className="mb-1 grid grid-cols-[1fr_auto_1fr] items-center gap-4">
       <div />
       <div className="min-w-0 justify-self-center text-center">
-        <div className="flex min-w-0 flex-col items-center gap-1">
-          <span className="text-[10px] font-medium uppercase tracking-[0.18em]" style={{ color: 'var(--editor-text-muted)' }}>
-            Current step
-          </span>
+        <div className="flex min-w-0 flex-col items-center">
           {isEditingTitle ? (
             <input
               autoFocus
@@ -107,31 +113,27 @@ export default function WorkflowControls(props: Props) {
                   cancelTitleEdit()
                 }
               }}
-              className="w-[min(32rem,70vw)] rounded-xl px-4 py-2 text-center text-base font-medium outline-none transition-all"
+              className="w-[min(32rem,70vw)] bg-transparent px-0 py-0 text-center text-base font-medium outline-none"
               style={{
-                background: 'color-mix(in srgb, var(--editor-bg-elevated) 82%, transparent)',
-                border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 28%, var(--editor-border-hover))',
-                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 30px rgba(0, 0, 0, 0.18)',
                 color: 'var(--editor-text-primary)',
-                backdropFilter: 'blur(18px)',
-                WebkitBackdropFilter: 'blur(18px)',
+                border: 'none',
+                boxShadow: 'none',
               }}
             />
           ) : (
             <button
               type="button"
               onClick={beginTitleEdit}
-              disabled={!hasSteps || !onRenameCurrentStep}
-              title={hasSteps ? 'Click to rename this step' : undefined}
-              className="max-w-[32rem] truncate rounded-xl px-4 py-2 text-base font-medium transition-all"
+              disabled={!canEditCurrentStepTitle}
+              title={canEditCurrentStepTitle ? 'Click to rename this step' : undefined}
+              className="max-w-[32rem] truncate bg-transparent px-0 py-0 text-base font-medium transition-opacity"
               style={{
-                background: hasSteps ? 'color-mix(in srgb, var(--editor-bg-elevated) 76%, transparent)' : 'transparent',
-                border: hasSteps ? '1px solid color-mix(in srgb, var(--editor-accent-muted) 18%, var(--editor-border))' : '1px solid transparent',
-                boxShadow: hasSteps ? 'inset 0 1px 0 rgba(255, 255, 255, 0.05)' : 'none',
                 color: hasSteps ? 'var(--editor-text-primary)' : 'var(--editor-text-muted)',
-                cursor: hasSteps ? 'text' : 'default',
-                backdropFilter: hasSteps ? 'blur(16px)' : undefined,
-                WebkitBackdropFilter: hasSteps ? 'blur(16px)' : undefined,
+                cursor: canEditCurrentStepTitle ? 'text' : 'default',
+                border: 'none',
+                boxShadow: 'none',
+                background: 'transparent',
+                opacity: canEditCurrentStepTitle ? 1 : 0.9,
               }}
             >
               {displayStepTitle}

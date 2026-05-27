@@ -9,9 +9,9 @@ import { listMarketplaceTemplates } from '@/services/templateService'
 import type { Template } from '@/types/workflow'
 
 const HERO_TAGLINE_VARIANTS = [
-  'Run them with your team.',
-  'Publish them to discovery.',
-  'Earn every time they’re used.',
+  'Find the right one for any task.',
+  'Browse, recreate, and run in seconds.',
+  'Publish yours and earn every time it runs.',
 ]
 
 const resolvePreviewUrl = (value?: string | null): string => {
@@ -339,7 +339,7 @@ function NewHomePage() {
             className="text-4xl font-semibold leading-[0.95] tracking-[-0.045em] sm:text-5xl md:text-6xl lg:text-[4.4rem]"
             style={{ color: 'var(--editor-text-primary)', textWrap: 'balance' }}
           >
-            Build AI image and video workflows.
+            AI image and video workflows, built by creators.
             <span className="mt-3 block sm:mt-4">
               <span
                 className="inline-flex min-h-[1.2em] items-center justify-center rounded-full px-4 py-2 text-[0.72em] font-medium tracking-[-0.03em] transition-all duration-300"

@@ -113,7 +113,7 @@ export default function WorkflowControls(props: Props) {
                   cancelTitleEdit()
                 }
               }}
-              className="w-[min(50rem,82vw)] bg-transparent px-0 py-0 text-center text-base font-medium outline-none"
+              className="w-[min(60rem,82vw)] bg-transparent px-0 py-0 text-center text-base font-medium outline-none"
               style={{
                 color: 'var(--editor-text-primary)',
                 border: 'none',
@@ -126,7 +126,7 @@ export default function WorkflowControls(props: Props) {
               onClick={beginTitleEdit}
               disabled={!canEditCurrentStepTitle}
               title={canEditCurrentStepTitle ? 'Click to rename this step' : undefined}
-              className="max-w-[50rem] truncate bg-transparent px-0 py-0 text-base font-medium transition-opacity"
+              className="max-w-[60rem] truncate bg-transparent px-0 py-0 text-base font-medium transition-opacity"
               style={{
                 color: hasSteps ? 'var(--editor-text-primary)' : 'var(--editor-text-muted)',
                 cursor: canEditCurrentStepTitle ? 'text' : 'default',

@@ -149,16 +149,6 @@ const Header: React.FC<HeaderProps> = ({ onReset, centerContent }) => {
           >
             MidFlow
           </span>
-          <span
-            className="inline-flex items-center rounded-full px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-[0.12em]"
-            style={{
-              background: 'color-mix(in srgb, var(--editor-accent) 18%, transparent)',
-              color: 'var(--editor-accent)',
-              border: '1px solid color-mix(in srgb, var(--editor-accent) 28%, transparent)',
-            }}
-          >
-            Public Beta
-          </span>
         </Link>
       </div>
 

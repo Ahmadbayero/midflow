@@ -4,18 +4,26 @@ import React, { useEffect, useState, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Loader2, CheckCircle, XCircle } from 'lucide-react'
 import Header from '@/components/Header'
+import { CREDITS_PER_PACK } from '@/lib/billing/constants'
 
 function BillingSuccessContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading')
   const [message, setMessage] = useState<string>('Processing your payment...')
-  const [creditsInfo, setCreditsInfo] = useState<{ added: number; total: number | null }>({ added: 250, total: null })
+  const [creditsInfo, setCreditsInfo] = useState<{ added: number; total: number | null }>({ added: CREDITS_PER_PACK, total: null })
 
   useEffect(() => {
+    const provider = searchParams.get('provider') || (searchParams.get('payment_id') ? 'dodo' : 'paystack')
     const reference = searchParams.get('reference') || searchParams.get('trxref')
+    const paymentId = searchParams.get('payment_id')
+    const confirmTarget = paymentId
+      ? `provider=${encodeURIComponent(provider)}&payment_id=${encodeURIComponent(paymentId)}`
+      : reference
+        ? `provider=${encodeURIComponent(provider)}&reference=${encodeURIComponent(reference)}`
+        : ''
     
-    if (!reference) {
+    if (!confirmTarget) {
       setStatus('error')
       setMessage('Invalid payment reference. Please try again.')
       return
@@ -24,7 +32,7 @@ function BillingSuccessContent() {
     // Call the confirm API to verify payment and grant credits
     const confirmPayment = async () => {
       try {
-        const response = await fetch(`/api/billing/confirm?reference=${encodeURIComponent(reference)}`, {
+        const response = await fetch(`/api/billing/confirm?${confirmTarget}`, {
           method: 'GET',
           headers: {
             'Content-Type': 'application/json',
@@ -40,7 +48,7 @@ function BillingSuccessContent() {
           // Update credits info from response
           if (data.credits_added || data.new_total) {
             setCreditsInfo({
-              added: data.credits_added || 250,
+              added: data.credits_added || CREDITS_PER_PACK,
               total: data.new_total || null
             })
           }

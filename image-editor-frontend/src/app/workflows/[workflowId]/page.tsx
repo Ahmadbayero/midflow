@@ -4506,16 +4506,23 @@ export default function WorkflowPage() {
               ? `prompt:${String(promptIndex)}`
               : '';
           const sourceMediaId = typeof meta?.source_media_id === 'string' ? meta.source_media_id.trim() : '';
-          if (runId && position) {
-            return `exec:${runId}:${position}`;
-          }
-          if (runId && sourceMediaId) {
-            return `exec:${runId}:source:${sourceMediaId}`;
-          }
+          const initRef = typeof meta?.t2i_init_image_uri === 'string' ? normalizeMediaAssetRef(meta.t2i_init_image_uri) : '';
 
           const assetRef = normalizeMediaAssetRef((m as any)?.uri)
             || normalizeMediaAssetRef((m as any)?.serverFilePath)
             || normalizeMediaAssetRef((m as any)?.url);
+          const isStreaming = (m as any)?.metadata?.streaming === true;
+          const srcRef = initRef || sourceMediaId || assetRef || '';
+
+          if (isStreaming && assetRef) {
+            return `asset:${assetRef}`;
+          }
+          if (runId && position) {
+            return srcRef ? `exec:${runId}:${position}:src:${srcRef}` : `exec:${runId}:${position}`;
+          }
+          if (runId && sourceMediaId) {
+            return `exec:${runId}:source:${sourceMediaId}`;
+          }
           if (runId && assetRef) {
             return `exec:${runId}:asset:${assetRef}`;
           }
@@ -4574,6 +4581,7 @@ export default function WorkflowPage() {
               if (artMeta.t2i_prompt_index !== undefined) metadata.t2i_prompt_index = artMeta.t2i_prompt_index;
               if (typeof artMeta.t2i_prompt_at_generation === 'string') metadata.t2i_prompt_at_generation = artMeta.t2i_prompt_at_generation;
               if (typeof artMeta.source_media_id === 'string' && artMeta.source_media_id) metadata.source_media_id = artMeta.source_media_id;
+              if (typeof artMeta.t2i_init_image_uri === 'string' && artMeta.t2i_init_image_uri) metadata.t2i_init_image_uri = artMeta.t2i_init_image_uri;
 
               const streamMedia = {
                 id: mediaId,
@@ -4600,7 +4608,15 @@ export default function WorkflowPage() {
                   if (alreadyExists) return s;
                 }
 
-                return { ...s, media: [...existing, streamMedia] };
+                const merged = [...existing, streamMedia];
+                const dedupedByKey = new Map<string, any>();
+                for (const m of merged) {
+                  const k = buildRunScopedMediaDedupKey(m);
+                  if (!k) continue;
+                  if (!dedupedByKey.has(k)) dedupedByKey.set(k, m);
+                }
+                const deduped = Array.from(dedupedByKey.values());
+                return { ...s, media: deduped };
               });
               setWorkflowStoreSteps(updatedSteps);
             } catch (streamErr) {
@@ -4875,7 +4891,10 @@ export default function WorkflowPage() {
               });
             }
           });
-          const deduped = Array.from(dedupedByKey.values());
+          let deduped = Array.from(dedupedByKey.values());
+          if ((outputMedia || []).length > 0 && executionRunId) {
+            deduped = deduped.filter((m: any) => !(m?.metadata?.streaming === true && m?.metadata?.run_id === executionRunId));
+          }
           return { ...s, media: deduped } as Step;
         });
         const dlIdxAfterPlan = nextSteps.findIndex((s: Step) => s.component_type === 'download');

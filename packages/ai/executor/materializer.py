@@ -3975,7 +3975,17 @@ def execute_plan_v2_dag(
                     except Exception:
                         pass
 
-                elif is_t2i_tool and chain_prompts_enabled and not is_regen_t2i and isinstance(parent_iters, list) and len(parent_iters) > 1:
+                elif is_t2i_tool and chain_prompts_enabled and not is_regen_t2i and isinstance(parent_iters, list) and len(parent_iters) > 1 and (
+                    (lambda: (
+                        (lambda _sv: (
+                            (isinstance(_sv.get("blend_images"), bool) and _sv.get("blend_images"))
+                            or (
+                                isinstance(_sv.get("blend_images"), str)
+                                and _sv.get("blend_images").strip().lower() in {"true", "1", "yes", "on"}
+                            )
+                        ))( ( (run_ctx.get("step_input_values") or {}).get(str(run_ctx.get("step_id") or "")) or {} ) )
+                    ))()
+                ):
                     # Aggregated execution for chained text-to-image steps with
                     # multiple selected input images. We build a single
                     # text-to-image invocation where items[0] carries all

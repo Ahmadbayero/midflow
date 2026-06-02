@@ -136,7 +136,7 @@ export function StepCardDockPromptRow({
   return (
     <div className="flex w-full items-start gap-3">
       <div className="flex-1 min-w-0">
-        <div ref={dockPromptScrollRef} className={`flex w-max min-w-full gap-2.5 overflow-x-auto overflow-y-hidden scrollbar-hide pr-1 ${dockPromptOverflow ? '' : 'justify-center'}`}>
+        <div ref={dockPromptScrollRef} className={`flex w-full gap-2.5 overflow-x-auto overflow-y-hidden scrollbar-hide pr-1 ${dockPromptOverflow ? '' : 'justify-center'}`}>
           {dockPromptLines.map((line: string, idx: number) => {
             const isExcluded = excludedPromptLineIndexes ? excludedPromptLineIndexes.has(idx) : false;
             return (

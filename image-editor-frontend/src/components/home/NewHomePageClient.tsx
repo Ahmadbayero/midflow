@@ -405,7 +405,19 @@ function NewHomePage() {
 
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {isLoadingTemplates
-              ? null
+              ? Array.from({ length: 8 }).map((_, i) => (
+                  <div
+                    key={`discover-skeleton-${i}`}
+                    className="flex w-full flex-col overflow-hidden rounded-[6px]"
+                    style={{ background: 'transparent', border: '1px solid var(--editor-border)', boxShadow: '0 18px 48px rgba(0,0,0,0.18)', backdropFilter: 'blur(18px)' }}
+                  >
+                    <div className="aspect-video w-full animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                    <div className="flex flex-1 flex-col gap-2 px-4 py-4 sm:px-5">
+                      <div className="h-4 w-3/4 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 8%, transparent)' }} />
+                      <div className="h-3 w-1/3 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-text-muted) 40%, transparent)' }} />
+                    </div>
+                  </div>
+                ))
               : filteredTemplates.map((template, index) => (
                   <DiscoverFeedCard
                     key={`${template.marketplace_template_id || template.id}-feed-${index}`}
@@ -414,11 +426,6 @@ function NewHomePage() {
                   />
                 ))}
           </div>
-          {isLoadingTemplates && (
-            <div className="px-1 py-10 text-sm" style={{ color: 'var(--editor-text-muted)' }}>
-              Loading creator workflows...
-            </div>
-          )}
           {!isLoadingTemplates && filteredTemplates.length === 0 && (
             <div className="px-1 py-10 text-sm" style={{ color: 'var(--editor-text-muted)' }}>
               No creator workflows found.

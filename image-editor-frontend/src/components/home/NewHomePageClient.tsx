@@ -78,8 +78,8 @@ function DiscoverFeedCard({ template, priority = false }: { template: Template; 
       onBlur={() => setIsHovered(false)}
       className="group flex w-full flex-col overflow-hidden rounded-[6px] text-left transition-all duration-300 hover:-translate-y-1"
       style={{
-        background: 'color-mix(in srgb, var(--editor-bg-elevated) 86%, transparent)',
-        border: '1px solid color-mix(in srgb, white 6%, var(--editor-border))',
+        background: 'transparent',
+        border: '1px solid var(--editor-border)',
         boxShadow: '0 18px 48px rgba(0,0,0,0.18)',
         backdropFilter: 'blur(18px)',
       }}
@@ -345,8 +345,8 @@ function NewHomePage() {
                 className="inline-flex min-h-[1.2em] items-center justify-center rounded-full px-4 py-2 text-[0.72em] font-medium tracking-[-0.03em] transition-all duration-300"
                 style={{
                   color: 'color-mix(in srgb, var(--editor-text-primary) 96%, white 4%)',
-                  background: 'color-mix(in srgb, var(--editor-bg-elevated) 68%, transparent)',
-                  border: '1px solid color-mix(in srgb, white 7%, var(--editor-border))',
+                  background: 'transparent',
+                  // border: '1px solid color-mix(in srgb, white 7%, var(--editor-border))',
                   boxShadow: '0 18px 42px rgba(0,0,0,0.18)',
                   backdropFilter: 'blur(16px)',
                   opacity: heroTaglineVisible ? 1 : 0.28,

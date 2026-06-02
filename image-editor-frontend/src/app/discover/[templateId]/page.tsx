@@ -243,19 +243,98 @@ export default function DiscoverWorkflowPage() {
         </div> */}
 
         {loading ? (
-          <div className="flex items-center gap-3 rounded-xl p-6" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
-            <Loader2 className="h-5 w-5 animate-spin" />
-            <span>Loading creator workflow…</span>
+          <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
+            <section className="min-w-0">
+              {/* Preview skeleton */}
+              <div className="relative overflow-hidden rounded-2xl" style={{ border: '1px solid var(--editor-border)', background: 'transparent' }}>
+                <div className="aspect-video w-full animate-pulse rounded-2xl" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+              </div>
+
+              <div className="mt-5 space-y-4">
+                {/* Title and meta skeleton */}
+                <div>
+                  <div className="h-7 w-2/3 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                  <div className="mt-2 flex gap-3">
+                    <div className="h-4 w-24 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                    <div className="h-4 w-16 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                    <div className="h-4 w-20 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                  </div>
+                </div>
+
+                {/* Actions skeleton */}
+                <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="h-10 w-44 rounded-xl animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--editor-accent) 24%, var(--editor-border))' }} />
+                    <div className="h-10 w-52 rounded-xl animate-pulse" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }} />
+                  </div>
+                  <div className="mt-3 h-4 w-72 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                </div>
+
+                {/* What this workflow does skeleton */}
+                <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
+                  <div className="mb-2 h-3 w-40 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-text-muted) 40%, transparent)' }} />
+                  <div className="space-y-2">
+                    <div className="h-4 w-full rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 8%, transparent)' }} />
+                    <div className="h-4 w-5/6 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 8%, transparent)' }} />
+                    <div className="h-4 w-3/4 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 8%, transparent)' }} />
+                  </div>
+                </div>
+
+                {/* Workflow overview skeleton */}
+                <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
+                  <div className="mb-4 flex items-center justify-between">
+                    <div className="h-5 w-40 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                    <div className="h-3 w-16 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-text-muted) 40%, transparent)' }} />
+                  </div>
+                  <div className="space-y-3">
+                    {Array.from({ length: 5 }).map((_, i) => (
+                      <div key={i} className="rounded-xl p-4" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
+                        <div className="mb-2 flex items-center justify-between gap-3">
+                          <div className="h-4 w-48 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 8%, transparent)' }} />
+                          <div className="h-4 w-20 rounded-full animate-pulse" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }} />
+                        </div>
+                        <div className="h-3 w-5/6 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-text-muted) 40%, transparent)' }} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Sidebar skeleton */}
+            <aside className="min-w-0">
+              <div className="xl:sticky xl:top-24 rounded-2xl p-4" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <div className="h-5 w-40 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                  <div className="h-3 w-16 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-text-muted) 40%, transparent)' }} />
+                </div>
+                <div className="space-y-3">
+                  {Array.from({ length: 3 }).map((_, i) => (
+                    <div key={i} className="w-full text-left rounded-2xl p-2" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
+                      <div className="flex gap-3">
+                        <div className="w-[42%] shrink-0 overflow-hidden rounded-xl" style={{ border: '1px solid var(--editor-border)', background: 'transparent' }}>
+                          <div className="aspect-video w-full animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                        </div>
+                        <div className="min-w-0 flex-1 py-1">
+                          <div className="mb-1 h-4 w-3/4 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 8%, transparent)' }} />
+                          <div className="h-3 w-1/2 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-text-muted) 40%, transparent)' }} />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </aside>
           </div>
         ) : error && !data ? (
-          <div className="rounded-xl p-6" style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}>
+          <div className="rounded-xl p-6" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
             <h1 className="text-xl font-semibold mb-2">This creator workflow is unavailable</h1>
             <p style={{ color: 'var(--editor-text-muted)' }}>{error}</p>
           </div>
         ) : data ? (
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
             <section className="min-w-0">
-              <div className="relative overflow-hidden rounded-2xl" style={{ border: '1px solid var(--editor-border)', background: 'var(--editor-bg-secondary)' }}>
+              <div className="relative overflow-hidden rounded-2xl" style={{ border: '1px solid var(--editor-border)', background: 'transparent' }}>
                 {preview?.src ? (
                   preview.kind === 'video' ? (
                     <div
@@ -334,16 +413,16 @@ export default function DiscoverWorkflowPage() {
 
               <div className="mt-5 space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full px-3 py-1 text-[11px] uppercase tracking-[0.18em]" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-secondary)' }}>
+                  <span className="rounded-full px-3 py-1 text-[11px] uppercase tracking-[0.18em]" style={{ background: 'transparent', border: '1px solid var(--editor-border)', color: 'var(--editor-text-secondary)' }}>
                     Creator workflow
                   </span>
                   {data.category ? (
-                    <span className="rounded-full px-3 py-1 text-[11px] uppercase tracking-[0.18em]" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, var(--editor-bg-tertiary))', border: '1px solid color-mix(in srgb, var(--editor-accent) 20%, var(--editor-border))', color: 'var(--editor-text-primary)' }}>
+                    <span className="rounded-full px-3 py-1 text-[11px] uppercase tracking-[0.18em]" style={{ background: 'transparent', border: '1px solid var(--editor-border)', color: 'var(--editor-text-primary)' }}>
                       {data.category}
                     </span>
                   ) : null}
                   {preview?.kind === 'video' ? (
-                    <span className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] uppercase tracking-[0.18em]" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-secondary)' }}>
+                    <span className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] uppercase tracking-[0.18em]" style={{ background: 'transparent', border: '1px solid var(--editor-border)', color: 'var(--editor-text-secondary)' }}>
                       <PlayCircle className="h-3.5 w-3.5" /> Video preview
                     </span>
                   ) : null}
@@ -358,14 +437,14 @@ export default function DiscoverWorkflowPage() {
                   </div>
                 </div>
 
-                <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)' }}>
+                <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
                       onClick={() => { void handleRecreate() }}
                       disabled={recreating || isOwner || authLoading}
                       className="inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium disabled:opacity-60"
-                      style={{ background: 'color-mix(in srgb, var(--editor-accent) 16%, var(--editor-bg-secondary))', border: '1px solid color-mix(in srgb, var(--editor-accent) 28%, var(--editor-border))', color: 'var(--editor-text-primary)' }}
+                      style={{ background: 'transparent', border: '1px solid color-mix(in srgb, var(--editor-accent) 8%, var(--editor-border))', color: 'var(--editor-text-primary)' }}
                     >
                       {recreating ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -387,7 +466,7 @@ export default function DiscoverWorkflowPage() {
                         type="button"
                         onClick={() => router.push(`/workflows/${encodeURIComponent(String(data.source_workflow_id || ''))}`)}
                         className="inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium"
-                        style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-primary)' }}
+                        style={{ background: 'transparent', border: '1px solid var(--editor-border)', color: 'var(--editor-text-primary)' }}
                       >
                         Open original workflow
                       </button>
@@ -409,39 +488,34 @@ export default function DiscoverWorkflowPage() {
                   ) : null}
                 </div>
 
-                <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)' }}>
-                  <h2 className="text-base font-semibold">Description</h2>
-                  <p className="mt-3 text-sm leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--editor-text-muted)' }}>
-                    {data.description || 'Watch the preview, review the workflow, and recreate it in your own workspace when you are ready.'}
-                  </p>
-
-                  {requestText ? (
-                    <div className="mt-4 rounded-xl p-4" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
-                      <div className="mb-2 text-[11px] font-medium uppercase tracking-[0.18em]" style={{ color: 'var(--editor-text-muted)' }}>
-                        What this workflow does
-                      </div>
-                      <p className="text-sm whitespace-pre-wrap" style={{ color: 'var(--editor-text-secondary)' }}>
-                        {requestText}
-                      </p>
+                {requestText ? (
+                  <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
+                    <div className="mb-2 text-[11px] font-medium uppercase tracking-[0.18em]" style={{ color: 'var(--editor-text-muted)' }}>
+                      What this workflow does
                     </div>
-                  ) : null}
+                    <p className="text-sm whitespace-pre-wrap" style={{ color: 'var(--editor-text-secondary)' }}>
+                      {requestText}
+                    </p>
+                  </div>
+                ) : null}
 
-                  {Array.isArray(data.tags) && data.tags.length > 0 ? (
-                    <div className="mt-4 flex flex-wrap gap-2">
+                {Array.isArray(data.tags) && data.tags.length > 0 ? (
+                  <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
+                    <div className="flex flex-wrap gap-2">
                       {data.tags.map((tag) => (
                         <span
                           key={tag}
                           className="rounded-full px-3 py-1 text-xs"
-                          style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)', color: 'var(--editor-text-muted)' }}
+                          style={{ background: 'transparent', border: '1px solid var(--editor-border)', color: 'var(--editor-text-muted)' }}
                         >
                           #{tag}
                         </span>
                       ))}
                     </div>
-                  ) : null}
-                </div>
+                  </div>
+                ) : null}
 
-                <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)' }}>
+                <div className="rounded-2xl p-4 sm:p-5" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
                   <div className="mb-4 flex items-center justify-between">
                     <h2 className="text-base font-semibold">Workflow overview</h2>
                     <span className="text-xs" style={{ color: 'var(--editor-text-muted)' }}>
@@ -454,11 +528,11 @@ export default function DiscoverWorkflowPage() {
                       <div
                         key={String(step?.id || index)}
                         className="rounded-xl p-4"
-                        style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}
+                        style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}
                       >
                         <div className="mb-2 flex items-center justify-between gap-3">
                           <div className="text-sm font-medium">{step?.title || `Step ${index + 1}`}</div>
-                          <span className="rounded-full px-2 py-0.5 text-[11px] uppercase tracking-wide" style={{ background: 'var(--editor-bg-secondary)', color: 'var(--editor-text-muted)', border: '1px solid var(--editor-border)' }}>
+                          <span className="rounded-full px-2 py-0.5 text-[11px] uppercase tracking-wide" style={{ background: 'transparent', color: 'var(--editor-text-muted)', border: '1px solid var(--editor-border)' }}>
                             {String(step?.component_type || 'step').replace(/_/g, ' ')}
                           </span>
                         </div>
@@ -473,7 +547,7 @@ export default function DiscoverWorkflowPage() {
             </section>
 
             <aside className="min-w-0">
-              <div className="xl:sticky xl:top-24 rounded-2xl p-4" style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)' }}>
+              <div className="xl:sticky xl:top-24 rounded-2xl p-4" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <div>
                     <h2 className="text-base font-semibold">Suggested workflows</h2>
@@ -501,15 +575,15 @@ export default function DiscoverWorkflowPage() {
                           style={{ background: 'transparent', border: '1px solid transparent' }}
                         >
                           <div className="flex gap-3">
-                            <div className="w-[42%] shrink-0 overflow-hidden rounded-xl" style={{ border: '1px solid var(--editor-border)', background: 'var(--editor-bg-tertiary)' }}>
+                            <div className="relative w-[42%] aspect-video shrink-0 overflow-hidden" style={{ border: '1px solid var(--editor-border)', background: 'transparent' }}>
                               {relatedPreview ? (
                                 template.preview?.kind === 'video' ? (
-                                  <video src={String(relatedPreview)} className="w-full aspect-video object-cover" muted playsInline preload="metadata" />
+                                  <video src={String(relatedPreview)} className="h-full w-full object-cover" muted playsInline preload="metadata" />
                                 ) : (
-                                  <Image src={String(relatedPreview)} alt={template.title} width={640} height={360} unoptimized className="w-full aspect-video object-cover" />
+                                  <img src={String(relatedPreview)} alt={template.title} className="h-full w-full object-cover" loading="lazy" />
                                 )
                               ) : (
-                                <div className="flex aspect-video items-center justify-center text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>
+                                <div className="flex h-full w-full items-center justify-center text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>
                                   No preview
                                 </div>
                               )}
@@ -521,11 +595,7 @@ export default function DiscoverWorkflowPage() {
                               <div className="mt-1 text-xs" style={{ color: 'var(--editor-text-muted)' }}>
                                 {template.creator_display_name ? `By ${template.creator_display_name}` : 'Creator workflow'}
                               </div>
-                              {template.description ? (
-                                <p className="mt-1 text-xs leading-relaxed line-clamp-2" style={{ color: 'var(--editor-text-muted)' }}>
-                                  {template.description}
-                                </p>
-                              ) : null}
+                              {/* Hide description per request */}
                             </div>
                           </div>
                         </button>
@@ -533,7 +603,7 @@ export default function DiscoverWorkflowPage() {
                     })}
                   </div>
                 ) : (
-                  <div className="rounded-2xl px-4 py-10 text-center" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
+                  <div className="rounded-2xl px-4 py-10 text-center" style={{ background: 'transparent', border: '1px solid var(--editor-border)' }}>
                     <p className="text-sm font-medium" style={{ color: 'var(--editor-text-primary)' }}>
                       More related workflows are coming soon
                     </p>

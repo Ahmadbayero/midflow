@@ -594,7 +594,7 @@ export function SavedWorkflowsCard({
                     style={{
                       background: isPublished
                         ? 'color-mix(in srgb, var(--editor-bg-tertiary) 88%, transparent)'
-                        : 'var(--editor-accent-subtle)',
+                        : 'transparent',
                       color: isPublished ? 'var(--editor-text-primary)' : 'var(--editor-accent)',
                       border: `1px solid ${isPublished ? 'var(--editor-border)' : 'color-mix(in srgb, var(--editor-accent) 24%, var(--editor-border))'}`,
                     }}

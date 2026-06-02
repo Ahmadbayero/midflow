@@ -209,7 +209,7 @@ export default function DashboardBuyCreditsPage() {
               disabled={buyLoading}
               className="inline-flex items-center justify-center rounded-xl px-4 py-2.5 text-sm font-medium transition-colors"
               style={{
-                background: 'color-mix(in srgb, var(--editor-accent) 16%, var(--editor-bg-tertiary))',
+                background: 'transparent',
                 border: '1px solid color-mix(in srgb, var(--editor-accent) 24%, var(--editor-border))',
                 color: 'var(--editor-text-primary)',
               }}

@@ -200,7 +200,7 @@ Provider `atlascloud`
 - Every line must contain real text.
 - Trim whitespace around every line.
 - If you intend 3 prompts, the string must contain exactly 3 non-empty lines.
-- **Maximum of 5 prompts per step** — if more scenes are needed, prefer creating separate steps or use the most important 5.
+- **Maximum of 6 prompts per step** — if more scenes are needed, prefer creating separate steps or use the most important 6.
 
 ## Hard constraints
 
@@ -505,8 +505,8 @@ def _apply_image_prompt_preferences(step_configs: List[StepConfig], user_request
         if not lines:
             continue
 
-        # Enforce maximum 5 prompts per step
-        MAX_PROMPTS = 5
+        # Enforce maximum 6 prompts per step
+        MAX_PROMPTS = 6
         if len(lines) > MAX_PROMPTS:
             lines = lines[:MAX_PROMPTS]
 

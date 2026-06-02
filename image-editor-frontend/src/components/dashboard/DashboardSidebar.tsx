@@ -77,7 +77,7 @@ export default function DashboardSidebar() {
                 className="group block rounded-xl px-3 py-3 transition-all duration-200"
                 style={{
                   background: active
-                    ? 'color-mix(in srgb, var(--editor-accent) 10%, var(--editor-bg-tertiary))'
+                    ? 'transparent'
                     : 'transparent',
                   border: active
                     ? '1px solid color-mix(in srgb, var(--editor-accent) 28%, var(--editor-border))'
@@ -90,7 +90,7 @@ export default function DashboardSidebar() {
                     style={{
                       background: active
                         ? 'color-mix(in srgb, var(--editor-accent) 12%, var(--editor-bg-elevated))'
-                        : 'color-mix(in srgb, var(--editor-bg-tertiary) 92%, transparent)',
+                        : 'transparent',
                       border: active
                         ? '1px solid color-mix(in srgb, var(--editor-accent) 22%, var(--editor-border))'
                         : '1px solid var(--editor-border)',

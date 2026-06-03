@@ -49,6 +49,7 @@ from ai.agents.validation_agent import validate_workflow_execution
 from shared.models.workflow_spec import WorkflowSpec
 from ai.agents.video_clone_analyzer import _probe_video_duration_seconds
 from ai.agents.workflow_spec_compiler import build_plan_v2_from_spec as build_plan_v2_from_workflow_spec
+from ai.utils.tts_provider import is_tts_tool_available
 
 from ..config import RATE_LIMIT_GLOBAL
 from ..limiter import limiter
@@ -76,6 +77,7 @@ MVP_ALLOWED_TOOLS = {
     "voice.gen.voice_clone",
     "voice.gen.video_clone_analyze",
 }
+MVP_ALLOWED_TOOLS = {name for name in MVP_ALLOWED_TOOLS if is_tts_tool_available(name)}
 
 def _validate_mvp_plan(pv2: PlanV2) -> Tuple[bool, Optional[str]]:
     try:

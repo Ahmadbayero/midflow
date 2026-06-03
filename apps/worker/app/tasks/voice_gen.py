@@ -11,6 +11,7 @@ import requests
 
 from app.celery_app import celery_app
 from ai.utils.image_loader import resolve_supabase_url, ensure_local_path
+from ai.utils.tts_provider import get_active_tts_provider_name, replicate_text_to_speech, tts_supports_voice_change, tts_supports_voice_clone
 
 
 logger = logging.getLogger(__name__)
@@ -114,6 +115,7 @@ def voice_gen_text_to_speech_task(
     """
     try:
         from ai.utils.elevenlabs import text_to_speech as _tts
+        tts_provider = get_active_tts_provider_name(model_id)
 
         # -----------------------------
         # Model selection (v3 alpha vs default)
@@ -155,8 +157,9 @@ def voice_gen_text_to_speech_task(
         effective_model_id = os.getenv("ELEVENLABS_V3_MODEL_ID", "eleven_v3") if use_v3 else base_model_id
 
         logger.info(
-            "[tasks.voice_gen_text_to_speech] using model_id=%s (tags_present=%s, requested=%s)",
-            effective_model_id,
+            "[tasks.voice_gen_text_to_speech] provider=%s model_id=%s (tags_present=%s, requested=%s)",
+            tts_provider,
+            effective_model_id if tts_provider == "elevenlabs" else (model_id or ""),
             use_v3,
             base_model_id,
         )
@@ -175,13 +178,21 @@ def voice_gen_text_to_speech_task(
             if out_dir and not os.path.exists(out_dir):
                 os.makedirs(out_dir, exist_ok=True)
 
-            audio_bytes = _tts(
-                voice_id=voice_id,
-                text=current_text,
-                model_id=effective_model_id,
-                output_format=output_format,
-                voice_settings=voice_settings,
-            )
+            if tts_provider == "replicate":
+                audio_bytes = replicate_text_to_speech(
+                    model_id=model_id,
+                    text=current_text,
+                    voice_id=voice_id,
+                    voice_settings=voice_settings,
+                )
+            else:
+                audio_bytes = _tts(
+                    voice_id=voice_id,
+                    text=current_text,
+                    model_id=effective_model_id,
+                    output_format=output_format,
+                    voice_settings=voice_settings,
+                )
             with open(out_path, "wb") as f:
                 f.write(audio_bytes)
 
@@ -233,6 +244,8 @@ def voice_gen_speech_to_speech_task(
     API, saves the results, and uploads them to Supabase when configured.
     """
     try:
+        if not tts_supports_voice_change():
+            raise RuntimeError("Voice changing is unavailable for the active TTS provider")
         from ai.utils.elevenlabs import speech_to_speech_convert as _sts, list_models as _list_models
 
         if not isinstance(items, list) or not items:
@@ -372,6 +385,8 @@ def voice_gen_voice_clone_task(
     from ElevenLabs (including the new voice_id) in the "result" field.
     """
     try:
+        if not tts_supports_voice_clone():
+            raise RuntimeError("Voice cloning is unavailable for the active TTS provider")
         from ai.utils.elevenlabs import create_voice_clone
 
         if not isinstance(audio_uri, str) or not audio_uri:

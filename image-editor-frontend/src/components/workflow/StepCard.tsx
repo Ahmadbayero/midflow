@@ -4,8 +4,9 @@ import { Step } from '../../types/workflow';
 import { UploadedMediaFile } from '../../types/media'; // Assuming path to UploadedMediaFile
 import { useInpaint } from '../../hooks/useInpaint';
 import { useWorkflowStore } from '../../stores/workflowStore';
-import { listElevenVoices, type ElevenVoice } from '../../services/workflowService';
+import { listTtsVoices, type ElevenVoice } from '../../services/workflowService';
 import { getEditorCtaLabel, normalizeStepDescription, normalizeStepTitle } from '@/lib/workflowStepPresentation';
+import { getTtsProviderCapabilities, getTtsVoiceCatalogKind } from '@/lib/tts/provider';
 import { StepCardRichSelect as RichSelect, type RichSelectGroup, type RichSelectOption } from './StepCardRichSelect';
 import { StepCardDock } from './StepCardDock';
 import { StepCardUpload } from './StepCardUpload';
@@ -145,46 +146,32 @@ function planVideoStyleExecutionClient(
 }
 
 const ELEVEN_V3_VOICE_META: Record<string, { label: string }> = {
-  // Ellen - Serious, Direct and Confident
-  'BIvP0GN1cAtSRTxNHnWS': {
-    label: 'Ellen – Serious, Direct and Confident (Eleven v3)',
-  },
-  // Jane - Professional Audiobook Reader
-  'RILOU7YmBhvwJGDGjNmP': {
-    label: 'Jane – Professional Audiobook Reader (Eleven v3)',
-  },
-  // Hope - upbeat and clear
-  'tnSpp4vdxKPjI9w0GnoV': {
-    label: 'Hope – Upbeat and Clear (Eleven v3)',
-  },
-  // Austin - Deep, Raspy and Authentic
-  'Bj9UqZbhQsanLzgalpEG': {
-    label: 'Austin – Deep, Raspy and Authentic (Eleven v3)',
-  },
-  // Blonde
-  'exsUS4vynmxd379XN4yO': {
-    label: 'Blondie – Eleven v3 voice',
-  },
-  // Priyanka - Calm, Neutral and Relaxed
-  'BpjGufoPiobT79j2vtj4': {
-    label: 'Priyanka – Calm, Neutral and Relaxed (Eleven v3)',
-  },
-  // Adeline - Feminine and Conversation
-  '5l5f8iK3YPeGga21rQIX': {
-    label: 'Adeline – Feminine and Conversational (Eleven v3)',
-  },
-  // Sam - support agent
-  'scOwDtmlUjD3prqpp97I': {
-    label: 'Sam – Support Agent (Eleven v3)',
-  },
-  // British Football anouncer
-  'gU0LNdkMOQCOrPrwtbee': {
-    label: 'British Football Announcer (Eleven v3)',
-  },
-  // Nathan Fence - v3 Agent Audiobook and Radio Host
-  'x70vRnQBMBu4FAYhjJbO': {
-    label: 'Nathan Fence – Agent Audiobook and Radio Host (Eleven v3)',
-  },
+  '21m00Tcm4TlvDq8ikWAM': { label: 'Rachel – Conversational (Eleven v3)' },
+  '29vD33N1CtxCmqQRPOHJ': { label: 'Drew – News Anchor (Eleven v3)' },
+  '2EiwWnXF2V4jndOJ75FP': { label: 'Clyde – Video Game (Eleven v3)' },
+  '5Q0t7uMc9ZUB5b96409y': { label: 'Paul – Reading (Eleven v3)' },
+  '9F4KAnw3Yv9f97902467': { label: 'Aria – Expressive (Eleven v3)' },
+  'AZnzlk1XvdvUeBnXmlld': { label: 'Domi – Conversational (Eleven v3)' },
+  'CYw3kZ02Hs0563khs1Fj': { label: 'Dave – Conversational (Eleven v3)' },
+  'CwhThb5708g6Sg097M8a': { label: 'Roger – Deep Male (Eleven v3)' },
+  'D38z5qC7E9q3498897p2': { label: 'Fin – Video Game (Eleven v3)' },
+  'EXAVITQu4vr4xnSDxMaL': { label: 'Sarah – Expressive (Eleven v3)' },
+  'GBv7mTt0atIp3u8bY699': { label: 'James – Deep Male (Eleven v3)' },
+  'RILOU7YmBhvwJGDGjNmP': { label: 'Jane – Professional Audiobook Reader (Eleven v3)' },
+  'Juniper': { label: 'Juniper – Expressive (Eleven v3)' },
+  'Arabella': { label: 'Arabella – Expressive (Eleven v3)' },
+  'tnSpp4vdxKPjI9w0GnoV': { label: 'Hope – Upbeat and Clear (Eleven v3)' },
+  'Bradford': { label: 'Bradford – Expressive (Eleven v3)' },
+  'Reginald': { label: 'Reginald – Expressive (Eleven v3)' },
+  'Gaming': { label: 'Gaming – Energetic (Eleven v3)' },
+  'Bj9UqZbhQsanLzgalpEG': { label: 'Austin – Deep, Raspy and Authentic (Eleven v3)' },
+  'Kuon': { label: 'Kuon – Expressive (Eleven v3)' },
+  'exsUS4vynmxd379XN4yO': { label: 'Blondie – Eleven v3' },
+  'BpjGufoPiobT79j2vtj4': { label: 'Priyanka – Calm, Neutral and Relaxed (Eleven v3)' },
+  'Alexandra': { label: 'Alexandra – Expressive (Eleven v3)' },
+  'Monika': { label: 'Monika – Expressive (Eleven v3)' },
+  'Mark': { label: 'Mark – Expressive (Eleven v3)' },
+  'Grimblewood': { label: 'Grimblewood – Expressive (Eleven v3)' },
 };
 
 const ELEVEN_V3_VOICE_IDS = new Set<string>(Object.keys(ELEVEN_V3_VOICE_META));
@@ -1294,6 +1281,9 @@ export function StepCard({
   const [voiceAssets, setVoiceAssets] = useState<ElevenVoice[]>([]);
   const [isLoadingVoices, setIsLoadingVoices] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const ttsSupportsVoiceChange = getTtsProviderCapabilities().supportsVoiceChange;
+  const ttsModelId = String(inputValues['model_id'] || '');
+  const ttsVoiceCatalogKind = getTtsVoiceCatalogKind(ttsModelId);
 
   const ensureV3VoicesPresent = (voices: ElevenVoice[]): ElevenVoice[] => {
     try {
@@ -1333,6 +1323,17 @@ export function StepCard({
     return v.name || v.voice_id;
   };
   const voiceDropdownGroups = useMemo(() => {
+    if (ttsVoiceCatalogKind !== 'eleven_v3') {
+      if ((voiceAssets || []).length === 0) return [];
+      return [{
+        key: 'voices',
+        label: 'Voices',
+        items: (voiceAssets || []).map((voice) => ({
+          value: String(voice.voice_id || ''),
+          label: renderVoiceOptionLabel(voice),
+        })),
+      }];
+    }
     const groups: RichSelectGroup[] = [];
     if (v3Voices.length > 0) {
       groups.push({
@@ -1355,7 +1356,7 @@ export function StepCard({
       });
     }
     return groups;
-  }, [nonV3Voices, v3Voices]);
+  }, [nonV3Voices, ttsVoiceCatalogKind, v3Voices, voiceAssets]);
 
   const aspectRatioDropdownOptions = useMemo(() => {
     return aspectRatioOptions.map((option) => ({
@@ -1397,9 +1398,9 @@ export function StepCard({
       setIsLoadingVoices(true);
       setVoiceError(null);
       try {
-        const voices = await listElevenVoices();
+        const voices = await listTtsVoices(ttsModelId);
         if (!cancelled) {
-          const enriched = ensureV3VoicesPresent(voices || []);
+          const enriched = ttsVoiceCatalogKind === 'eleven_v3' ? ensureV3VoicesPresent(voices || []) : (voices || []);
           setVoiceAssets(enriched);
         }
       } catch (e: any) {
@@ -1416,7 +1417,7 @@ export function StepCard({
     return () => {
       cancelled = true;
     };
-  }, [isTtsStep]);
+  }, [isTtsStep, ttsModelId, ttsVoiceCatalogKind]);
 
   // Keep helper for upstream features; avoid title/ID heuristics
   const _getAllowedMediaIdsForStep = useMemo(() => {
@@ -1756,6 +1757,7 @@ export function StepCard({
           isActionLoading={isActionLoading}
           executionStatus={executionStatus}
           isTtsStep={isTtsStep}
+          ttsSupportsVoiceChange={ttsSupportsVoiceChange}
           inputMediaForStep={inputMediaForStep}
           excludedInputMediaIds={excludedInputMediaIds}
           onToggleInputMediaExclusion={onToggleInputMediaExclusion}
@@ -1947,6 +1949,7 @@ export function StepCard({
         resolveMediaUrl={resolveMediaUrl}
         preferredMediaSrc={preferredMediaSrc}
         isTtsStep={isTtsStep}
+        ttsSupportsVoiceChange={ttsSupportsVoiceChange}
         isVideoLipsyncStep={isVideoLipsyncStep}
         isAutoCaptionStep={isAutoCaptionStep}
         isAnalysisStep={isAnalysisStep}

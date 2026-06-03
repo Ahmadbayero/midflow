@@ -13,6 +13,7 @@ from shared.models.plan_v2 import (
     Budgets,
 )
 from shared.models.workflow_spec import WorkflowSpec, WorkflowStepSpec, WorkflowToolConfig
+from ai.utils.tts_provider import get_default_tts_model_id
 from .compiler_image_cases import (
     build_case_2_style_only,
     build_case_7b_generate_and_blend,
@@ -1152,7 +1153,7 @@ def build_plan_v2_from_spec(spec: WorkflowSpec, *, dataset_key: str = "dataset.a
             )
             tts_params: Dict[str, Any] = dict(tts_cfg.params or {})
             tts_params.setdefault("voice_id", "")
-            tts_params.setdefault("model_id", "eleven_v3")
+            tts_params.setdefault("model_id", get_default_tts_model_id())
             if tts_cfg.name != "voice.gen.speech_to_speech":
                 tts_params.setdefault("text", f"${{step.{tts_step.id}.text}}")
 

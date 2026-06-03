@@ -245,6 +245,18 @@ def add_credits(sub: str, amount: int) -> Tuple[int, int]:
     return get_counters(sub)
 
 
+def add_credits_once(sub: str, amount: int, source_key: str) -> Tuple[int, int, bool]:
+    normalized_source_key = str(source_key or "").strip()
+    if not normalized_source_key:
+        raise ValueError("source_key is required")
+    claim_key = f"credits_grant:{normalized_source_key}"
+    if _setnx(claim_key, sub):
+        credits, uploads = add_credits(sub, amount)
+        return credits, uploads, True
+    credits, uploads = get_counters(sub)
+    return credits, uploads, False
+
+
 def publish_event(run_id: str, event: Dict[str, Any]) -> None:
     """Publish an orchestration event to a Redis list so both API and worker
     processes can write events that the SSE endpoint will pick up.

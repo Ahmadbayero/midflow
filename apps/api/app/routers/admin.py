@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from ..config import ADMIN_API_SECRET, FREE_PLAN_CREDITS, RATE_LIMIT_GLOBAL
 from ..limiter import limiter
-from ..redis_client import reset_counters, get_counters, add_credits
+from ..redis_client import reset_counters, get_counters, add_credits, add_credits_once
 from ..db import db_enabled, db_select_where
 from ..auth import get_bearer_token
 from ..routers.auth import verify_any_token
@@ -26,6 +26,12 @@ class ResetCountersRequest(BaseModel):
 class AddCreditsRequest(BaseModel):
     sub: str
     credits: int
+
+
+class AddCreditsIdempotentRequest(BaseModel):
+    sub: str
+    credits: int
+    source_key: str
 
 
 class ProfitBlocksRequest(BaseModel):
@@ -156,6 +162,27 @@ def admin_add_credits(request: Request, payload: AddCreditsRequest, x_admin_secr
         "credits": credits,
         "uploads": uploads,
         "added": payload.credits,
+    }
+
+
+@router.post("/add-credits-idempotent")
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def admin_add_credits_idempotent(request: Request, payload: AddCreditsIdempotentRequest, x_admin_secret: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _require_admin(x_admin_secret)
+
+    if payload.credits <= 0:
+        raise HTTPException(status_code=400, detail="Credits must be positive")
+    if not str(payload.source_key or "").strip():
+        raise HTTPException(status_code=400, detail="source_key is required")
+
+    credits, uploads, applied = add_credits_once(payload.sub, payload.credits, payload.source_key)
+    return {
+        "sub": payload.sub,
+        "credits": credits,
+        "uploads": uploads,
+        "added": payload.credits if applied else 0,
+        "already_processed": not applied,
+        "source_key": payload.source_key,
     }
 
 

@@ -14,6 +14,7 @@ import json
 import os
 import logging
 from typing import List, Optional, Dict, Any
+from ai.utils.tts_provider import get_default_tts_model_id
 
 logger = logging.getLogger(__name__)
 
@@ -2021,7 +2022,7 @@ def build_steps_from_configs(
             # Script/text comes from the arranger prompt or the original user_request.
             required_parameters = [
                 {"key": "voice_id", "label": "Voice ID", "default_value": str(config.get("voice_id") or "")},
-                {"key": "model_id", "label": "Model ID", "default_value": str(config.get("model_id") or "eleven_v3")},
+                {"key": "model_id", "label": "Model ID", "default_value": str(config.get("model_id") or get_default_tts_model_id())},
                 {"key": "text", "label": "Script", "default_value": step_prompt},
             ]
             required_parameters, step_advanced_defaults = _apply_parameter_defaults(required_parameters, config, step_id)

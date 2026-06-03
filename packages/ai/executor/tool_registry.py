@@ -12,6 +12,7 @@ from shared.models.toolspec import (
     array_param,
     object_param,
 )
+from ai.utils.tts_provider import is_tts_tool_available
 
 
 class ToolRegistry:
@@ -24,10 +25,15 @@ class ToolRegistry:
         self._specs[spec.name] = spec
 
     def get(self, name: str) -> ToolSpec | None:
-        return self._specs.get(name)
+        spec = self._specs.get(name)
+        if spec is None:
+            return None
+        if not is_tts_tool_available(name):
+            return None
+        return spec
 
     def list(self) -> List[ToolSpec]:
-        return list(self._specs.values())
+        return [spec for name, spec in self._specs.items() if is_tts_tool_available(name)]
 
 
 _registry = ToolRegistry()

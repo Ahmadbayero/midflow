@@ -1,6 +1,7 @@
 import { compileWorkflowSpec, generateWorkflow, saveWorkflow, updateWorkflow } from '@/services/workflowService'
 import { getTemplate } from '@/services/templateService'
 import { getCanonicalStepDescription, getCanonicalStepTitle } from '@/lib/workflowStepPresentation'
+import { getDefaultTtsModelId } from '@/lib/tts/provider'
 import type { SavedWorkflow } from '@/services/workflowService'
 import type { Step, TemplateVariation, TemplateVariationOverrides } from '@/types/workflow'
 import type { WorkflowSpecPayload, WorkflowStepSpecPayload, WorkflowStepKind } from '@/services/workflowService'
@@ -297,7 +298,7 @@ function buildStep(kind: ManualStepKind, id: string, existingSteps: Step[], next
       media_type: 'audio',
       required_parameters: [
         { key: 'voice_id', label: 'Voice ID', default_value: '' },
-        { key: 'model_id', label: 'Model ID', default_value: 'eleven_v3' },
+        { key: 'model_id', label: 'Model ID', default_value: getDefaultTtsModelId() },
         { key: 'text', label: 'Script', default_value: '' },
       ],
       origin: 'manual',

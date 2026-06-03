@@ -1,4 +1,5 @@
 import type { Step } from '@/types/workflow'
+import { getActiveTtsProviderName, getDefaultTtsModelId } from '@/lib/tts/provider'
 
 export type WorkflowDisplayStepKind =
   | 'upload'
@@ -146,7 +147,7 @@ const DEFAULT_REQUIRED_PARAMETERS: Partial<Record<WorkflowDisplayStepKind, Array
   ],
   tts: [
     { key: 'voice_id', label: 'Voice ID', default_value: '' },
-    { key: 'model_id', label: 'Model ID', default_value: 'eleven_v3' },
+    { key: 'model_id', label: 'Model ID', default_value: getDefaultTtsModelId() },
     { key: 'text', label: 'Script', default_value: '' },
   ],
 }
@@ -209,6 +210,19 @@ function normalizeRequiredParameters(step?: Partial<Step> | null): Step['require
           : fallback.default_value,
     }
   })
+
+  if (kind === 'tts' && getActiveTtsProviderName() === 'replicate') {
+    const modelIndex = merged.findIndex((param) => String(param?.key || '').trim().toLowerCase() === 'model_id')
+    if (modelIndex !== -1) {
+      const currentValue = String(merged[modelIndex]?.default_value || '').trim().toLowerCase()
+      if (currentValue.startsWith('eleven_') && !currentValue.includes('/')) {
+        merged[modelIndex] = {
+          ...merged[modelIndex],
+          default_value: getDefaultTtsModelId(),
+        }
+      }
+    }
+  }
 
   return merged
 }

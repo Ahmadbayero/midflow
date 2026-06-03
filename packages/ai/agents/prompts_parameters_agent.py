@@ -17,10 +17,12 @@ import os
 import logging
 import re
 from typing import Any, Dict, List, Optional
+from ai.utils.tts_provider import get_default_tts_model_id
 
 logger = logging.getLogger(__name__)
 
 StepConfig = Dict[str, Any]
+DEFAULT_TTS_MODEL_ID = get_default_tts_model_id()
 
 # ---------------------------------------------------------------------------
 # System prompt – tells the LLM about available models, params, and rules
@@ -47,7 +49,7 @@ For creative steps (`generate`, `style`, `blend`, `video_generate`, `video_style
 For `tts`:
 - `prompt` = the spoken script
 - `voice_id`
-- `model_id` = `eleven_v3`
+- `model_id` = `__DEFAULT_TTS_MODEL_ID__`
 
 For `upload`:
 - `description`
@@ -149,6 +151,8 @@ Provider `atlascloud`
 ### TTS and captioning
 - `eleven_v3`
 - `eleven_multilingual_v2`
+- `elevenlabs/v3`
+- `qwen/qwen3-tts`
 - `shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504`
 
 ## Model-selection guidance
@@ -189,7 +193,7 @@ Provider `atlascloud`
 - Only keep multiple scenes inside one image prompt when the user explicitly asks for a multi-panel or multi-scene composition such as a collage, grid, diptych, triptych, split-screen, storyboard, contact sheet, or similar layout.
 - For `video_style`, describe motion, camera movement, pacing, and shot energy.
 - For `tts`, write natural narration that can actually be spoken.
-- Default `tts` to `model_id: "eleven_v3"` so expressive audio tags like `[giggles]`, `[laughs hard]`, and similar performance cues can be used when they improve the read.
+- Default `tts` to `model_id: "__DEFAULT_TTS_MODEL_ID__"`.
 
 ## Multi-line prompt rules (CRITICAL)
 
@@ -300,6 +304,7 @@ def _call_llm_for_enrichment(user_message: str, model: Optional[str] = None) -> 
         resolved_models["pydantic"],
         resolved_models["openrouter"],
     )
+    resolved_system_prompt = PROMPT_PARAMS_SYSTEM_PROMPT.replace("__DEFAULT_TTS_MODEL_ID__", DEFAULT_TTS_MODEL_ID)
 
     # Try pydantic-ai first
     try:
@@ -308,7 +313,7 @@ def _call_llm_for_enrichment(user_message: str, model: Optional[str] = None) -> 
         model_name = resolved_models["pydantic"]
         agent = Agent(
             model=model_name,
-            system_prompt=PROMPT_PARAMS_SYSTEM_PROMPT,
+            system_prompt=resolved_system_prompt,
         )
 
         import asyncio
@@ -334,7 +339,7 @@ def _call_llm_for_enrichment(user_message: str, model: Optional[str] = None) -> 
             json={
                 "model": resolved_models["openrouter"],
                 "messages": [
-                    {"role": "system", "content": PROMPT_PARAMS_SYSTEM_PROMPT},
+                    {"role": "system", "content": resolved_system_prompt},
                     {"role": "user", "content": user_message},
                 ],
                 "temperature": 0.2,

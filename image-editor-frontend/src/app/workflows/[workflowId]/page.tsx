@@ -45,6 +45,7 @@ import { resetAppState } from '@/utils/stateReset';
 import { classifyWorkflowCaseFromSteps } from '@/utils/workflowCaseClassifier';
 import PublishWorkflowDialog from '@/components/workflow/PublishWorkflowDialog';
 import { collectWorkflowPreviewCandidates, MAX_MARKETPLACE_PREVIEWS, pickDefaultWorkflowPreviewCandidate, toWorkflowPublishPreview } from '@/lib/workflowPreview';
+import { getDefaultTtsModelId, getTtsProviderCapabilities } from '@/lib/tts/provider';
 
 const WORKFLOW_PREVIEW_CACHE_KEY = 'workflowPreviewCache.v1';
 
@@ -53,6 +54,7 @@ export default function WorkflowPage() {
   const params = useParams();
   const workflowIdFromUrl = params ? (Array.isArray(params.workflowId) ? params.workflowId[0] : params.workflowId) : null;
   const { isAnonymous } = useAuth();
+  const ttsProviderCapabilities = getTtsProviderCapabilities();
 
   const {
     workflowId,
@@ -2155,7 +2157,7 @@ export default function WorkflowPage() {
         media_type: 'audio',
         required_parameters: [
           { key: 'voice_id', label: 'Voice ID', default_value: '' },
-          { key: 'model_id', label: 'Model ID', default_value: 'eleven_v3' },
+          { key: 'model_id', label: 'Model ID', default_value: getDefaultTtsModelId() },
           { key: 'text', label: 'Script', default_value: '' },
         ],
         origin: 'manual',
@@ -2750,7 +2752,7 @@ export default function WorkflowPage() {
       if (kind === 'tts') {
         const storeState = useWorkflowStore.getState() as any;
         const inputsForStep = (storeState.stepInputValues || {})[step.id] || {};
-        const isVoiceChange = inputsForStep['voice_change_mode'] === 'true';
+        const isVoiceChange = ttsProviderCapabilities.supportsVoiceChange && inputsForStep['voice_change_mode'] === 'true';
 
         specSteps.push({
           id: step.id,
@@ -3705,8 +3707,7 @@ export default function WorkflowPage() {
         const blendEnabled = blendEnabledRaw === 'true' || blendEnabledRaw === true;
         const isBlendModeStep = step && step.component_type === 'button_action' && blendEnabled;
 
-        // Detect voice change mode
-        const isVoiceChange = inputsForStep['voice_change_mode'] === 'true';
+        const isVoiceChange = ttsProviderCapabilities.supportsVoiceChange && inputsForStep['voice_change_mode'] === 'true';
 
         const titleLower = step && typeof (step as any).title === 'string'
           ? (step as any).title.toLowerCase()

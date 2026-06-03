@@ -16,6 +16,7 @@ from ..db import db_enabled, db_insert, db_select_where, now_iso
 from ..redis_client import ensure_defaults, get_credits, consume_credits
 from ai.executor.orchestrator import call_tool
 from ai.utils.elevenlabs import list_voices as eleven_list_voices
+from ai.utils.tts_provider import get_active_tts_provider_name, list_tts_voices, tts_supports_voice_clone
 
 
 router = APIRouter(prefix="/v1/assets", tags=["assets"])
@@ -53,6 +54,55 @@ def list_voice_assets(request: Request, authorization: Optional[str] = Header(de
         except Exception:
             rows = []
     return {"voices": rows or []}
+
+
+@router.get("/tts/voices")
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def list_provider_tts_voices(request: Request, model_id: Optional[str] = None, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    token = get_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+
+    claims = verify_any_token(token)
+    sub: Optional[str] = claims.get("sub") or None
+    if not sub:
+        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+
+    provider = get_active_tts_provider_name(model_id)
+    if provider == "replicate":
+        return {"provider": provider, "voices": list_tts_voices(model_id)}
+
+    try:
+        payload = eleven_list_voices()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to list ElevenLabs voices: {e}")
+
+    voices: List[Dict[str, Any]] = []
+    if isinstance(payload, dict):
+        raw_voices = payload.get("voices") or []
+        if isinstance(raw_voices, list):
+            for v in raw_voices:
+                if not isinstance(v, dict):
+                    continue
+                voice_id = v.get("voice_id") or v.get("id")
+                name = v.get("name")
+                if not isinstance(voice_id, str) or not voice_id:
+                    continue
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                voices.append(
+                    {
+                        "id": voice_id,
+                        "voice_id": voice_id,
+                        "name": name,
+                        "category": v.get("category"),
+                        "description": v.get("description"),
+                        "labels": v.get("labels"),
+                        "preview_url": v.get("preview_url"),
+                    }
+                )
+
+    return {"provider": provider, "voices": voices}
 
 
 @router.get("/elevenlabs/voices")
@@ -137,6 +187,9 @@ async def clone_voice_asset(
     sub: Optional[str] = claims.get("sub") or None
     if not sub:
         raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+
+    if not tts_supports_voice_clone():
+        raise HTTPException(status_code=400, detail="Voice cloning is unavailable for the active TTS provider")
 
     # Credits: charge a fixed amount per clone (5 credits)
     try:

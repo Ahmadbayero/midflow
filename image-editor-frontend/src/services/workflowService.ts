@@ -64,9 +64,10 @@ export async function queueVideoCloneAnalysis(
   }
 }
 
-export async function listElevenVoices(): Promise<ElevenVoice[]> {
+export async function listTtsVoices(modelId?: string): Promise<ElevenVoice[]> {
   const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-  const resp = await authFetch(`${API_BASE}/v1/assets/elevenlabs/voices`, {
+  const query = modelId && modelId.trim() ? `?model_id=${encodeURIComponent(modelId.trim())}` : '';
+  const resp = await authFetch(`${API_BASE}/v1/assets/tts/voices${query}`, {
     method: 'GET',
   });
   const text = await resp.text();
@@ -84,6 +85,8 @@ export async function listElevenVoices(): Promise<ElevenVoice[]> {
     return [];
   }
 }
+
+export const listElevenVoices = listTtsVoices;
 
 export interface FileUploadResponse {
   success: boolean;

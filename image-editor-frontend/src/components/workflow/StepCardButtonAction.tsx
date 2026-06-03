@@ -23,6 +23,7 @@ type StepCardButtonActionProps = {
   isActionLoading?: boolean;
   executionStatus?: string | null;
   isTtsStep: boolean;
+  ttsSupportsVoiceChange: boolean;
   inputMediaForStep?: UploadedMediaFile[];
   excludedInputMediaIds?: Set<string>;
   onToggleInputMediaExclusion?: (id: string) => void;
@@ -113,6 +114,7 @@ export function StepCardButtonAction({
   isActionLoading,
   executionStatus,
   isTtsStep,
+  ttsSupportsVoiceChange,
   inputMediaForStep,
   excludedInputMediaIds,
   onToggleInputMediaExclusion,
@@ -220,7 +222,7 @@ export function StepCardButtonAction({
   if (isTtsStep) {
     return (
       <div className="mt-4 space-y-4">
-        {inputMediaForStep && inputMediaForStep.length > 0 && (
+        {ttsSupportsVoiceChange && inputMediaForStep && inputMediaForStep.length > 0 && (
           <div className="mb-5 p-4 rounded-lg" style={{ background: 'var(--editor-bg-tertiary)' }}>
             <div className="flex items-center justify-between mb-3">
               <h4 className="section-header mb-0">Input Media ({inputMediaForStep.filter(m => !excludedInputMediaIds?.has(m.id)).length} of {inputMediaForStep.length} selected)</h4>
@@ -263,8 +265,8 @@ export function StepCardButtonAction({
 
         {renderActionDock(
           <div className="flex items-center justify-between gap-3">
-            <button type="button" disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || !hasSelectedInputMedia} title={!hasSelectedInputMedia ? 'Select at least one input media item to change its voice.' : undefined} onClick={() => { if (isStepDisabled || isActionLoading || executionStatus === 'running' || !hasSelectedInputMedia) return; if (inputValues['voice_change_mode'] !== 'true') { onInputChange('voice_change_mode', 'true'); setGraphDirty(true); } setTimeout(() => onActionClick(), 0); }} className="editor-btn-secondary text-xs px-3 py-1.5">{executionStatus === 'running' ? 'Changing voice…' : 'Change Input Voice to Selected Voice'}</button>
-            <button onClick={() => { if (inputValues['voice_change_mode'] === 'true') { onInputChange('voice_change_mode', 'false'); setGraphDirty(true); } setTimeout(() => onActionClick(), 0); }} disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || hasSelectedInputMedia} title={hasSelectedInputMedia ? 'To generate voice, deselect all input media.' : undefined} className={`flex-1 text-center font-semibold transition-all duration-200 disabled:cursor-not-allowed ${executionStatus === 'success' ? 'editor-btn-success' : ''} ${executionStatus === 'error' ? 'editor-btn-danger' : ''} ${!executionStatus || executionStatus === 'running' ? 'editor-btn-primary' : ''} ${executionStatus === 'running' || isActionLoading ? 'loading-pulse opacity-90' : ''}`}>
+            {ttsSupportsVoiceChange && <button type="button" disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || !hasSelectedInputMedia} title={!hasSelectedInputMedia ? 'Select at least one input media item to change its voice.' : undefined} onClick={() => { if (isStepDisabled || isActionLoading || executionStatus === 'running' || !hasSelectedInputMedia) return; if (inputValues['voice_change_mode'] !== 'true') { onInputChange('voice_change_mode', 'true'); setGraphDirty(true); } setTimeout(() => onActionClick(), 0); }} className="editor-btn-secondary text-xs px-3 py-1.5">{executionStatus === 'running' ? 'Changing voice…' : 'Change Input Voice to Selected Voice'}</button>}
+            <button onClick={() => { if (inputValues['voice_change_mode'] === 'true') { onInputChange('voice_change_mode', 'false'); setGraphDirty(true); } setTimeout(() => onActionClick(), 0); }} disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || (ttsSupportsVoiceChange && hasSelectedInputMedia)} title={ttsSupportsVoiceChange && hasSelectedInputMedia ? 'To generate voice, deselect all input media.' : undefined} className={`text-center font-semibold transition-all duration-200 disabled:cursor-not-allowed ${ttsSupportsVoiceChange ? 'flex-1' : 'w-full'} ${executionStatus === 'success' ? 'editor-btn-success' : ''} ${executionStatus === 'error' ? 'editor-btn-danger' : ''} ${!executionStatus || executionStatus === 'running' ? 'editor-btn-primary' : ''} ${executionStatus === 'running' || isActionLoading ? 'loading-pulse opacity-90' : ''}`}>
               {isActionLoading || executionStatus === 'running' ? <span className="flex items-center justify-center gap-2"><svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg><span>{normalizedTitle}...</span></span> : executionStatus === 'success' ? <span className="flex items-center justify-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4 4a1 1 0 011 1v3a1 1 0 102 0V6.414l2.293 2.293a1 1 0 001.414-1.414L8.414 5H10a1 1 0 100-2H5a1 1 0 00-1 1zm12 12a1 1 0 01-1 1h-5a1 1 0 110-2h1.586l-2.293-2.293a1 1 0 011.414-1.414L14 13.586V12a1 1 0 112 0v4z" clipRule="evenodd" /></svg><span>Generate Again</span></span> : executionStatus === 'error' ? <span className="flex items-center justify-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" /></svg><span>Something went wrong - Retry?</span></span> : <span>{normalizedTitle}</span>}
             </button>
           </div>

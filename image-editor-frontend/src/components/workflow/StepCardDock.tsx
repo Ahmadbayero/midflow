@@ -59,6 +59,7 @@ export type StepCardDockProps = {
   resolveMediaUrl: (p?: string) => string;
   preferredMediaSrc: (m: any) => string;
   isTtsStep: boolean;
+  ttsSupportsVoiceChange: boolean;
   isVideoLipsyncStep: boolean;
   isAutoCaptionStep: boolean;
   isAnalysisStep: boolean;
@@ -121,6 +122,7 @@ export function StepCardDock({
   resolveMediaUrl,
   preferredMediaSrc,
   isTtsStep,
+  ttsSupportsVoiceChange,
   isVideoLipsyncStep,
   isAutoCaptionStep,
   isAnalysisStep,
@@ -206,7 +208,7 @@ export function StepCardDock({
   const dockStepKind = inferWorkflowDisplayStepKind(step);
   const dockIsUpscaleStep = dockStepKind === 'upscale';
   const dockIsCanonicalAutoCaptionStep = dockStepKind === 'auto_caption';
-  const dockShowInputMedia = dockIsManualStyle || dockIsCharReplace || dockIsUpscaleStep || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep || isTtsStep;
+  const dockShowInputMedia = dockIsManualStyle || dockIsCharReplace || dockIsUpscaleStep || isVideoLipsyncStep || isAutoCaptionStep || isAnalysisStep || (isTtsStep && ttsSupportsVoiceChange);
   const dockIsUpscaleBlockedByMissingInputMedia = dockIsUpscaleStep && !hasSelectedInputMedia;
   const dockIsAutoCaptionBlockedByMissingInputMedia = dockIsCanonicalAutoCaptionStep && !hasSelectedInputMedia;
   const dockActionBlockedByMissingInputMedia = dockIsUpscaleBlockedByMissingInputMedia || dockIsAutoCaptionBlockedByMissingInputMedia;
@@ -373,7 +375,7 @@ export function StepCardDock({
             </button>
           ) : isTtsStep ? (
             <div className="flex w-full flex-wrap items-stretch justify-center gap-2">
-              <button
+              {ttsSupportsVoiceChange && <button
                 type="button"
                 disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || !hasSelectedInputMedia}
                 title={!hasSelectedInputMedia ? 'Select at least one input media item to change its voice.' : undefined}
@@ -388,7 +390,7 @@ export function StepCardDock({
                 className="editor-dock-control shrink-0 h-9 min-h-[2.25rem] px-3.5 text-xs font-medium disabled:cursor-not-allowed rounded-xl flex items-center justify-center"
               >
                 {executionStatus === 'running' && ttsVoiceChangeMode ? 'Changing voice…' : 'Change Voice'}
-              </button>
+              </button>}
               <button
                 onClick={() => {
                   if (inputValues['voice_change_mode'] === 'true') {
@@ -397,9 +399,9 @@ export function StepCardDock({
                   }
                   setTimeout(() => onActionClick(), 0);
                 }}
-                disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || hasSelectedInputMedia}
-                title={hasSelectedInputMedia ? 'To generate voice, deselect all input media.' : undefined}
-                className={`flex-1 min-w-[11rem] h-9 min-h-[2.25rem] text-center font-semibold transition-all duration-200 disabled:cursor-not-allowed rounded-xl ${executionStatus === 'success' ? 'editor-btn-success' : ''} ${executionStatus === 'error' ? 'editor-btn-danger' : ''} ${!executionStatus || executionStatus === 'running' ? 'editor-btn-primary' : ''} ${executionStatus === 'running' || isActionLoading ? 'loading-pulse opacity-90' : ''}`}
+                disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || (ttsSupportsVoiceChange && hasSelectedInputMedia)}
+                title={ttsSupportsVoiceChange && hasSelectedInputMedia ? 'To generate voice, deselect all input media.' : undefined}
+                className={`${ttsSupportsVoiceChange ? 'flex-1 min-w-[11rem]' : 'w-full'} h-9 min-h-[2.25rem] text-center font-semibold transition-all duration-200 disabled:cursor-not-allowed rounded-xl ${executionStatus === 'success' ? 'editor-btn-success' : ''} ${executionStatus === 'error' ? 'editor-btn-danger' : ''} ${!executionStatus || executionStatus === 'running' ? 'editor-btn-primary' : ''} ${executionStatus === 'running' || isActionLoading ? 'loading-pulse opacity-90' : ''}`}
               >
                 {isActionLoading || executionStatus === 'running'
                   ? <span className="flex items-center justify-center gap-2"><svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg><span>{normalizedTitle}...</span></span>

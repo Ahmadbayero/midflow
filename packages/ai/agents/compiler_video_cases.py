@@ -13,6 +13,7 @@ from shared.models.plan_v2 import (
     Budgets,
 )
 from shared.models.workflow_spec import WorkflowStepSpec, WorkflowToolConfig
+from ai.utils.tts_provider import get_default_tts_model_id
 
 
 def build_case_7d_generate_blend_video_style(
@@ -593,7 +594,7 @@ def build_case_11a_generate_video_style_explainer(
         )
         tts_params: Dict[str, Any] = dict(tts_cfg.params or {})
         tts_params.setdefault("voice_id", "")
-        tts_params.setdefault("model_id", "eleven_v3")
+        tts_params.setdefault("model_id", get_default_tts_model_id())
         tts_params.setdefault("text", f"${{step.{tts_step.id}.text}}")
         if "items" not in tts_params:
             tts_params["items"] = [

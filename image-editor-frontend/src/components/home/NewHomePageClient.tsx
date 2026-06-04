@@ -403,7 +403,7 @@ function NewHomePage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className="grid grid-cols-1 gap-1 md:grid-cols-4">
             {isLoadingTemplates
               ? Array.from({ length: 8 }).map((_, i) => (
                   <div

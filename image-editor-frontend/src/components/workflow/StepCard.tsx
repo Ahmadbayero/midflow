@@ -1834,6 +1834,7 @@ export function StepCard({
           onMediaToggleSelection={onMediaToggleSelection}
           onFileDelete={onFileDelete}
           softPromptNewline={SOFT_PROMPT_NEWLINE}
+          ttsVoiceCatalogKind={ttsVoiceCatalogKind}
         />
       );
     }
@@ -1960,6 +1961,7 @@ export function StepCard({
         isLoadingVoices={isLoadingVoices}
         voiceError={voiceError}
         setGraphDirty={setGraphDirty}
+        ttsVoiceCatalogKind={ttsVoiceCatalogKind}
       />
     );
   }

@@ -149,6 +149,7 @@ const DEFAULT_REQUIRED_PARAMETERS: Partial<Record<WorkflowDisplayStepKind, Array
     { key: 'voice_id', label: 'Voice ID', default_value: '' },
     { key: 'model_id', label: 'Model ID', default_value: getDefaultTtsModelId() },
     { key: 'text', label: 'Script', default_value: '' },
+    { key: 'prompt', label: 'Style instructions', default_value: '' },
   ],
 }
 

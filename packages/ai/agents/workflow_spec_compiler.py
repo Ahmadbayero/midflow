@@ -1156,6 +1156,7 @@ def build_plan_v2_from_spec(spec: WorkflowSpec, *, dataset_key: str = "dataset.a
             tts_params.setdefault("model_id", get_default_tts_model_id())
             if tts_cfg.name != "voice.gen.speech_to_speech":
                 tts_params.setdefault("text", f"${{step.{tts_step.id}.text}}")
+                tts_params.setdefault("prompt", f"${{step.{tts_step.id}.prompt}}")
 
             if tts_cfg.name == "voice.gen.speech_to_speech":
                 if "items" not in tts_params:

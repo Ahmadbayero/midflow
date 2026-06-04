@@ -345,16 +345,17 @@ def _register_default_tools() -> None:
             name="voice.gen.text_to_speech",
             title="Voice Generation: Text-to-Speech (Batch)",
             description=(
-                "Generate speech audio from text using ElevenLabs voices. "
+                "Generate speech audio from text using TTS voices. "
                 "Supports a global text/script or per-item overrides."
             ),
             kind="edit",
             params_schema={
                 "type": "object",
                 "properties": {
-                    "voice_id": string_param("ElevenLabs voice id to use for synthesis", required=True),
-                    "model_id": string_param("ElevenLabs TTS model id (e.g., eleven_multilingual_v2)", required=True),
+                    "voice_id": string_param("TTS voice id to use for synthesis", required=True),
+                    "model_id": string_param("TTS model id (e.g., google/gemini-3.1-flash-tts or eleven_multilingual_v2)", required=True),
                     "text": string_param("Global text/script for all items (or use per-item text)", required=False),
+                    "prompt": string_param("Optional style instructions to control how the text is spoken (e.g. for google/gemini-3.1-flash-tts)", required=False),
                     "output_format": string_param(
                         "ElevenLabs output_format (e.g., mp3_44100_128). If omitted, backend default is used.",
                         required=False,

@@ -44,6 +44,46 @@ QWEN_VOICES: List[Dict[str, Any]] = [
 ]
 
 
+GEMINI_FLASH_TTS_VOICES: List[Dict[str, Any]] = [
+    # google/gemini-3.1-flash-tts voice enum from schema
+    *[
+        {"id": v, "voice_id": v, "name": v, "category": "preset", "description": "Gemini Flash TTS voice", "labels": {"provider": "replicate", "family": "gemini_flash_tts"}, "preview_url": None}
+        for v in [
+            "Achernar",
+            "Achird",
+            "Algenib",
+            "Algieba",
+            "Alnilam",
+            "Aoede",
+            "Autonoe",
+            "Callirrhoe",
+            "Charon",
+            "Despina",
+            "Enceladus",
+            "Erinome",
+            "Fenrir",
+            "Gacrux",
+            "Iapetus",
+            "Kore",
+            "Laomedeia",
+            "Leda",
+            "Orus",
+            "Pulcherrima",
+            "Puck",
+            "Rasalgethi",
+            "Sadachbia",
+            "Sadaltager",
+            "Schedar",
+            "Sulafat",
+            "Umbriel",
+            "Vindemiatrix",
+            "Zephyr",
+            "Zubenelgenubi",
+        ]
+    ]
+]
+
+
 def normalize_tts_provider_name(value: Any) -> Optional[str]:
     normalized = str(value or "").strip().lower()
     if normalized in {"replicate", "elevenlabs"}:
@@ -64,7 +104,7 @@ def get_active_tts_provider_name(model_id: Optional[str] = None) -> str:
     inferred = _infer_tts_provider_name_from_model_id(model_id)
     if inferred:
         return inferred
-    return normalize_tts_provider_name(os.getenv("TTS_PROVIDER")) or "elevenlabs"
+    return normalize_tts_provider_name(os.getenv("TTS_PROVIDER")) or "replicate"
 
 
 def get_default_tts_model_id() -> str:
@@ -73,7 +113,7 @@ def get_default_tts_model_id() -> str:
         return str(
             os.getenv("REPLICATE_TTS_MODEL_ID")
             or os.getenv("TTS_MODEL_ID")
-            or "elevenlabs/v3"
+            or "google/gemini-3.1-flash-tts"
         ).strip()
     return str(
         os.getenv("ELEVENLABS_TTS_MODEL_ID")
@@ -106,12 +146,17 @@ def get_tts_voice_catalog_kind(model_id: Optional[str] = None) -> str:
     lowered = resolved.lower()
     if provider == "replicate" and "qwen/qwen3-tts" in lowered:
         return "qwen"
+    if provider == "replicate" and ("google/gemini-3.1-flash-tts" in lowered or "flash-tts" in lowered):
+        return "gemini"
     return "eleven_v3"
 
 
 def list_tts_voices(model_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    if get_tts_voice_catalog_kind(model_id) == "qwen":
+    kind = get_tts_voice_catalog_kind(model_id)
+    if kind == "qwen":
         return [dict(v) for v in QWEN_VOICES]
+    if kind == "gemini":
+        return [dict(v) for v in GEMINI_FLASH_TTS_VOICES]
     return [dict(v) for v in ELEVEN_V3_VOICES]
 
 
@@ -119,7 +164,14 @@ def _resolve_replicate_voice_value(model_id: Optional[str], voice_id: Optional[s
     requested = str(voice_id or "").strip()
     if not requested:
         return ""
-    if get_tts_voice_catalog_kind(model_id) != "eleven_v3":
+    kind = get_tts_voice_catalog_kind(model_id)
+    if kind == "gemini":
+        # Validate against known Gemini Flash TTS voices; fall back to default if invalid
+        allowed = {str(v.get("voice_id") or v.get("id") or "").strip() for v in GEMINI_FLASH_TTS_VOICES}
+        if requested in allowed:
+            return requested
+        return str(os.getenv("REPLICATE_GEMINI_TTS_DEFAULT_VOICE") or "Kore").strip()
+    if kind != "eleven_v3":
         return requested
     lowered = requested.lower()
     for voice in ELEVEN_V3_VOICES:
@@ -163,6 +215,7 @@ def build_replicate_tts_input(
     text: str,
     voice_id: Optional[str],
     voice_settings: Optional[Dict[str, Any]] = None,
+    style_prompt: Optional[str] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     resolved_model_id = _normalize_model_id(resolve_tts_model_id(model_id))
     schema = _get_model_schema(resolved_model_id) or {}
@@ -181,6 +234,11 @@ def build_replicate_tts_input(
         inputs[voice_key] = effective_voice_id
     elif effective_voice_id and "voice_id" not in inputs:
         inputs["voice_id"] = effective_voice_id
+
+    # Optional style prompt for models like Gemini Flash TTS
+    if isinstance(style_prompt, str) and style_prompt.strip():
+        if "prompt" in props and "prompt" not in inputs:
+            inputs["prompt"] = style_prompt.strip()
 
     if "mode" in props and "mode" not in inputs:
         enum_vals = props.get("mode", {}).get("enum") if isinstance(props.get("mode"), dict) else None
@@ -304,12 +362,14 @@ def replicate_text_to_speech(
     text: str,
     voice_id: Optional[str],
     voice_settings: Optional[Dict[str, Any]] = None,
+    style_prompt: Optional[str] = None,
 ) -> bytes:
     resolved_model_id, inputs = build_replicate_tts_input(
         model_id=model_id,
         text=text,
         voice_id=voice_id,
         voice_settings=voice_settings,
+        style_prompt=style_prompt,
     )
     output = _replicate_run_with_retries(resolved_model_id, inputs)
     return extract_replicate_audio_bytes(output)

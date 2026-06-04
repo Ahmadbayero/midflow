@@ -70,6 +70,7 @@ export type StepCardDockProps = {
   isLoadingVoices: boolean;
   voiceError?: string | null;
   setGraphDirty: (dirty: boolean) => void;
+  ttsVoiceCatalogKind?: 'eleven_v3' | 'qwen' | 'gemini';
 };
 
 export function StepCardDock({
@@ -133,6 +134,7 @@ export function StepCardDock({
   isLoadingVoices,
   voiceError,
   setGraphDirty,
+  ttsVoiceCatalogKind,
 }: StepCardDockProps): React.ReactElement {
   const actionErrorMessage = typeof actionError === 'string' ? actionError.trim() : '';
   const editorCtaLabel = getEditorCtaLabel(step);
@@ -280,6 +282,20 @@ export function StepCardDock({
               />
               <p className="mt-2 text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Use tags like [laughs], [excited] with a v3 voice for more expressive delivery.</p>
             </div>
+            {ttsVoiceCatalogKind === 'gemini' && (
+              <div className="editor-dock-panel rounded-[22px] px-3 py-3 lg:col-span-2">
+                <label className="editor-label" htmlFor={`dock-tts-style-${step.id}`}>Style instructions</label>
+                <textarea
+                  id={`dock-tts-style-${step.id}`}
+                  value={inputValues['prompt'] || ''}
+                  onChange={(e) => onInputChange('prompt', e.target.value)}
+                  placeholder="e.g., Say this in a calm, professional tone"
+                  className="w-full resize-none border-none bg-transparent text-sm leading-6 outline-none"
+                  style={{ color: 'var(--editor-text-primary)', minHeight: '72px' }}
+                />
+                <p className="mt-2 text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Optional style guidance for speech delivery (tone, pace, accent, emotion).</p>
+              </div>
+            )}
           </div>
         )}
         <StepCardDockPromptRow step={step} wantsPrompt={wantsPrompt} isTtsStep={isTtsStep} isVideoLipsyncStep={isVideoLipsyncStep} isVideoStyleStep={isVideoStyleStep} isVideoStep={isVideoStep} inputValues={inputValues} promptParamKeys={promptParamKeys} excludedPromptLineIndexes={excludedPromptLineIndexes} onTogglePromptLineExclusion={onTogglePromptLineExclusion} onInputChange={onInputChange} setGraphDirty={setGraphDirty} dockCanBlend={dockCanBlend} />

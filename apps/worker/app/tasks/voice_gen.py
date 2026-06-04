@@ -94,6 +94,7 @@ def voice_gen_text_to_speech_task(
     voice_id: str,
     model_id: str,
     text: Optional[str] = None,
+    prompt: Optional[str] = None,
     output_format: str = "mp3_44100_128",
     voice_settings: Optional[Dict[str, Any]] = None,
     items: List[Dict[str, Any]],
@@ -184,6 +185,7 @@ def voice_gen_text_to_speech_task(
                     text=current_text,
                     voice_id=voice_id,
                     voice_settings=voice_settings,
+                    style_prompt=prompt,
                 )
             else:
                 audio_bytes = _tts(

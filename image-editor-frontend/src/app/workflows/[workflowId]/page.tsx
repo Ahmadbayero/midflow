@@ -534,7 +534,9 @@ export default function WorkflowPage() {
           media_type: 'audio',
           required_parameters: [
             { key: 'voice_id', label: 'Voice ID' },
+            { key: 'model_id', label: 'Model ID', default_value: getDefaultTtsModelId() },
             { key: 'text', label: 'Script' },
+            { key: 'prompt', label: 'Style instructions' },
           ],
         } as Step;
       }
@@ -2159,6 +2161,7 @@ export default function WorkflowPage() {
           { key: 'voice_id', label: 'Voice ID', default_value: '' },
           { key: 'model_id', label: 'Model ID', default_value: getDefaultTtsModelId() },
           { key: 'text', label: 'Script', default_value: '' },
+          { key: 'prompt', label: 'Style instructions', default_value: '' },
         ],
         origin: 'manual',
       } as Step;
@@ -2771,6 +2774,7 @@ export default function WorkflowPage() {
                   voice_id: `\${step.${step.id}.voice_id}`,
                   model_id: `\${step.${step.id}.model_id}`,
                   text: `\${step.${step.id}.text}`,
+                  prompt: `\${step.${step.id}.prompt}`,
                 },
           },
           ui: {

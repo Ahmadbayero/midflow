@@ -2020,10 +2020,29 @@ def build_steps_from_configs(
         elif kind == "tts":
             # Text-to-speech voice generation (no uploads required)
             # Script/text comes from the arranger prompt or the original user_request.
+            if "text" in config:
+                tts_text = config.get("text")
+            elif "script" in config:
+                tts_text = config.get("script")
+            elif "narration" in config:
+                tts_text = config.get("narration")
+            elif "prompt" in config:
+                tts_text = ""
+            else:
+                tts_text = user_request
+
+            if "prompt" in config:
+                tts_style_prompt = config.get("prompt")
+            elif "style_prompt" in config:
+                tts_style_prompt = config.get("style_prompt")
+            else:
+                tts_style_prompt = ""
+
             required_parameters = [
                 {"key": "voice_id", "label": "Voice ID", "default_value": str(config.get("voice_id") or "")},
                 {"key": "model_id", "label": "Model ID", "default_value": str(config.get("model_id") or get_default_tts_model_id())},
-                {"key": "text", "label": "Script", "default_value": step_prompt},
+                {"key": "text", "label": "Script", "default_value": str(tts_text or "")},
+                {"key": "prompt", "label": "Style instructions", "default_value": str(tts_style_prompt or "")},
             ]
             required_parameters, step_advanced_defaults = _apply_parameter_defaults(required_parameters, config, step_id)
             step_payload = {
@@ -2451,6 +2470,7 @@ def build_workflow_spec_from_configs(
                         "voice_id": f"${{step.{step_id}.voice_id}}",
                         "model_id": f"${{step.{step_id}.model_id}}",
                         "text": f"${{step.{step_id}.text}}",
+                        "prompt": f"${{step.{step_id}.prompt}}",
                     },
                 },
                 "ui": {

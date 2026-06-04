@@ -47,7 +47,8 @@ For creative steps (`generate`, `style`, `blend`, `video_generate`, `video_style
 - `tool_name` only when needed for a real execution pattern
 
 For `tts`:
-- `prompt` = the spoken script
+- `text` = the spoken script
+- `prompt` = optional style instructions for how the speech should sound
 - `voice_id`
 - `model_id` = `__DEFAULT_TTS_MODEL_ID__`
 
@@ -149,6 +150,7 @@ Provider `atlascloud`
 - `kwaivgi/kling-v3.0-pro/image-to-video`
 
 ### TTS and captioning
+- `google/gemini-3.1-flash-tts`
 - `eleven_v3`
 - `eleven_multilingual_v2`
 - `elevenlabs/v3`
@@ -193,6 +195,7 @@ Provider `atlascloud`
 - Only keep multiple scenes inside one image prompt when the user explicitly asks for a multi-panel or multi-scene composition such as a collage, grid, diptych, triptych, split-screen, storyboard, contact sheet, or similar layout.
 - For `video_style`, describe motion, camera movement, pacing, and shot energy.
 - For `tts`, write natural narration that can actually be spoken.
+- For Gemini-style `tts`, put delivery/tone/accent/emotion guidance in `prompt`, not in `text`.
 - Default `tts` to `model_id: "__DEFAULT_TTS_MODEL_ID__"`.
 
 ## Multi-line prompt rules (CRITICAL)

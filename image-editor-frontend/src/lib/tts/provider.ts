@@ -9,7 +9,7 @@ function normalizeTtsProviderName(value: string | null | undefined): TtsProvider
 }
 
 export function getActiveTtsProviderName(): TtsProviderName {
-  return normalizeTtsProviderName(process.env.NEXT_PUBLIC_TTS_PROVIDER) || 'elevenlabs'
+  return normalizeTtsProviderName(process.env.NEXT_PUBLIC_TTS_PROVIDER) || 'replicate'
 }
 
 export function getDefaultTtsModelId(): string {
@@ -18,7 +18,7 @@ export function getDefaultTtsModelId(): string {
     return String(
       process.env.NEXT_PUBLIC_REPLICATE_TTS_MODEL_ID ||
       process.env.NEXT_PUBLIC_TTS_MODEL_ID ||
-      'elevenlabs/v3',
+      'google/gemini-3.1-flash-tts',
     ).trim()
   }
   return String(
@@ -36,7 +36,7 @@ export function getTtsProviderCapabilities(): { supportsVoiceChange: boolean; su
   }
 }
 
-export function getTtsVoiceCatalogKind(modelId?: string | null): 'eleven_v3' | 'qwen' {
+export function getTtsVoiceCatalogKind(modelId?: string | null): 'eleven_v3' | 'qwen' | 'gemini' {
   const provider = getActiveTtsProviderName()
   if (provider !== 'replicate') {
     return 'eleven_v3'
@@ -44,6 +44,9 @@ export function getTtsVoiceCatalogKind(modelId?: string | null): 'eleven_v3' | '
   const resolvedModelId = String(modelId || getDefaultTtsModelId()).toLowerCase()
   if (resolvedModelId.includes('qwen/qwen3-tts')) {
     return 'qwen'
+  }
+  if (resolvedModelId.includes('google/gemini-3.1-flash-tts') || resolvedModelId.includes('flash-tts')) {
+    return 'gemini'
   }
   return 'eleven_v3'
 }

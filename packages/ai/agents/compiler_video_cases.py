@@ -596,6 +596,7 @@ def build_case_11a_generate_video_style_explainer(
         tts_params.setdefault("voice_id", "")
         tts_params.setdefault("model_id", get_default_tts_model_id())
         tts_params.setdefault("text", f"${{step.{tts_step.id}.text}}")
+        tts_params.setdefault("prompt", f"${{step.{tts_step.id}.prompt}}")
         if "items" not in tts_params:
             tts_params["items"] = [
                 {"output_uri": f"static://processed/${{run.id}}/{tts_step.id}/${{uuid()}}/voiceover.mp3"}

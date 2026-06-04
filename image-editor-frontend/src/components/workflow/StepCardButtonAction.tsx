@@ -100,6 +100,7 @@ type StepCardButtonActionProps = {
   onMediaToggleSelection?: (id: string) => void;
   onFileDelete?: (id: string) => void;
   softPromptNewline: string;
+  ttsVoiceCatalogKind?: 'eleven_v3' | 'qwen' | 'gemini';
 };
 
 export function StepCardButtonAction({
@@ -191,6 +192,7 @@ export function StepCardButtonAction({
   onMediaToggleSelection,
   onFileDelete,
   softPromptNewline,
+  ttsVoiceCatalogKind,
 }: StepCardButtonActionProps): React.ReactElement {
   const editorCtaLabel = getEditorCtaLabel(step);
   if (requiresEditor && onOpenEditor) {
@@ -262,6 +264,21 @@ export function StepCardButtonAction({
           <textarea id={`tts-text-${step.id}`} value={inputValues['text'] || ''} onChange={(e) => onInputChange('text', e.target.value)} placeholder="Enter the text you want to synthesize into speech" className="editor-textarea" rows={6} />
           <p className="mt-1 text-xs" style={{ color: 'var(--editor-text-muted)' }}>Use tags like [laughs], [excited] with a v3 voice for more expressive delivery.</p>
         </div>
+
+        {ttsVoiceCatalogKind === 'gemini' && (
+          <div>
+            <label className="editor-label" htmlFor={`tts-prompt-${step.id}`}>Style instructions</label>
+            <textarea
+              id={`tts-prompt-${step.id}`}
+              value={inputValues['prompt'] || ''}
+              onChange={(e) => onInputChange('prompt', e.target.value)}
+              placeholder="e.g., Say this in a calm, professional tone"
+              className="editor-textarea"
+              rows={3}
+            />
+            <p className="mt-1 text-xs" style={{ color: 'var(--editor-text-muted)' }}>Optional style guidance for speech delivery (tone, pace, accent, emotion).</p>
+          </div>
+        )}
 
         {renderActionDock(
           <div className="flex items-center justify-between gap-3">

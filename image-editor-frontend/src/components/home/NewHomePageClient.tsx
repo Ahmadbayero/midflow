@@ -80,7 +80,6 @@ function DiscoverFeedCard({ template, priority = false }: { template: Template; 
       style={{
         background: 'transparent',
         border: '1px solid var(--editor-border)',
-        boxShadow: '0 18px 48px rgba(0,0,0,0.18)',
         backdropFilter: 'blur(18px)',
       }}
     >
@@ -261,7 +260,6 @@ function NewHomePage() {
         style={{
           background: 'color-mix(in srgb, var(--editor-bg-elevated) 86%, transparent)',
           border: '1px solid color-mix(in srgb, white 6%, var(--editor-border))',
-          boxShadow: '0 18px 44px rgba(0,0,0,0.16)',
           backdropFilter: 'blur(18px)',
         }}
       >
@@ -329,7 +327,6 @@ function NewHomePage() {
               background: 'color-mix(in srgb, var(--editor-bg-elevated) 72%, transparent)',
               border: '1px solid color-mix(in srgb, white 8%, var(--editor-border))',
               color: 'var(--editor-text-muted)',
-              boxShadow: '0 12px 32px rgba(0,0,0,0.16)',
               backdropFilter: 'blur(18px)',
             }}
           >
@@ -347,7 +344,6 @@ function NewHomePage() {
                   color: 'color-mix(in srgb, var(--editor-text-primary) 96%, white 4%)',
                   background: 'transparent',
                   // border: '1px solid color-mix(in srgb, white 7%, var(--editor-border))',
-                  boxShadow: '0 18px 42px rgba(0,0,0,0.18)',
                   backdropFilter: 'blur(16px)',
                   opacity: heroTaglineVisible ? 1 : 0.28,
                   transform: heroTaglineVisible ? 'translateY(0px) scale(1)' : 'translateY(8px) scale(0.985)',
@@ -409,7 +405,7 @@ function NewHomePage() {
                   <div
                     key={`discover-skeleton-${i}`}
                     className="flex w-full flex-col overflow-hidden rounded-[6px]"
-                    style={{ background: 'transparent', border: '1px solid var(--editor-border)', boxShadow: '0 18px 48px rgba(0,0,0,0.18)', backdropFilter: 'blur(18px)' }}
+                    style={{ background: 'transparent', border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}
                   >
                     <div className="aspect-video w-full animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
                     <div className="flex flex-1 flex-col gap-2 px-4 py-4 sm:px-5">

@@ -53,7 +53,6 @@ export default function DashboardSidebar() {
           background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)',
           border: '1px solid var(--editor-border)',
           backdropFilter: 'blur(18px)',
-          boxShadow: '0 16px 50px rgba(0, 0, 0, 0.18)',
         }}
       >
         <div className="px-2 py-2 mb-2">

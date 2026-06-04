@@ -101,7 +101,7 @@ export function WorkflowTemplatesDialog({
       />
 
       {/* Modal */}
-      <div className="relative w-full max-w-5xl mx-4 bg-[#0f0f15] border border-white/10 rounded-2xl shadow-2xl overflow-hidden">
+      <div className="relative w-full max-w-5xl mx-4 bg-[#0f0f15] border border-white/10 rounded-2xl overflow-hidden">
         <GlowingEffect
           spread={36}
           proximity={96}

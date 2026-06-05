@@ -16,8 +16,8 @@ const geistMono = Geist_Mono({
 });
 
 const siteUrl = "https://midflow.ai";
-const siteTitle = "MidFlow | AI Workflow Builder for Image and Video Creation";
-const siteDescription = "Build AI image and video workflows with MidFlow. Generate, edit, stylize, lip-sync, caption, and export content in structured pipelines.";
+const siteTitle = "MidFlow | AI Workflow Marketplace for Image & Video";
+const siteDescription = "Discover, run, and publish AI image and video workflows. MidFlow is the marketplace where creators build workflows and earn every time someone runs them.";
 const structuredData = [
   {
     "@context": "https://schema.org",
@@ -58,12 +58,15 @@ export const metadata: Metadata = {
   description: siteDescription,
   applicationName: "MidFlow",
   keywords: [
-    "AI workflow builder",
+    "AI workflow marketplace",
     "AI image workflows",
     "AI video workflows",
+    "creator workflows",
     "AI content pipeline",
     "AI lip sync",
     "image and video creation",
+    "AI creator economy",
+    "workflow publishing",
   ],
   robots: {
     index: true,

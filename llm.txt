@@ -1,92 +1,123 @@
-# Midflow - AI Media Workflow Platform
+# Midflow - AI Workflow Marketplace for Image & Video
 
 ## What is Midflow?
 
-Midflow is an AI-powered media generation platform that lets users create, edit, and transform images and videos through intuitive workflows. It orchestrates multiple AI models and tools to produce professional-quality media content.
+Midflow is a marketplace for AI-powered image and video workflows. Creators build and publish reusable workflows. Anyone can discover, run, and remix them in seconds. Creators earn a share of platform profit every time their workflow is used.
+
+## For Users
+
+### Discover Workflows
+- Browse a curated feed of creator-published workflows
+- Search by task, style, output type, or creator
+- Preview workflows with video and image covers before running
+
+### Run Workflows
+- One-click execution of any published workflow
+- Upload your own images or use AI-generated assets as inputs
+- Step-by-step progress tracking with real-time media previews
+- Download final results in your preferred format
+
+### Recreate & Remix
+- Import any shared or discovered workflow into your dashboard
+- Customize steps, swap AI models, rewrite prompts
+- Save personal versions of public workflows
+
+## For Creators
+
+### Publish Workflows
+- Build workflows in a visual editor using steps like generate, style, video_generate, video_style, auto_caption, tts, video_lipsync, and more
+- Add up to 5 preview media items, descriptions, and categories
+- Control visibility: publish to Discover or keep private
+
+### Earn Revenue
+- Creators earn a share of platform profit on qualifying runs of their published workflows
+- Per-workflow earnings analytics in the creator dashboard
+- Transparent tracking of runs, usage, and revenue
 
 ## Core Capabilities
 
 ### Media Generation
-- **Text-to-Image**: Generate images from text prompts using models like Seedream, Veo, and various Replicate models
-- **Text-to-Video**: Create videos from text descriptions
-- **Image-to-Video**: Animate static images into video clips
+- **Text-to-Image**: Generate images from prompts using Seedream, Veo, GPT-Image-2, and various Replicate models
+- **Text-to-Video**: Create videos from descriptions
+- **Image-to-Video**: Animate images into clips using Kling, Veo, Seedance, and others
 - **Image-to-Image**: Transform, style, or edit existing images
 
 ### Video Production
-- **Explainer Videos**: Convert scripts into short vertical videos with voiceover and visuals
-- **Product Ads**: Create promotional content from product photos with brand styling
-- **Auto-Captioning**: Automatically add subtitles/captions to videos
-- **Video Styling**: Apply consistent visual styles across video sequences
-- **TTS (Text-to-Speech)**: Generate voiceovers for video content
+- **Explainer Videos**: Script-to-video with voiceover and visuals
+- **Product Ads**: Promotional content from product photos
+- **Auto-Captioning**: Automatic subtitles for any video
+- **Video Styling**: Consistent visual styles across sequences
+- **TTS (Text-to-Speech)**: AI voiceovers with multiple providers
+- **Lip Sync**: Synchronize lip movements to audio tracks
 
 ### Advanced Features
-- **Chain Prompts**: Generate sequential images with narrative continuity
-- **Batch Processing**: Process multiple assets in parallel
-- **Multi-Provider Support**: Replicate, AtlasCloud (Sedeo), and other providers
-- **Aspect Ratio Control**: Support for various formats (16:9, 9:16, 1:1, etc.)
-- **Style Transfer**: Apply consistent artistic styles across media
+- **Chain Prompts**: Sequential images with narrative continuity
+- **Batch Processing**: Parallel asset generation
+- **Multi-Provider Support**: Replicate, AtlasCloud, and others
+- **Aspect Ratio Control**: 16:9, 9:16, 1:1, 3:2, 2:3, and more
+- **Style Transfer**: Consistent artistic styles across media
 
 ## Workflow System
 
 ### Step Types
 - **generate**: Create images from text prompts
-- **style**: Image-to-image transformation/editing
+- **style**: Image-to-image transformation and editing
 - **video_style**: Apply styles to video content
 - **video_generate**: Generate video from text or images
-- **auto_caption**: Add captions/subtitles to videos
+- **video_character_replace**: Replace characters in video scenes
+- **video_lipsync**: Synchronize lips to audio
+- **auto_caption**: Add captions and subtitles
 - **tts**: Text-to-speech voice generation
 - **upload**: Accept user-uploaded media files
-- **editor**: Visual editing interface for media
+- **editor**: Visual editing interface
 - **download**: Export final results
 
 ### Intelligent Workflow Arrangement
-- **Intent Detection**: Automatically detects user intent (product ads, explainer videos, captioning needs)
-- **Smart Sequencing**: Arranges steps in optimal order for quality output
-- **Model Selection**: Automatically selects appropriate AI models for each step
-- **Error Recovery**: Graceful handling of model failures with fallback options
+- **Intent Detection**: Detects goals like product ads, explainers, or captioning
+- **Smart Sequencing**: Arranges steps in optimal order
+- **Model Selection**: Automatically matches AI models to each step
+- **Error Recovery**: Graceful fallbacks with user-friendly error messages
 
 ## Provider Integrations
 
 ### Replicate
-- Supports various image and video models
-- Text-to-image: Seedream 4.5, etc.
-- Image-to-video: Kling, Veo, seedance and others
-- Handles model-specific parameter requirements
+- Image and video models including Seedream, Kling, Veo, and Seedance
+- Handles model-specific parameters and multi-image inputs
 
-### AtlasCloud (Sedeo)
-- Type A video models with multi-image support
-- Start/end frame control
-- Reference image support
+### AtlasCloud
+- GPT-Image-2 text-to-image and edit models
+- Sedeo / Seedance video generation with multi-image support
+- Asset library integration for reference images
 
 ## Architecture
 
 ### Backend (Python/FastAPI)
-- **API Layer**: FastAPI-based REST API
+- **API Layer**: FastAPI REST API
 - **Workflow Engine**: PlanV2 DAG execution system
 - **Agents**:
-  - `workflow_arranger`: Determines workflow structure based on user intent
-  - `prompts_parameters_agent`: Writes prompts, selects models, sets parameters
-  - `errors_agent`: Rewrites technical errors into user-friendly messages
+  - `workflow_arranger`: Determines workflow structure from user intent
+  - `prompts_parameters_agent`: Writes prompts, selects models, sets defaults
+  - `errors_agent`: Rewrites technical errors into user-friendly guidance
 - **Materializer**: Executes workflow steps and manages data flow
 - **MCP (Model Context Protocol)**: Communication layer for AI tool execution
 
 ### Frontend (Next.js/React)
-- Workflow visualization and management
-- Step-by-step media editing interface
-- Real-time workflow progress tracking
-- Media preview and download capabilities
+- Workflow editor with visual step management
+- Real-time progress tracking via SSE
+- Media preview, download, and sharing
+- Creator dashboard with marketplace analytics
 
 ### Worker System (Celery)
-- Asynchronous task processing
-- Handles long-running AI generation tasks
+- Asynchronous AI task processing
+- Handles long-running generation tasks
 - Distributed processing support
 
 ## Key File Locations
 
 ```
 /packages/ai/agents/
-  - workflow_arranger.py        # Workflow structure determination
-  - prompts_parameters_agent.py   # Prompt/model selection
+  - workflow_arranger.py          # Workflow structure determination
+  - prompts_parameters_agent.py   # Prompt and model selection
   - errors_agent.py               # Error message rewriting
   - workflow_spec_compiler.py     # Plan compilation
 
@@ -96,21 +127,22 @@ Midflow is an AI-powered media generation platform that lets users create, edit,
 
 /packages/ai/vision/providers/
   - replicate.py                  # Replicate provider integration
+  - atlascloud.py                 # AtlasCloud provider integration
 
 /apps/api/                      # FastAPI backend
 /apps/worker/                   # Celery worker tasks
-/image-editor-frontend/          # Next.js frontend
+/image-editor-frontend/           # Next.js frontend
 ```
 
 ## Common Use Cases
 
 ### 1. Product Ad Creation
 User: "Create a video ad for my product using these photos"
-Workflow: upload → style → analyze_video → video_style → editor → download
+Workflow: upload → style → video_style → tts → auto_caption → download
 
 ### 2. Explainer Video with Captions
 User: "Turn my script into a vertical explainer video with captions"
-Workflow: generate → tts → video_style → auto_caption → editor → download
+Workflow: generate → tts → video_style → auto_caption → download
 
 ### 3. Image Style Transfer
 User: "Apply a cinematic style to my product photos"
@@ -120,9 +152,17 @@ Workflow: upload → style → download
 User: "Add captions to my video"
 Workflow: upload → auto_caption → download
 
-### 5. Sequential Image Generation
+### 5. Storyboard Generation
 User: "Create a storyboard with 5 scenes"
 Workflow: generate (with chain_prompts) → download
+
+### 6. Character Video
+User: "Replace the character in my video"
+Workflow: upload → video_character_replace → download
+
+### 7. Lip Sync
+User: "Sync this audio to my video"
+Workflow: upload video + audio → video_lipsync → download
 
 ## Error Handling
 
@@ -136,13 +176,15 @@ Workflow: generate (with chain_prompts) → download
 - Environment-based configuration
 - Provider API key management
 - Feature flags for beta capabilities
-- Credit system for resource allocation
+- Credit-based billing system
+- Switchable payment providers (Paystack, Dodo)
 
 ## Development Notes
 
 - Supports both generated content and user-uploaded media
-- Intelligent handling of "my video" vs "create a video" intent
-- Automatic detection of caption/subtitle requests
+- Marketplace templates preserve creator attribution on runs
+- Idempotent credit fulfillment for billing events
+- Workflow sharing via signed share tokens
 - Backward compatibility aliases for model IDs
 - Type A/B/C model classification for different capabilities
 

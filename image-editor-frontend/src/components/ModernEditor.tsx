@@ -162,6 +162,29 @@ const formatTransitionPreviewLabel = (value: string | undefined): string => {
     .join(' ');
 };
 
+const guessMimeTypeFromUrl = (u?: string): string => {
+  const raw = typeof u === 'string' ? u : '';
+  const base = raw.split('?', 1)[0].toLowerCase();
+  if (base.endsWith('.png')) return 'image/png';
+  if (base.endsWith('.jpg') || base.endsWith('.jpeg')) return 'image/jpeg';
+  if (base.endsWith('.webp')) return 'image/webp';
+  if (base.endsWith('.gif')) return 'image/gif';
+  if (base.endsWith('.mp4')) return 'video/mp4';
+  if (base.endsWith('.webm')) return 'video/webm';
+  if (base.endsWith('.mov')) return 'video/quicktime';
+  if (base.endsWith('.mp3')) return 'audio/mpeg';
+  if (base.endsWith('.wav')) return 'audio/wav';
+  if (base.endsWith('.m4a')) return 'audio/mp4';
+  return 'application/octet-stream';
+};
+
+const basenameFromUrl = (u?: string): string => {
+  const raw = typeof u === 'string' ? u : '';
+  const base = raw.split('?', 1)[0];
+  const part = base.split('/').pop();
+  return part && part.trim().length > 0 ? part : 'timeline_export';
+};
+
 const pollTaskResult = async (taskId: string, timeoutMs = 9 * 60 * 1000) => {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -2348,6 +2371,72 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     setShowExportModal(true);
   }, []);
 
+  const publishTimelineExportResult = useCallback(
+    (outputUrl: string) => {
+      const resolvedOutputUrl = (() => {
+        try {
+          return new URL(String(outputUrl), window.location.origin).toString();
+        } catch {
+          return String(outputUrl);
+        }
+      })();
+      const normalizedUrl = (() => {
+        try {
+          return String(resolvedOutputUrl).split('?', 1)[0].split('#', 1)[0];
+        } catch {
+          return String(resolvedOutputUrl || '');
+        }
+      })();
+      const nowIso = new Date().toISOString();
+
+      const store = useWorkflowStore.getState() as any;
+      const currentSteps = Array.isArray(store?.steps) ? (store.steps as Step[]) : [];
+      const nextSteps = currentSteps.map((step) => {
+        if (step.id !== currentStepId) return step;
+
+        const existingMedia = Array.isArray((step as any).media) ? ([...(step as any).media] as any[]) : [];
+        const alreadyExists = existingMedia.some((mediaItem: any) => {
+          try {
+            const mediaUrl = String(mediaItem?.url || '').split('?', 1)[0].split('#', 1)[0];
+            return Boolean(mediaUrl && normalizedUrl && mediaUrl === normalizedUrl);
+          } catch {
+            return false;
+          }
+        });
+        if (alreadyExists) {
+          return step;
+        }
+
+        const nextMediaItem = {
+          id: `editor_output:${currentStepId}:timeline_export:${Date.now()}`,
+          name: basenameFromUrl(resolvedOutputUrl),
+          type: guessMimeTypeFromUrl(resolvedOutputUrl),
+          url: resolvedOutputUrl,
+          serverFilePath: toServerPath(resolvedOutputUrl) || resolvedOutputUrl,
+          metadata: {
+            step_id: currentStepId,
+            editor_output: true,
+            editor_source_media_id: currentMedia?.id || mediaFile?.id || null,
+            created_at: nowIso,
+            source: 'timeline_export',
+          },
+        };
+
+        return {
+          ...step,
+          media: [...existingMedia, nextMediaItem],
+        } as Step;
+      });
+
+      if (typeof store?.setSteps === 'function') {
+        store.setSteps(nextSteps);
+      } else {
+        useWorkflowStore.setState({ steps: nextSteps, hasUnsavedChanges: true } as any);
+      }
+    },
+    [currentStepId, currentMedia?.id, mediaFile?.id, toServerPath],
+  );
+
   const handleExportTimeline = useCallback(async (format: 'json' | 'video') => {
     if (format === 'json') {
       // Export timeline data as JSON
@@ -2451,32 +2540,10 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
         }
 
         if (result.output_url && typeof result.output_url === 'string') {
-          const resolvedOutputUrl = (() => {
-            try {
-              return new URL(String(result.output_url), window.location.origin).toString();
-            } catch {
-              return String(result.output_url);
-            }
-          })();
-          console.log('[Video Export] output URL:', resolvedOutputUrl);
-          try {
-            if (typeof window !== 'undefined') {
-              const opened = window.open(resolvedOutputUrl, '_blank', 'noopener,noreferrer');
-              if (!opened) {
-                window.location.assign(resolvedOutputUrl);
-              }
-            }
-          } catch (e) {
-            console.warn('[Video Export] Failed to open export URL in new tab:', e);
-            if (typeof window !== 'undefined') {
-              try {
-                window.location.assign(resolvedOutputUrl);
-              } catch {}
-            }
-          }
+          publishTimelineExportResult(String(result.output_url));
         } else {
           console.warn('[Video Export] No output_url in response', result);
-          alert('Export finished, but no download URL was returned. Please check the console/logs for details.');
+          throw new Error('Export finished, but no result URL was returned.');
         }
 
         setShowExportModal(false);
@@ -2487,7 +2554,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
         setIsExporting(false);
       }
     }
-  }, [timeline, workflowId, exportResolution, exportFps, currentStepId]);
+  }, [timeline, workflowId, exportResolution, exportFps, publishTimelineExportResult]);
 
   const handleSelectionCreated = useCallback(
     (selection: SelectionArea) => {

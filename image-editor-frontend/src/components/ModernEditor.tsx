@@ -42,6 +42,18 @@ type TimelinePreviewClip = {
   mediaType: 'video' | 'image';
 };
 
+type TimelineVolumeClip = {
+  trackId: string;
+  clipId: string;
+  clipStart: number;
+  clipEnd: number;
+  url?: string;
+  volume?: number;
+  mediaOffset?: number;
+  speed?: number;
+  mediaType: 'video' | 'audio';
+};
+
 type ActiveVisualTransitionPreview = {
   type: string;
   progress: number;
@@ -221,6 +233,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
   const [selectionTaskPanelPos, setSelectionTaskPanelPos] = useState<{ x: number; y: number } | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [timelineZoom, setTimelineZoom] = useState(1.5);
+  const [selectedClip, setSelectedClip] = useState<{ trackId: string; clipId: string } | null>(null);
   const [videoSrc, setVideoSrc] = useState<string | undefined>(undefined);
   const [isPlaying, setIsPlaying] = useState(false);
   const isPlayingRef = useRef(false);
@@ -1379,6 +1392,67 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     [timeline],
   );
 
+  const findTimelineVolumeClipBySelection = useCallback(
+    (selection: { trackId: string; clipId: string } | null): TimelineVolumeClip | null => {
+      if (!selection) return null;
+      const tl: any = timeline;
+      if (!tl || !Array.isArray(tl.tracks)) return null;
+      const tracks = tl.tracks as any[];
+      const targetTrackId = String(selection.trackId).toLowerCase();
+      const track = tracks.find((entry: any) => String(entry?.id).toLowerCase() === targetTrackId);
+      if (!track || !Array.isArray(track.clips)) return null;
+
+      const normalizedTrackId = String(track.id).toLowerCase();
+      const mediaType = normalizedTrackId === 'video' ? 'video' : normalizedTrackId === 'audio' ? 'audio' : null;
+      if (!mediaType) return null;
+
+      const clip = track.clips.find((entry: any) => String(entry?.id) === String(selection.clipId));
+      if (!clip) return null;
+
+      const start = Number(clip?.startTime ?? 0);
+      const baseDur =
+        typeof clip?.duration === 'number' && isFinite(clip.duration) && clip.duration > 0
+          ? clip.duration
+          : (Number(clip?.endTime ?? 0) - Number(clip?.startTime ?? 0)) || 0;
+      const end = Number(clip?.endTime ?? (start + baseDur));
+      if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+
+      const volume =
+        typeof clip?.volume === 'number' && isFinite(clip.volume) && clip.volume >= 0 && clip.volume <= 1
+          ? clip.volume
+          : undefined;
+      const mediaOffset =
+        typeof clip?.mediaOffset === 'number' && isFinite(clip.mediaOffset) && clip.mediaOffset >= 0
+          ? clip.mediaOffset
+          : 0;
+      const speed =
+        typeof clip?.speed === 'number' && isFinite(clip.speed) && clip.speed > 0
+          ? clip.speed
+          : 1.0;
+
+      return {
+        trackId: String(track.id),
+        clipId: String(clip.id),
+        clipStart: start,
+        clipEnd: end,
+        url: clip.url || clip.uri || clip.sourceUrl || undefined,
+        volume,
+        mediaOffset,
+        speed,
+        mediaType,
+      };
+    },
+    [timeline],
+  );
+
+  const volumeControlClip = useMemo<TimelineVolumeClip | null>(() => {
+    const selectedTimelineClip = findTimelineVolumeClipBySelection(selectedClip);
+    if (selectedTimelineClip) return selectedTimelineClip;
+    if (activeVideoClip) return { ...activeVideoClip, mediaType: 'video' };
+    if (activeAudioClip) return { ...activeAudioClip, mediaType: 'audio' };
+    return null;
+  }, [selectedClip, findTimelineVolumeClipBySelection, activeVideoClip, activeAudioClip]);
+
   const getActiveVisualTransitionPreview = useCallback(
     (time: number): ActiveVisualTransitionPreview | null => {
       const tl: any = timeline;
@@ -2132,18 +2206,19 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
 
   const handleVolumeChange = useCallback(
     (value: number) => {
-      if (!onTimelineChange || !activeVideoClip) return;
+      if (!onTimelineChange || !volumeControlClip) return;
       const vol = Math.min(1, Math.max(0, value));
+      const targetClip = volumeControlClip;
 
       onTimelineChange(prev => {
         const tl: any = prev || {};
         const tracks = Array.isArray(tl.tracks) ? tl.tracks.slice() : [];
-        const targetTrackId = String(activeVideoClip.trackId).toLowerCase();
+        const targetTrackId = String(targetClip.trackId).toLowerCase();
         const tIndex = tracks.findIndex((t: any) => String(t.id).toLowerCase() === targetTrackId);
         if (tIndex === -1) return prev;
         const track = tracks[tIndex];
         const clips = Array.isArray(track.clips) ? track.clips.slice() : [];
-        const cIndex = clips.findIndex((c: any) => String(c.id) === String(activeVideoClip.clipId));
+        const cIndex = clips.findIndex((c: any) => String(c.id) === String(targetClip.clipId));
         if (cIndex === -1) return prev;
         const clip = clips[cIndex];
         const nextClip = { ...clip, volume: vol };
@@ -2152,15 +2227,39 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
         return { ...tl, tracks: nextTracks };
       });
 
-      setActiveVideoClip(prev => (prev ? { ...prev, volume: vol } : prev));
-      const node = videoRef.current;
-      if (node) {
+      const isActiveVideoTarget =
+        targetClip.mediaType === 'video' &&
+        !!activeVideoClip &&
+        String(activeVideoClip.trackId) === String(targetClip.trackId) &&
+        String(activeVideoClip.clipId) === String(targetClip.clipId);
+      const isActiveAudioTarget =
+        targetClip.mediaType === 'audio' &&
+        !!activeAudioClip &&
+        String(activeAudioClip.trackId) === String(targetClip.trackId) &&
+        String(activeAudioClip.clipId) === String(targetClip.clipId);
+
+      if (isActiveVideoTarget) {
+        setActiveVideoClip(prev => (prev ? { ...prev, volume: vol } : prev));
+      }
+      if (isActiveAudioTarget) {
+        setActiveAudioClip(prev => (prev ? { ...prev, volume: vol } : prev));
+      }
+
+      const videoNode = videoRef.current;
+      if (isActiveVideoTarget && videoNode) {
         try {
-          node.volume = vol;
+          videoNode.volume = vol;
+        } catch {}
+      }
+
+      const audioNode = audioRef.current;
+      if (isActiveAudioTarget && audioNode) {
+        try {
+          audioNode.volume = vol;
         } catch {}
       }
     },
-    [onTimelineChange, activeVideoClip],
+    [onTimelineChange, volumeControlClip, activeVideoClip, activeAudioClip],
   );
 
 
@@ -2174,9 +2273,6 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
   // Split state from TimelineEditor
   const [canSplit, setCanSplit] = useState(false);
   const splitFnRef = useRef<(() => void) | null>(null);
-  
-  // Selected clip state hoisted from TimelineEditor
-  const [selectedClip, setSelectedClip] = useState<{ trackId: string; clipId: string } | null>(null);
 
   const handleSplitStateChange = useCallback((canSplitNow: boolean, splitFn: (() => void) | null) => {
     setCanSplit(canSplitNow);
@@ -2955,7 +3051,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                   >
                     {isPlaying ? '⏸ Pause' : '▶ Play'}
                   </button>
-                  {activeVideoClip && (
+                  {volumeControlClip && (
                     <div className="flex items-center gap-1 text-[10px]" style={{ color: 'var(--editor-text-muted)' }}>
                       <span>Vol</span>
                       <input
@@ -2964,8 +3060,8 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                         max={1}
                         step={0.05}
                         value={
-                          activeVideoClip && typeof activeVideoClip.volume === 'number'
-                            ? Math.min(1, Math.max(0, activeVideoClip.volume))
+                          volumeControlClip && typeof volumeControlClip.volume === 'number'
+                            ? Math.min(1, Math.max(0, volumeControlClip.volume))
                             : 1
                         }
                         onChange={e => handleVolumeChange(parseFloat(e.target.value))}

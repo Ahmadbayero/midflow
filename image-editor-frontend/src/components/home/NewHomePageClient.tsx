@@ -10,7 +10,7 @@ import type { Template } from '@/types/workflow'
 
 const HERO_TAGLINE_VARIANTS = [
   'Find the right one for any task.',
-  'Browse, recreate, and run in seconds.',
+  'Browse, remix, and run in seconds.',
   'Publish yours and earn every time it runs.',
 ]
 

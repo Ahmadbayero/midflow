@@ -5,6 +5,7 @@ from typing import Dict, Any, Optional
 from celery import Celery
 from celery.result import AsyncResult
 from .config import REDIS_URL
+from ai.agents.errors_agent import rewrite_workflow_error_for_user
 from .db import db_enabled, db_insert, db_update, now_iso, db_select_where
 from .profit_ledger import write_run_profit_ledger
 from .redis_client import add_credits, consume_credits
@@ -407,14 +408,32 @@ def get_task_status_payload(task_id: str) -> Dict[str, Any]:
                 logger.info(f"Task {task_id} completed successfully, updating DB")
                 update_task(task_id, {"status": "completed", "result": persisted_result, "updated_at": now_iso()})
             else:
+                # Rewrite raw error into a friendly message for the user
+                rec_payload = task_rec.get("payload") if isinstance(task_rec, dict) else {}
+                provider_id = None
+                model_id = None
+                try:
+                    if task_type == "ai.video_clone_analyze":
+                        provider_id = "openrouter"
+                        if isinstance(rec_payload, dict):
+                            model_id = rec_payload.get("llm_model")
+                except Exception:
+                    provider_id = provider_id or None
+                user_msg = rewrite_workflow_error_for_user(
+                    error_msg or "Task returned success=false",
+                    provider_id=provider_id,
+                    model_id=model_id,
+                    tool_name=task_type,
+                    current_message=None,
+                )
                 payload["state"] = "FAILURE"
-                payload["error"] = error_msg or "Task returned success=false"
+                payload["error"] = user_msg
                 logger.error(f"Task {task_id} completed with semantic failure: {payload['error']}")
                 update_task(
                     task_id,
                     {
                         "status": "failed",
-                        "error": payload["error"],
+                        "error": user_msg,
                         "result": persisted_result,
                         "updated_at": now_iso(),
                     },
@@ -431,7 +450,7 @@ def get_task_status_payload(task_id: str) -> Dict[str, Any]:
                 if semantic_success:
                     _update_workflow_step_status(workflow_id, step_id, "success")
                 else:
-                    _update_workflow_step_status(workflow_id, step_id, "error", error=error_msg)
+                    _update_workflow_step_status(workflow_id, step_id, "error", error=user_msg)
             # If this was a full workflow execution, mark the run completed and optionally mark steps
             if task_type == "ai.execute_workflow" and workflow_id:
                 if semantic_success:
@@ -455,11 +474,31 @@ def get_task_status_payload(task_id: str) -> Dict[str, Any]:
         except Exception:
             pass
     elif state == "FAILURE":
-        payload["error"] = str(result.info)
-        logger.error(f"Task {task_id} failed: {result.info}")
-        update_task(task_id, {"status": "failed", "error": str(result.info), "updated_at": now_iso()})
+        raw_info = str(result.info)
+        rec = _get_task_record(task_id)
+        task_type = rec.get("type") if isinstance(rec, dict) else None
+        rec_payload = rec.get("payload") if isinstance(rec, dict) else {}
+        provider_id = None
+        model_id = None
+        try:
+            if task_type == "ai.video_clone_analyze":
+                provider_id = "openrouter"
+                if isinstance(rec_payload, dict):
+                    model_id = rec_payload.get("llm_model")
+        except Exception:
+            provider_id = provider_id or None
+        friendly_error = rewrite_workflow_error_for_user(
+            raw_info,
+            provider_id=provider_id,
+            model_id=model_id,
+            tool_name=task_type,
+            current_message=None,
+        )
+        payload["error"] = friendly_error
+        logger.error(f"Task {task_id} failed: {raw_info}")
+        update_task(task_id, {"status": "failed", "error": friendly_error, "updated_at": now_iso()})
         if analysis_billing:
-            _update_analysis_run(task_id, analysis_billing, status="failed", error=str(result.info), credits_used=0)
+            _update_analysis_run(task_id, analysis_billing, status="failed", error=friendly_error, credits_used=0)
         # Update workflow step/run on failure
         try:
             # Fallback: try to parse context from info if it's a dict-like (rare)
@@ -471,7 +510,7 @@ def get_task_status_payload(task_id: str) -> Dict[str, Any]:
             except Exception:
                 pass
             if step_id and workflow_id:
-                _update_workflow_step_status(workflow_id, step_id, "error", error=str(result.info))
+                _update_workflow_step_status(workflow_id, step_id, "error", error=friendly_error)
             if task_type == "ai.execute_workflow" and workflow_id:
                 _update_latest_run_status(workflow_id, "failed")
         except Exception:

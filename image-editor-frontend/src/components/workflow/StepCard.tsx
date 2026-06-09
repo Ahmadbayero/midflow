@@ -13,6 +13,7 @@ import { StepCardUpload } from './StepCardUpload';
 import { StepCardEditorInput } from './StepCardEditorInput';
 import { StepCardDownload } from './StepCardDownload';
 import { StepCardButtonAction } from './StepCardButtonAction';
+import { StepCardChatAgent } from './StepCardChatAgent';
 import { StepCardInputText } from './StepCardInputText';
 import { StepCardDisplayInfo } from './StepCardDisplayInfo';
 
@@ -224,6 +225,11 @@ export interface StepCardProps {
   analysisPrompts?: { imagePrompts: string[]; videoPrompts: string[] };
   /** When true, renders as a compact horizontal bottom dock instead of a vertical card */
   dockMode?: boolean;
+  onChatAgentSubmit?: (message: string) => void;
+  onChatAgentApply?: () => void;
+  onChatAgentDiscard?: () => void;
+  chatAgentLoading?: boolean;
+  chatAgentError?: string | null;
 }
 
 export function StepCard({
@@ -265,6 +271,11 @@ export function StepCard({
   hoveredPromptIndex,
   analysisPrompts,
   dockMode = false,
+  onChatAgentSubmit,
+  onChatAgentApply,
+  onChatAgentDiscard,
+  chatAgentLoading = false,
+  chatAgentError = null,
 }: StepCardProps): React.ReactElement {
   const _typeOptions = useMemo(() => (
     [
@@ -1095,6 +1106,7 @@ export function StepCard({
   const durationParamKeys = useMemo(() => new Set(['duration', 'seconds', 'duration_seconds', 'video_length']), []);
   const resolutionParamKeys = useMemo(() => new Set(['resolution', 'quality', 'size', 'image_size']), []);
   const outputQualityParamKeys = useMemo(() => new Set(['output_quality']), []);
+  const videoDockAdvancedParamKeys = useMemo(() => new Set(['generate_audio', 'audio', 'sound', 'keep_original_sound']), []);
   const aspectRatioParam = useMemo(() => {
     return advancedParams.find((param: any) => {
       const key = String(param?.key || '').trim();
@@ -1157,9 +1169,10 @@ export function StepCard({
       if (durationParam && durationParamKeys.has(key)) return false;
       if (resolutionParam && resolutionParamKeys.has(key)) return false;
       if (outputQualityParam && outputQualityParamKeys.has(key)) return false;
+      if (isVideoStep && videoDockAdvancedParamKeys.has(key)) return false;
       return true;
     });
-  }, [advancedParams, aspectRatioParam, durationParam, durationParamKeys, outputQualityParam, outputQualityParamKeys, resolutionParam, resolutionParamKeys]);
+  }, [advancedParams, aspectRatioParam, durationParam, durationParamKeys, isVideoStep, outputQualityParam, outputQualityParamKeys, resolutionParam, resolutionParamKeys, videoDockAdvancedParamKeys]);
   const aspectRatioOptions = useMemo(() => {
     if (!aspectRatioParam || !Array.isArray((aspectRatioParam as any).enum)) return [] as string[];
     return ((aspectRatioParam as any).enum as any[])
@@ -1561,6 +1574,31 @@ export function StepCard({
       onInputChange(outputQualityKey, nextValue);
     }
   }, [inputValues, onInputChange, outputQualityParam, selectedOutputQualityValue, showModelPicker]);
+  useEffect(() => {
+    if (!showModelPicker || !isVideoStep || !Array.isArray(advancedParams) || advancedParams.length === 0) return;
+    for (const param of advancedParams) {
+      const key = String((param as any)?.key || '').trim();
+      const type = String((param as any)?.type || '').toLowerCase();
+      if (!videoDockAdvancedParamKeys.has(key) || type !== 'boolean') continue;
+
+      const currentValue = inputValues[key];
+      const hasCurrentValue = !(currentValue === undefined || currentValue === null || String(currentValue).trim() === '');
+      if (hasCurrentValue) continue;
+
+      const defaultValue = (param as any)?.default;
+      if (typeof defaultValue === 'boolean') {
+        onInputChange(key, defaultValue ? 'true' : 'false');
+        continue;
+      }
+
+      if (typeof defaultValue === 'string') {
+        const normalizedDefault = defaultValue.trim().toLowerCase();
+        if (normalizedDefault === 'true' || normalizedDefault === 'false') {
+          onInputChange(key, normalizedDefault);
+        }
+      }
+    }
+  }, [advancedParams, inputValues, isVideoStep, onInputChange, showModelPicker, videoDockAdvancedParamKeys]);
 
   const isStepDisabled = useMemo(() => {
     // Short-circuit: for now, do not disable any steps based on editor, upload, or refinement state.
@@ -1686,7 +1724,6 @@ export function StepCard({
               className="rounded-2xl p-3 backdrop-blur-xl"
               style={{
                 background: 'var(--editor-bg-secondary)',
-                boxShadow: '0 -8px 32px rgba(0, 0, 0, 0.4)',
               }}
             >
               {content}
@@ -1739,6 +1776,19 @@ export function StepCard({
           resolveMediaUrl={resolveMediaUrl}
           preferredMediaSrc={preferredMediaSrc}
           handleMediaLoadError={handleMediaLoadError}
+        />
+      );
+    }
+
+    if (step.component_type === 'chat_agent') {
+      return (
+        <StepCardChatAgent
+          step={step}
+          isBusy={chatAgentLoading}
+          error={chatAgentError}
+          onSubmitMessage={(message) => onChatAgentSubmit && onChatAgentSubmit(message)}
+          onApplyDraft={() => onChatAgentApply && onChatAgentApply()}
+          onDiscardDraft={() => onChatAgentDiscard && onChatAgentDiscard()}
         />
       );
     }
@@ -1898,6 +1948,23 @@ export function StepCard({
   };
 
   // ── Dock mode: compact horizontal bottom bar ──────────────────────────
+  if (step.component_type === 'chat_agent') {
+    return (
+      // <div className={`relative editor-card step-card--borderless-children w-full max-w-none ${isStepDisabled ? 'opacity-50' : ''}`}>
+        <div className="relative z-10 p-5 h-full flex flex-col">
+          <StepCardChatAgent
+            step={step}
+            isBusy={chatAgentLoading}
+            error={chatAgentError}
+            onSubmitMessage={(message) => onChatAgentSubmit && onChatAgentSubmit(message)}
+            onApplyDraft={() => onChatAgentApply && onChatAgentApply()}
+            onDiscardDraft={() => onChatAgentDiscard && onChatAgentDiscard()}
+          />
+        </div>
+      // </div>
+    );
+  }
+
   if (dockMode) {
     return (
       <StepCardDock
@@ -1908,6 +1975,11 @@ export function StepCard({
         inputMediaForStep={inputMediaForStep}
         excludedInputMediaIds={excludedInputMediaIds}
         onToggleInputMediaExclusion={onToggleInputMediaExclusion}
+        onReorderInputMedia={onReorderInputMedia}
+        handleInputMediaDragStart={handleInputMediaDragStart}
+        handleInputMediaDropOn={handleInputMediaDropOn}
+        handleInputMediaDragEnd={handleInputMediaDragEnd}
+        draggingInputMediaId={draggingInputMediaId}
         excludedPromptLineIndexes={excludedPromptLineIndexes}
         onTogglePromptLineExclusion={onTogglePromptLineExclusion}
         inputValues={inputValues}

@@ -7,7 +7,7 @@ import PublishWorkflowDialog from '@/components/workflow/PublishWorkflowDialog'
 import { PlusCircle, Sparkles } from 'lucide-react'
 import { useAuth } from '@/context/AuthProvider'
 import { supabase } from '@/lib/supabaseClient'
-import { createWorkflowFromTask } from '@/services/workflowActions'
+import { createWorkflowFromTask, createWorkflowFromToolsOrdered, type ManualToolKind } from '@/services/workflowActions'
 import { createWorkflowShareLink } from '@/services/workflowService'
 import { listMyMarketplaceTemplates, publishMarketplaceTemplate } from '@/services/templateService'
 import {
@@ -595,6 +595,41 @@ export default function DashboardPage() {
     }
   }, [isAnonymous, resetAllStateAndStorage, router])
 
+  // Create a new workflow from an ordered list of tools, with optional user request
+  const createWorkflowForToolsOrdered = React.useCallback(async (tools: ManualToolKind[], userRequest: string) => {
+    try {
+      if (creatingRef.current) return
+      creatingRef.current = true
+      setCreating(true)
+
+      resetAllStateAndStorage()
+      const saved = await createWorkflowFromToolsOrdered(tools, userRequest || '')
+      router.push(`/workflows/${saved.id}`)
+    } catch (e: any) {
+      const msg = e?.message || 'Could not create a new workflow.'
+      if (/Authentication required/i.test(msg) || /401/.test(msg)) {
+        const next = encodeURIComponent('/dashboard')
+        router.push(`/auth?next=${next}`)
+      } else {
+        const isCredits = /insufficient credits/i.test(msg) || /forbidden/i.test(msg) || /403/.test(msg)
+        if (isCredits) {
+          setQuotaModal({
+            visible: true,
+            title: 'Out of credits',
+            message: msg || 'Insufficient credits. Upgrade to continue.',
+            showSignIn: !!isAnonymous,
+            showBuy: !isAnonymous,
+          })
+        } else {
+          alert(msg)
+        }
+      }
+    } finally {
+      setCreating(false)
+      creatingRef.current = false
+    }
+  }, [isAnonymous, resetAllStateAndStorage, router])
+
   const onConfirmCreate = React.useCallback(async () => {
     const task = newTask.trim()
     if (!task || creating) return
@@ -660,6 +695,11 @@ export default function DashboardPage() {
             onOpenChange={setDialogOpen}
             onTaskChange={setNewTask}
             onConfirm={onConfirmCreate}
+            onConfirmWithTools={async (tools) => {
+              await createWorkflowForToolsOrdered(tools, newTask.trim())
+              setDialogOpen(false)
+              setNewTask('')
+            }}
           />
 
           {/* Saved Workflows section */}

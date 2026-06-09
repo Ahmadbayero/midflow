@@ -90,6 +90,11 @@ def _default_title_description_for_kind(kind: str) -> Dict[str, str]:
             "title": "Generate Voice",
             "description": "Generate audio from text using AI voices.",
         }
+    if k == "chat_agent":
+        return {
+            "title": "Story & Prompt Chat",
+            "description": "Chat to refine story/script and prompts for downstream steps. Changes are only applied after you approve them.",
+        }
     if k == "download":
         return {
             "title": "Download Results",
@@ -261,6 +266,51 @@ def _is_reference_video_ads_intent(user_request: str) -> bool:
         "ugc",
     ]
     return any(k in req for k in reference_video_keywords) and any(k in req for k in ad_keywords)
+
+
+def _is_story_like_intent(user_request: str) -> bool:
+    req = (user_request or "").lower()
+    if not req:
+        return False
+    story_keywords = [
+        "story",
+        "stories",
+        "storyboard",
+        "script",
+        "narration",
+        "voiceover",
+        "voice-over",
+        "scene",
+        "scenes",
+        "chapter",
+        "chapters",
+        "act",
+        "acts",
+        "plot",
+        "outline",
+    ]
+    return any(k in req for k in story_keywords) or _is_explainer_video_intent(user_request)
+
+
+def _inject_chat_agent_for_story_flows(step_configs: List[Dict[str, Any]], user_request: str) -> List[Dict[str, Any]]:
+    try:
+        items = [dict(s) for s in (step_configs or []) if isinstance(s, dict)]
+        if not items:
+            return items
+        # If already present, do nothing
+        if any(str(s.get("kind") or "") == "chat_agent" for s in items):
+            return items
+        # Only add for story-like intents
+        if not _is_story_like_intent(user_request):
+            return items
+        # Determine insertion point: after any leading upload/analyze_video steps
+        insert_idx = 0
+        while insert_idx < len(items) and str(items[insert_idx].get("kind") or "") in {"upload", "analyze_video"}:
+            insert_idx += 1
+        chat_cfg = {"kind": "chat_agent"}
+        return items[:insert_idx] + [chat_cfg] + items[insert_idx:]
+    except Exception:
+        return step_configs
 
 
 def _is_product_reference_ads_intent(user_request: str) -> bool:
@@ -870,6 +920,7 @@ def _validate_and_fix_configs(step_configs: List[Dict[str, Any]], user_request: 
 VALID_STEP_KINDS = [
     "upload",
     "analyze_video",
+    "chat_agent",
     "generate",
     "style",
     "blend",
@@ -894,12 +945,13 @@ BEFORE reading any other rules, check if the user is asking for an explainer vid
 
 Keywords that trigger this pattern: "explainer video", "storyboard", "educational video", "tutorial video", "how X works", "journey of", "explain how", "teach about", "learn about", "animated explainer".
 
-If YES, you MUST use this exact 5-step pattern (NO upload step, NO style step):
-1. "generate" - Create storyboard images from text.
-2. "tts" - Generate voiceover narration.
-3. "video_style" - Animate the generated images into video clips. Set "tool_name": "video.gen.image_to_video_batch".
-4. "editor" - Let user arrange and trim the final video.
-5. "download" - Download the result.
+If YES, you MUST use this pattern (NO upload step, NO style step):
+1. "chat_agent" - A non-executing chat step for iterating on story/script and downstream prompts (manual-apply only)
+2. "generate" - Create storyboard images from text.
+3. "tts" - Generate voiceover narration.
+4. "video_style" - Animate the generated images into video clips. Set "tool_name": "video.gen.image_to_video_batch".
+5. "editor" - Let user arrange and trim the final video.
+6. "download" - Download the result.
 
 Do NOT add an "upload" step for explainer videos unless the user explicitly says they have their own images/videos to use.
 Do NOT use "style" for explainer videos - use "generate" instead (pure text-to-image).
@@ -1637,6 +1689,8 @@ def arrange_workflow_with_configs(
         step_configs = _normalize_analysis_blocks(step_configs, user_request)
         # Validate the arrangement
         step_configs = _validate_and_fix_configs(step_configs, user_request)
+        # Inject a chat-agent control step for story-driven flows so users can iteratively refine narrative/script prompts
+        step_configs = _inject_chat_agent_for_story_flows(step_configs, user_request)
         
         logger.info(f"[WorkflowArranger] Final arrangement: {[s.get('kind') for s in step_configs]}")
         return step_configs
@@ -1648,6 +1702,7 @@ def arrange_workflow_with_configs(
         step_configs = [{"kind": k} for k in step_kinds]
         step_configs = _normalize_analysis_blocks(step_configs, user_request)
         step_configs = _validate_and_fix_configs(step_configs, user_request)
+        step_configs = _inject_chat_agent_for_story_flows(step_configs, user_request)
         return step_configs
 
 
@@ -1764,6 +1819,20 @@ def build_steps_from_configs(
             step_advanced_defaults = _collect_step_parameter_defaults(config, step_id)
             if step_advanced_defaults:
                 step_payload["advanced_defaults"] = step_advanced_defaults
+            steps.append(step_payload)
+
+        elif kind == "chat_agent":
+            # Non-executing control step for manual chat-based rewrites of downstream prompts/scripts
+            step_payload = {
+                "id": step_id,
+                "title": step_title or _default_title_description_for_kind("chat_agent")["title"],
+                "description": step_description or _default_title_description_for_kind("chat_agent")["description"],
+                "component_type": "chat_agent",
+                "required_parameters": [],
+                "origin": "agent",
+                "chat_messages": [],
+                "chat_agent_draft": None,
+            }
             steps.append(step_payload)
 
         elif kind == "analyze_video":
@@ -1997,6 +2066,21 @@ def build_steps_from_configs(
                 step_payload["advanced_defaults"] = step_advanced_defaults
             steps.append(step_payload)
         
+        elif kind == "chat_agent":
+            # Non-executing control step represented as a custom tool in the spec
+            title = str(config.get("title") or _default_title_description_for_kind("chat_agent")["title"])
+            spec_steps.append({
+                "id": step_id,
+                "kind": "custom_tool",
+                "title": title,
+                "description": description,
+                "input_from": input_from,
+                "ui": {
+                    "component_type": "chat_agent",
+                    "props": {"role": "chat_agent"},
+                },
+            })
+
         elif kind == "upscale":
             # AI-powered image upscaling/super-resolution
             title = config.get("title", "Upscale Images")

@@ -4,6 +4,7 @@ import type { WorkflowStepKind } from '@/services/workflowService';
 // Stable identifiers for the subset of compiler-supported workflow cases
 export type WorkflowCaseId =
   | 'ANALYZE_ONLY'
+  | 'ANALYZE_GENERATE'
   | 'IMAGE_GENERATE_STYLE'
   | 'IMAGE_GENERATE_STYLE_VIDEO_GENERATE'
   | 'IMAGE_GENERATE_STYLE_VIDEO_STYLE'
@@ -262,6 +263,20 @@ export function classifyWorkflowCaseFromSteps(steps: Step[]): WorkflowCaseId | n
     !hasTts
   ) {
     return 'ANALYZE_ONLY';
+  }
+
+  if (
+    hasAnalyzeVideo &&
+    hasGenerate &&
+    !hasStyle &&
+    !hasBlend &&
+    !hasUpscale &&
+    !hasVideoGenerate &&
+    !hasVideoStyle &&
+    !hasAutoCaption &&
+    !hasTts
+  ) {
+    return 'ANALYZE_GENERATE';
   }
 
   if (

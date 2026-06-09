@@ -11,6 +11,7 @@ import tempfile
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import time
 
 import httpx
 import shutil
@@ -723,34 +724,77 @@ def _call_reference_media_model(
         "max_tokens": 32768,
     }
 
-    try:
-        resp = httpx.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=60.0,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        logger.info("[VideoCloneAnalyzer] OpenRouter raw response: %s", json.dumps(data)[:-1])
-    except httpx.HTTPStatusError as e:
-        body = None
+    timeout = httpx.Timeout(10.0, read=50.0)
+    max_attempts = 3
+    backoff = 2.0
+    data: Dict[str, Any]
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, max_attempts + 1):
         try:
-            body = e.response.text
-        except Exception:
+            resp = httpx.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            logger.info("[VideoCloneAnalyzer] OpenRouter raw response: %s", json.dumps(data)[:-1])
+            break
+        except httpx.HTTPStatusError as e:
             body = None
-        logger.exception(
-            "[VideoCloneAnalyzer] OpenRouter HTTP error: %s | body=%s",
-            e,
-            (body[:500] if isinstance(body, str) else body),
+            try:
+                body = e.response.text
+            except Exception:
+                body = None
+            logger.exception(
+                "[VideoCloneAnalyzer] OpenRouter HTTP error: %s | body=%s",
+                e,
+                (body[:500] if isinstance(body, str) else body),
+            )
+            try:
+                status = e.response.status_code if e.response is not None else None
+            except Exception:
+                status = None
+            # Retry on transient/server errors
+            if status in {408, 409, 425, 429, 500, 502, 503, 504} and attempt < max_attempts:
+                last_exc = e
+                time.sleep(backoff)
+                backoff *= 2
+                continue
+            raise
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            logger.warning(
+                "[VideoCloneAnalyzer] OpenRouter network error (attempt %d/%d): %s",
+                attempt,
+                max_attempts,
+                e,
+            )
+            last_exc = e
+            if attempt < max_attempts:
+                time.sleep(backoff)
+                backoff *= 2
+                continue
+            # Fall through to final raise below
+        except Exception as e:
+            logger.exception("[VideoCloneAnalyzer] OpenRouter call failed: %s", e)
+            raise
+    else:
+        # Should not reach here because of break on success
+        pass
+
+    # If we exhausted retries without a successful response, raise a clear error
+    if 'data' not in locals():
+        msg = (
+            "Network timeout or connection error while contacting the analysis provider. "
+            "Please check your internet connection and try again."
         )
-        raise
-    except Exception as e:
-        logger.exception("[VideoCloneAnalyzer] OpenRouter call failed: %s", e)
-        raise
+        if last_exc is not None:
+            logger.error("[VideoCloneAnalyzer] Exhausted retries contacting OpenRouter: %s", last_exc)
+        raise RuntimeError(msg)
 
     raw = _extract_message_content_text(data)
     return _normalize_analysis_result(

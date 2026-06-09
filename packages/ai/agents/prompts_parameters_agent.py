@@ -417,7 +417,7 @@ def _merge_enriched_into_original(enriched: List[Dict], originals: List[StepConf
         return originals
 
     ENRICHABLE_FIELDS = {
-        "prompt", "provider_id", "model_id", "voice_id",
+        "prompt", "text", "provider_id", "model_id", "voice_id",
         "advanced_defaults",
         "description", "tool_name", "use_blend_images",
     }

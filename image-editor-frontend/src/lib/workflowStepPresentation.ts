@@ -4,6 +4,7 @@ import { getActiveTtsProviderName, getDefaultTtsModelId } from '@/lib/tts/provid
 export type WorkflowDisplayStepKind =
   | 'upload'
   | 'analyze_video'
+  | 'chat_agent'
   | 'generate'
   | 'style'
   | 'editor'
@@ -19,6 +20,7 @@ export type WorkflowDisplayStepKind =
 const STEP_TITLES: Record<WorkflowDisplayStepKind, string> = {
   upload: 'Upload Media',
   analyze_video: 'Analyze Reference Media',
+  chat_agent: 'Story Chat Agent',
   generate: 'Generate Images',
   style: 'Apply Styles',
   editor: 'Make Selection',
@@ -35,6 +37,7 @@ const STEP_TITLES: Record<WorkflowDisplayStepKind, string> = {
 const STEP_DESCRIPTIONS: Record<WorkflowDisplayStepKind, string> = {
   upload: 'Upload one or more media files to use in this workflow.',
   analyze_video: 'Analyze reference media into structured prompts for downstream generation.',
+  chat_agent: 'Chat to rewrite the story, script, and downstream prompts before applying changes.',
   generate: 'Generate images from text prompts.',
   style: 'Generate styled versions of uploaded or generated images.',
   editor: 'Open the editor and draw selections or masks.',
@@ -51,6 +54,7 @@ const STEP_DESCRIPTIONS: Record<WorkflowDisplayStepKind, string> = {
 const TITLE_ALIASES: Record<WorkflowDisplayStepKind, string[]> = {
   upload: ['upload', 'upload images', 'upload reference media', 'upload media'],
   analyze_video: ['analyze reference media', 'analyze reference media (ai)', 'analyze reference video', 'analyze video (ai)'],
+  chat_agent: ['story chat agent', 'chat agent', 'story rewrite agent', 'prompt rewrite agent'],
   generate: ['generate', 'generate (ai)', 'generate images', 'generate images (ai)'],
   style: ['style', 'style (ai)', 'stylize', 'stylize (ai)', 'apply styles', 'apply styles (ai)'],
   editor: ['editor', 'make selection', 'make selection (editor)'],
@@ -75,6 +79,7 @@ const DESCRIPTION_ALIASES: Record<WorkflowDisplayStepKind, string[]> = {
     'analyze upstream reference media and auto-fill downstream image and video prompts.',
     'analyze reference media into structured prompts for downstream generation.',
   ],
+  chat_agent: ['chat to rewrite the story, script, and downstream prompts before applying changes.'],
   generate: ['generate images from text prompts.'],
   style: ['generate styled versions of uploaded or generated images.'],
   editor: ['open the editor and draw selections or masks.'],
@@ -243,6 +248,7 @@ export function inferWorkflowDisplayStepKind(step?: Partial<Step> | null): Workf
 
   if (componentType === 'upload' || title.startsWith('upload')) return 'upload'
   if (componentType === 'download' || title.includes('download')) return 'download'
+  if (componentType === 'chat_agent') return 'chat_agent'
   if (paramKeySet.has('max_scenes') && (paramKeySet.has('brand_description') || paramKeySet.has('target_audience'))) return 'analyze_video'
   if (paramKeySet.has('voice_id') && paramKeySet.has('text')) return 'tts'
   if (title.includes('character replacement') || description.includes('character replacement') || id.includes('video_character_replace')) return 'video_character_replace'

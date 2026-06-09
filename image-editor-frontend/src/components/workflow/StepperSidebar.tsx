@@ -6,6 +6,7 @@ import {
   Download as DownloadIcon,
   FileText as FileTextIcon,
   Info as InfoIcon,
+  MessageSquare as MessageSquareIcon,
   Play as PlayIcon,
   Image as ImageIcon,
   AlertCircle as AlertCircleIcon,
@@ -25,6 +26,7 @@ import { inferWorkflowDisplayStepKind, normalizeStepTitle } from '@/lib/workflow
 type BuilderLikeStepKind =
   | 'upload'
   | 'analyze_video'
+  | 'chat_agent'
   | 'generate'
   | 'style'
   | 'editor'
@@ -268,6 +270,25 @@ export default function StepperSidebar({
                   >
                     <div className="h-8 w-8 rounded-lg flex items-center justify-center" style={{ background: 'var(--editor-accent-subtle)' }}><PlayIcon className="h-4 w-4" style={{ color: 'var(--editor-accent)' }} /></div>
                     <div className="flex flex-col text-left"><span className="font-medium">Analyze Reference Media</span><span className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Analyze upstream media and fill prompts</span></div>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={canAddKind?.chat_agent === false}
+                    title={
+                      canAddKind?.chat_agent === false
+                        ? 'Step currently not supported by this workflow, please create a new workflow around this step.'
+                        : ''
+                    }
+                    onClick={() => {
+                      if (canAddKind?.chat_agent === false) return;
+                      setIsAddOpen(false);
+                      onAddStep && onAddStep("chat_agent");
+                    }}
+                    className="w-full flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-white/5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    style={{ color: 'var(--editor-text-primary)' }}
+                  >
+                    <div className="h-8 w-8 rounded-lg flex items-center justify-center" style={{ background: 'var(--editor-accent-subtle)' }}><MessageSquareIcon className="h-4 w-4" style={{ color: 'var(--editor-accent)' }} /></div>
+                    <div className="flex flex-col text-left"><span className="font-medium">Story Chat Agent</span><span className="text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Chat to rewrite prompts below</span></div>
                   </button>
                   <button
                     type="button"
@@ -558,7 +579,7 @@ export default function StepperSidebar({
                         : ''
                     } ${isDragging ? 'opacity-60' : ''}`}
                     style={isSelected 
-                      ? { background: 'color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent)', color: 'var(--editor-text-primary)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 16%, var(--editor-border-hover))', boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 24px rgba(0, 0, 0, 0.16)' }
+                      ? { background: 'color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent)', color: 'var(--editor-text-primary)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 16%, var(--editor-border-hover))' }
                       : { background: 'var(--editor-bg-tertiary)', color: 'var(--editor-text-muted)' }
                     }
                     aria-current={isSelected ? 'step' : undefined}
@@ -590,7 +611,7 @@ export default function StepperSidebar({
             onDragEnd={clearDragState}
             className="flex items-center justify-center w-10 h-10 rounded-xl transition-all duration-200"
             style={trashActive
-              ? { background: 'rgba(239, 68, 68, 0.14)', color: '#fca5a5', border: '1px solid rgba(239, 68, 68, 0.28)', boxShadow: '0 10px 24px rgba(239, 68, 68, 0.16)' }
+              ? { background: 'rgba(239, 68, 68, 0.14)', color: '#fca5a5', border: '1px solid rgba(239, 68, 68, 0.28)' }
               : { background: 'color-mix(in srgb, var(--editor-bg-elevated) 88%, transparent)', color: 'var(--editor-text-muted)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 12%, var(--editor-border))' }}
             title={trashActive ? 'Drop here to delete this step' : 'Drag a step here to delete it'}
           >
@@ -919,7 +940,7 @@ export default function StepperSidebar({
                     <span
                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-all"
                       style={isSelected 
-                        ? { background: 'color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent)', color: 'var(--editor-text-primary)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 16%, var(--editor-border-hover))', boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 24px rgba(0, 0, 0, 0.16)' }
+                        ? { background: 'color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent)', color: 'var(--editor-text-primary)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 16%, var(--editor-border-hover))' }
                         : { background: 'var(--editor-bg-tertiary)', color: 'var(--editor-text-muted)' }
                       }
                     >
@@ -1000,7 +1021,7 @@ export default function StepperSidebar({
           onDragEnd={clearDragState}
           className="flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-medium transition-all duration-200"
           style={trashActive
-            ? { background: 'rgba(239, 68, 68, 0.14)', color: '#fca5a5', border: '1px solid rgba(239, 68, 68, 0.28)', boxShadow: '0 12px 30px rgba(239, 68, 68, 0.16)' }
+            ? { background: 'rgba(239, 68, 68, 0.14)', color: '#fca5a5', border: '1px solid rgba(239, 68, 68, 0.28)' }
             : { background: 'color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent)', color: 'var(--editor-text-muted)', border: '1px solid color-mix(in srgb, var(--editor-accent-muted) 12%, var(--editor-border))' }}
           title={trashActive ? 'Drop here to delete this step' : 'Drag a step into the bin to delete it'}
         >

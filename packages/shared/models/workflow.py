@@ -36,6 +36,8 @@ class WorkflowStep(BaseModel):
     max_files: Optional[int] = Field(None, description="Specifies the maximum number of files allowed for an upload step.")
     advanced_defaults: Optional[Dict[str, Any]] = Field(None, description="Optional seeded defaults for advanced model controls and per-step toggles.")
     supports_manual_mask_creation: Optional[bool] = Field(None, description="If true, this step supports both auto-generation and manual mask creation, showing two buttons to let the user choose.")
+    chat_messages: Optional[List[Dict[str, Any]]] = Field(None, description="Optional chat history for chat-agent workflow steps.")
+    chat_agent_draft: Optional[Dict[str, Any]] = Field(None, description="Optional pending downstream rewrite proposal for chat-agent workflow steps.")
 
 
 class Workflow(BaseModel):

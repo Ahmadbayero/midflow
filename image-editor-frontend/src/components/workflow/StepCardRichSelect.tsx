@@ -208,7 +208,7 @@ export function StepCardRichSelect({
       {mounted && open && createPortal(
         <div
           ref={menuRef}
-          className={cn('scrollbar-hide overflow-y-auto overscroll-contain rounded-2xl shadow-2xl backdrop-blur-md', isDockAppearance ? 'editor-dock-panel' : '')}
+          className={cn('scrollbar-hide overflow-y-auto overscroll-contain rounded-2xl backdrop-blur-md', isDockAppearance ? 'editor-dock-panel' : '')}
           style={{
             ...menuStyle,
             zIndex: 80,
@@ -252,9 +252,6 @@ export function StepCardRichSelect({
                           border: isDockAppearance && isSelected
                             ? '1px solid color-mix(in srgb, var(--editor-accent-muted) 18%, var(--editor-border-hover))'
                             : '1px solid transparent',
-                          boxShadow: isDockAppearance && isSelected
-                            ? 'inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 20px rgba(0, 0, 0, 0.16)'
-                            : 'none',
                         }}
                         onMouseEnter={(event) => {
                           if (option.disabled || isSelected) return;

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from PIL import Image
 from shared.models.artifacts import resolve_uri_to_path
+from shared.models.video_model_advanced_params import get_video_model_advanced_params
 from shared.models.provider_model_equivalents import get_atlascloud_equivalent, get_regenerate_model_equivalent
 from shared.models.provider_pricing import get_credits_per_unit
 from ai.utils.image_loader import load_image_pil, is_supabase_storage_path, ensure_local_path
@@ -1239,6 +1240,24 @@ def execute_plan_v2_dag(
                     out[k] = _coerce_advanced_value(v)
                 except Exception:
                     continue
+            try:
+                provider_id = step_vals.get("provider_id")
+                model_id = step_vals.get("model_id")
+                if isinstance(provider_id, str) and provider_id and isinstance(model_id, str) and model_id:
+                    adv_params = get_video_model_advanced_params(provider_id, model_id)
+                    for param in adv_params or []:
+                        if not isinstance(param, dict):
+                            continue
+                        key = str(param.get("key") or "").strip()
+                        if key not in {"generate_audio", "sound", "keep_original_sound"}:
+                            continue
+                        if key in out:
+                            continue
+                        default_value = _coerce_advanced_value(param.get("default"))
+                        if isinstance(default_value, bool):
+                            out[key] = default_value
+            except Exception:
+                pass
             return out
         except Exception:
             return {}

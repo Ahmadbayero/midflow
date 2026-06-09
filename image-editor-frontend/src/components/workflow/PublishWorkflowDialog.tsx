@@ -61,7 +61,6 @@ export default function PublishWorkflowDialog({
         style={{
           background: 'color-mix(in srgb, var(--editor-bg-secondary) 90%, transparent)',
           border: '1px solid var(--editor-border)',
-          boxShadow: '0 30px 100px rgba(0,0,0,0.35)',
           backdropFilter: 'blur(24px)',
         }}
       >

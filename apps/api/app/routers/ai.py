@@ -2,6 +2,8 @@ from typing import Dict, Any, Optional, Tuple, List
 import os
 import logging
 import math
+import json
+import difflib
 from fastapi import APIRouter, Header, HTTPException, Request
 from starlette.responses import StreamingResponse
 import uuid
@@ -10,6 +12,7 @@ from ..celery_client import celery_app, record_task
 from ..schemas import (
     CreateWorkflowRequest,
     RefineWorkflowRequest,
+    ChatAgentRewriteRequest,
     OrchestrateBatchCutoutsRequest,
     OrchestrateAutoMaskAndCutoutRequest,
     BuildAutoMaskCutoutPlanRequest,
@@ -37,6 +40,8 @@ from ai.executor.orchestrator import (
 from ai.agents.planner_v2 import build_scatter_inpaint_plan
 from ai.agents.plan_v2_llm import build_plan_v2_with_llm, build_plan_v2_from_steps, PlanV2PlannerDeps
 from ai.agents.errors_agent import rewrite_workflow_error_for_user
+from ai.agents.prompts_parameters_agent import enrich_prompt_parameters_for_workflow
+from ai.agents.chat_rewrite_agent import rewrite_downstream_prompts_for_workflow
 from ai.executor.materializer import execute_plan_v2, execute_plan_v2_generic, execute_plan_v2_dag
 from ai.executor.tool_registry import get_registry
 from shared.models.plan_v2 import PlanV2
@@ -56,6 +61,189 @@ from ..limiter import limiter
 
 router = APIRouter(prefix="/v1/ai", tags=["ai"])
 logger = logging.getLogger(__name__)
+
+
+def _normalize_step_kind_for_chat_rewrite(step: Dict[str, Any]) -> Optional[str]:
+    component_type = str(step.get("component_type") or "").strip().lower()
+    title = str(step.get("title") or "").strip().lower()
+    description = str(step.get("description") or "").strip().lower()
+    step_id = str(step.get("id") or "").strip().lower()
+    media_type = str(step.get("media_type") or "").strip().lower()
+    params = step.get("required_parameters") if isinstance(step.get("required_parameters"), list) else []
+    param_keys = {str((p or {}).get("key") or "").strip().lower() for p in params if isinstance(p, dict)}
+
+    if component_type == "chat_agent":
+        return None
+    if component_type == "upload":
+        return "upload"
+    if component_type == "download" or "download" in title:
+        return "download"
+    if component_type == "button_action" and param_keys.issuperset({"brand_description", "target_audience", "max_scenes"}):
+        return "analyze_video"
+    if component_type == "button_action" and param_keys.issuperset({"voice_id", "text"}):
+        return "tts"
+    if component_type == "button_action" and media_type == "video":
+        if "character replacement" in title or "character replacement" in description or "video_character_replace" in step_id:
+            return "video_style"
+        if "lip sync" in title or "lipsync" in title or "lip sync" in description or "lipsync" in description or "video_lipsync" in step_id:
+            return "video_lipsync"
+        if "auto caption" in title or "auto-caption" in title or "subtitle" in title or "auto caption" in description or "subtitle" in description:
+            return "auto_caption"
+        if "style video" in title or "stylize video" in description or "video_style" in step_id:
+            return "video_style"
+        return "video_generate"
+    if component_type == "button_action" and step.get("requires_editor_input"):
+        return None
+    if component_type == "button_action":
+        if "upscale" in title or "upscale" in description or "upscale" in step_id:
+            return "upscale"
+        if "style" in title or "style" in description or ("style" in step_id and "video" not in step_id):
+            return "style"
+        if param_keys.issuperset({"provider_id", "model_id", "prompt"}):
+            return "generate"
+    return None
+
+
+def _extract_param_default(step: Dict[str, Any], key: str) -> str:
+    params = step.get("required_parameters") if isinstance(step.get("required_parameters"), list) else []
+    for item in params:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("key") or "").strip().lower() == key.strip().lower():
+            value = item.get("default_value")
+            return "" if value is None else str(value)
+    return ""
+
+
+def _set_param_default(step: Dict[str, Any], key: str, value: Any, label: Optional[str] = None) -> None:
+    params = step.get("required_parameters") if isinstance(step.get("required_parameters"), list) else []
+    normalized_value = "" if value is None else str(value)
+    for item in params:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("key") or "").strip().lower() == key.strip().lower():
+            item["default_value"] = normalized_value
+            if label and not item.get("label"):
+                item["label"] = label
+            return
+    params.append({"key": key, "label": label or key, "default_value": normalized_value})
+    step["required_parameters"] = params
+
+
+def _stringify_field_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    except Exception:
+        return str(value)
+
+
+def _summarize_changed_text_lines(before_value: Any, after_value: Any) -> Tuple[str, str]:
+    before_text = _stringify_field_value(before_value)
+    after_text = _stringify_field_value(after_value)
+    if before_text == after_text:
+        return before_text, after_text
+    before_lines = before_text.split("\n")
+    after_lines = after_text.split("\n")
+    if len(before_lines) <= 1 and len(after_lines) <= 1:
+        return before_text, after_text
+    matcher = difflib.SequenceMatcher(a=before_lines, b=after_lines)
+    changed_before: List[str] = []
+    changed_after: List[str] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag in {"replace", "delete"}:
+            changed_before.extend(before_lines[i1:i2])
+        if tag in {"replace", "insert"}:
+            changed_after.extend(after_lines[j1:j2])
+    summarized_before = "\n".join(changed_before)
+    summarized_after = "\n".join(changed_after)
+    return summarized_before, summarized_after
+
+
+def _build_chat_rewrite_config(step: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    kind = _normalize_step_kind_for_chat_rewrite(step)
+    if not kind:
+        return None
+    config: Dict[str, Any] = {
+        "kind": kind,
+        "step_id": str(step.get("id") or ""),
+        "title": str(step.get("title") or ""),
+        "description": str(step.get("description") or ""),
+    }
+    provider_id = _extract_param_default(step, "provider_id")
+    model_id = _extract_param_default(step, "model_id")
+    prompt = _extract_param_default(step, "prompt")
+    text = _extract_param_default(step, "text")
+    voice_id = _extract_param_default(step, "voice_id")
+    if provider_id:
+        config["provider_id"] = provider_id
+    if model_id:
+        config["model_id"] = model_id
+    if prompt or kind in {"generate", "style", "video_generate", "video_style", "video_lipsync", "video_character_replace"}:
+        config["prompt"] = prompt
+    if text or kind == "tts":
+        config["text"] = text
+    if voice_id:
+        config["voice_id"] = voice_id
+    advanced_defaults = step.get("advanced_defaults") if isinstance(step.get("advanced_defaults"), dict) else None
+    if advanced_defaults:
+        config["advanced_defaults"] = {str(k): str(v) for k, v in advanced_defaults.items()}
+    return config
+
+
+def _apply_chat_rewrite_to_step(step: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
+    updated = dict(step)
+    updated["required_parameters"] = [dict(item) if isinstance(item, dict) else item for item in (step.get("required_parameters") or [])]
+    if "description" in config and config.get("description") is not None:
+        updated["description"] = str(config.get("description") or "")
+    if "prompt" in config and config.get("prompt") is not None:
+        _set_param_default(updated, "prompt", config.get("prompt"), "Prompt")
+    if "text" in config and config.get("text") is not None:
+        _set_param_default(updated, "text", config.get("text"), "Script")
+    if isinstance(config.get("advanced_defaults"), dict):
+        updated["advanced_defaults"] = {str(k): str(v) for k, v in dict(config.get("advanced_defaults") or {}).items()}
+    return updated
+
+
+def _collect_chat_rewrite_changes(before_step: Dict[str, Any], after_step: Dict[str, Any]) -> List[Dict[str, str]]:
+    changes: List[Dict[str, str]] = []
+    before_prompt = _extract_param_default(before_step, "prompt")
+    after_prompt = _extract_param_default(after_step, "prompt")
+    if before_prompt != after_prompt:
+        summarized_before_prompt, summarized_after_prompt = _summarize_changed_text_lines(before_prompt, after_prompt)
+        changes.append({
+            "key": "prompt",
+            "label": "Prompt",
+            "before": summarized_before_prompt,
+            "after": summarized_after_prompt,
+        })
+    before_text = _extract_param_default(before_step, "text")
+    after_text = _extract_param_default(after_step, "text")
+    if before_text != after_text:
+        summarized_before_text, summarized_after_text = _summarize_changed_text_lines(before_text, after_text)
+        changes.append({
+            "key": "text",
+            "label": "Script",
+            "before": summarized_before_text,
+            "after": summarized_after_text,
+        })
+    before_defaults = _stringify_field_value(before_step.get("advanced_defaults") if isinstance(before_step.get("advanced_defaults"), dict) else {})
+    after_defaults = _stringify_field_value(after_step.get("advanced_defaults") if isinstance(after_step.get("advanced_defaults"), dict) else {})
+    if before_defaults != after_defaults:
+        changes.append({
+            "key": "advanced_defaults",
+            "label": "Advanced defaults",
+            "before": before_defaults,
+            "after": after_defaults,
+        })
+    return changes
 
 # MVP allowlist and plan validator
 MVP_ALLOWED_TOOLS = {
@@ -100,6 +288,91 @@ def _validate_mvp_plan(pv2: PlanV2) -> Tuple[bool, Optional[str]]:
         return True, None
     except Exception as e:
         return False, str(e)
+
+
+@router.post("/planner/chat-agent-rewrite")
+@limiter.limit(RATE_LIMIT_GLOBAL)
+def ai_chat_agent_rewrite(payload: ChatAgentRewriteRequest, request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    token = get_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    claims = verify_any_token(token)
+    sub = claims.get("sub") or None
+    if not sub:
+        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+
+    normalized_plan = str(((claims.get("user_metadata") or {}).get("plan") or (claims.get("app_metadata") or {}).get("plan") or "free")).lower()
+    guest_ref = request.cookies.get("guest_ref") if normalized_plan in {"free", "anon", "anonymous"} else None
+    ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
+    if get_credits(sub) <= 0:
+        raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
+    consume_credits(sub, 1)
+
+    raw_steps = [dict(step) for step in (payload.current_steps or []) if isinstance(step, dict)]
+    target_ids = {str(step_id).strip() for step_id in (payload.target_step_ids or []) if str(step_id).strip()}
+    if not raw_steps:
+        return {"success": False, "error": "No workflow steps were provided."}
+    if not target_ids:
+        return {"success": False, "error": "No eligible downstream steps were selected."}
+
+    target_steps = [step for step in raw_steps if str(step.get("id") or "") in target_ids]
+    configs = [cfg for cfg in (_build_chat_rewrite_config(step) for step in target_steps) if isinstance(cfg, dict)]
+    if not configs:
+        return {"success": False, "error": "No supported downstream prompt steps were found below this chat step."}
+
+    history_lines: List[str] = []
+    for item in (payload.chat_history or []):
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user").strip().lower() or "user"
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        history_lines.append(f"{role}: {content}")
+    rewrite_text = str(payload.rewrite_request or "").strip()
+    user_request = (
+        f"Original workflow request:\n{str(payload.original_task or '').strip()}\n\n"
+        f"Rewrite request:\n{rewrite_text}\n\n"
+        f"Conversation so far:\n{chr(10).join(history_lines) if history_lines else '(none)'}\n\n"
+        "Rewrite only the selected downstream steps. Keep the same steps, same step order, same providers/models unless strictly unnecessary. Update only prompt-like content for the new story, script, and scenes."
+    )
+
+    try:
+        enriched_configs = rewrite_downstream_prompts_for_workflow(
+            user_request=user_request,
+            step_configs=configs,
+            model=payload.llm_model,
+        )
+    except Exception as exc:
+        logger.exception("[API] chat-agent-rewrite error: %s", str(exc))
+        return {"success": False, "error": str(exc)}
+
+    config_by_id = {str(cfg.get("step_id") or ""): cfg for cfg in enriched_configs if isinstance(cfg, dict)}
+    updated_steps: List[Dict[str, Any]] = []
+    changes: List[Dict[str, Any]] = []
+    for step in target_steps:
+        step_id = str(step.get("id") or "")
+        config = config_by_id.get(step_id)
+        if not config:
+            continue
+        updated_step = _apply_chat_rewrite_to_step(step, config)
+        field_changes = _collect_chat_rewrite_changes(step, updated_step)
+        if not field_changes:
+            continue
+        updated_steps.append(updated_step)
+        changes.append({
+            "step_id": step_id,
+            "step_title": str(updated_step.get("title") or step.get("title") or step_id),
+            "fields": field_changes,
+        })
+
+    assistant_message = f"I drafted story updates for {len(changes)} downstream step{'s' if len(changes) != 1 else ''}. Review them before applying."
+    return {
+        "success": True,
+        "assistant_message": assistant_message,
+        "updated_steps": updated_steps,
+        "changes": changes,
+    }
 
 
 def _infer_primary_model_from_plan(pv2: PlanV2, run_ctx: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:

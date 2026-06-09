@@ -18,12 +18,13 @@ import {
   compileWorkflowSpec,
   cleanupLocalStatic,
   upsertWorkflowPreview,
+  requestChatAgentRewrite,
   type WorkflowSpecPayload,
   type WorkflowStepSpecPayload,
   type WorkflowStepKind,
 } from '../../../services/workflowService'; 
 import { publishMarketplaceTemplate, updateTemplate } from '@/services/templateService';
-import { Step, Workflow } from '../../../types/workflow';
+import { Step, Workflow, type ChatAgentMessage, type ChatAgentStepChange } from '../../../types/workflow';
 import { UploadedMediaFile } from '../../../types/media';
 import { StepCard } from '../../../components/workflow/StepCard';
 import StepperSidebar from '../../../components/workflow/StepperSidebar';
@@ -393,6 +394,7 @@ export default function WorkflowPage() {
     const initial: Record<SidebarAddStepKind, boolean> = {
       upload: true,
       analyze_video: true,
+      chat_agent: true,
       generate: true,
       style: true,
       editor: true,
@@ -437,6 +439,9 @@ export default function WorkflowPage() {
             { key: 'max_scenes', label: 'Max Scenes' },
           ],
         } as Step;
+      }
+      if (kind === 'chat_agent') {
+        return null;
       }
       if (kind === 'generate') {
         return {
@@ -579,6 +584,8 @@ export default function WorkflowPage() {
   const [completedSteps, setCompletedSteps] = useState<Set<string>>(new Set()); 
   const [stepExecutionStatus, setStepExecutionStatus] = useState<Record<string, 'running' | 'success' | 'error' | null>>({});
   const [stepExecutionErrors, setStepExecutionErrors] = useState<Record<string, string | null>>({});
+  const [chatAgentLoadingByStep, setChatAgentLoadingByStep] = useState<Record<string, boolean>>({});
+  const [chatAgentErrorByStep, setChatAgentErrorByStep] = useState<Record<string, string | null>>({});
   const [analysisPromptsMap, setAnalysisPromptsMap] = useState<Record<string, { imagePrompts: string[]; videoPrompts: string[] }>>({});
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -627,6 +634,18 @@ export default function WorkflowPage() {
   }, [autoSaveGeneratedWorkflow, workflowId, steps]);
   // Keep the latest materialized PlanV2 from refine/execute to enable iterative refinement
   const [graphSpec, setGraphSpec] = useState<any | null>(null);
+  const persistWorkflowStepState = useCallback((nextSteps: Step[], nextGraphSpec?: any) => {
+    const state = useWorkflowStore.getState() as any;
+    const currentWorkflowId = state.workflowId || workflowId;
+    if (!currentWorkflowId) return;
+    autoSaveGeneratedWorkflow({
+      workflowId: currentWorkflowId,
+      steps: nextSteps,
+      graphSpecOverride: nextGraphSpec ?? graphSpec ?? undefined,
+      perform_uploads: false,
+      preserveStepData: true,
+    });
+  }, [autoSaveGeneratedWorkflow, workflowId, graphSpec]);
   // One-time guard to detect when a loaded PlanV2 graph is out of sync with the
   // current workflow steps (e.g., saved UGC templates whose step IDs changed
   // after the plan was compiled). When we detect that no Tool/Export nodes in
@@ -1921,6 +1940,7 @@ export default function WorkflowPage() {
   type SidebarAddStepKind =
     | 'upload'
     | 'analyze_video'
+    | 'chat_agent'
     | 'generate'
     | 'style'
     | 'editor'
@@ -2021,6 +2041,17 @@ export default function WorkflowPage() {
         ],
         media_source_step_id: previousMediaSource ? previousMediaSource.id : undefined,
         origin: 'manual',
+      } as Step;
+    } else if (kind === 'chat_agent') {
+      newStep = {
+        id: newId,
+        title: getCanonicalStepTitle('chat_agent'),
+        description: getCanonicalStepDescription('chat_agent'),
+        component_type: 'chat_agent',
+        required_parameters: [],
+        origin: 'manual',
+        chat_messages: [],
+        chat_agent_draft: null,
       } as Step;
     } else if (kind === 'generate') {
       newStep = {
@@ -2370,6 +2401,7 @@ export default function WorkflowPage() {
 
       if (step.component_type === 'upload') return 'upload';
       if (step.component_type === 'download' || title.includes('download')) return 'download';
+      if (step.component_type === 'chat_agent') return 'custom_tool';
       if (step.requires_editor_input) return 'custom_tool';
       if (isAnalyzeVideoStep(step)) return 'analyze_video';
 
@@ -2810,9 +2842,9 @@ export default function WorkflowPage() {
         description: step.description || '',
         input_from,
         ui: {
-          component_type: 'button_action',
+          component_type: step.component_type || 'button_action',
           props: {
-            role: step.requires_editor_input ? 'editor' : undefined,
+            role: step.requires_editor_input ? 'editor' : step.component_type === 'chat_agent' ? 'chat_agent' : undefined,
           },
         },
       });
@@ -2826,8 +2858,8 @@ export default function WorkflowPage() {
     };
   };
 
-  const recompilePlanFromSteps = async (): Promise<any | null> => {
-    const spec = buildWorkflowSpecFromSteps();
+  const recompilePlanFromSteps = async (stepsOverride?: Step[]): Promise<any | null> => {
+    const spec = buildWorkflowSpecFromSteps(stepsOverride);
     if (!spec) return null;
 
     try {
@@ -2892,6 +2924,198 @@ export default function WorkflowPage() {
   const handleInputChange = (stepId: string, parameterKey: string, value: string) => {
     setStepInputValue(stepId, parameterKey, value);
   };
+
+  const isChatAgentTargetStep = useCallback((step?: Step | null): boolean => {
+    if (!step || step.component_type !== 'button_action' || step.requires_editor_input) return false;
+    const kind = inferWorkflowDisplayStepKind(step);
+    return kind === 'generate'
+      || kind === 'style'
+      || kind === 'video_generate'
+      || kind === 'video_style'
+      || kind === 'video_character_replace'
+      || kind === 'video_lipsync'
+      || kind === 'tts';
+  }, []);
+
+  const getChatAgentTargetSteps = useCallback((chatStepId: string): Step[] => {
+    const startIndex = steps.findIndex((step) => step.id === chatStepId);
+    if (startIndex === -1) return [];
+    const result: Step[] = [];
+    for (let index = startIndex + 1; index < steps.length; index += 1) {
+      const candidate = steps[index];
+      if (!candidate) continue;
+      if (candidate.component_type === 'chat_agent') break;
+      if (isChatAgentTargetStep(candidate)) {
+        result.push(candidate);
+      }
+    }
+    return result;
+  }, [steps, isChatAgentTargetStep]);
+
+  const persistChatAgentDraft = useCallback((nextSteps: Step[]) => {
+    setWorkflowStoreSteps(nextSteps);
+    persistWorkflowStepState(nextSteps);
+  }, [persistWorkflowStepState, setWorkflowStoreSteps]);
+
+  const handleChatAgentSubmit = useCallback(async (stepId: string, message: string) => {
+    const chatStep = steps.find((step) => step.id === stepId);
+    if (!chatStep) return;
+
+    const targets = getChatAgentTargetSteps(stepId);
+    if (targets.length === 0) {
+      setChatAgentErrorByStep((prev) => ({ ...prev, [stepId]: 'Add supported generate, style, video, or TTS steps below this chat step before drafting changes.' }));
+      return;
+    }
+
+    const createdAt = new Date().toISOString();
+    const existingMessages = Array.isArray(chatStep.chat_messages) ? chatStep.chat_messages : [];
+    const nextMessages: ChatAgentMessage[] = [
+      ...existingMessages,
+      { role: 'user', content: message.trim(), created_at: createdAt },
+    ];
+
+    const pendingSteps = steps.map((step) => {
+      if (step.id !== stepId) return step;
+      return {
+        ...step,
+        chat_messages: nextMessages,
+        chat_agent_draft: null,
+      } as Step;
+    });
+
+    setChatAgentLoadingByStep((prev) => ({ ...prev, [stepId]: true }));
+    setChatAgentErrorByStep((prev) => ({ ...prev, [stepId]: null }));
+    setWorkflowStoreSteps(pendingSteps);
+
+    try {
+      const response = await requestChatAgentRewrite({
+        original_task: initialRequest || currentRequest || '',
+        rewrite_request: message.trim(),
+        current_steps: steps as any[],
+        target_step_ids: targets.map((step) => step.id),
+        chat_history: nextMessages.map((item) => ({ role: item.role, content: item.content })),
+      });
+
+      const assistantMessage = response.assistant_message || `I prepared a draft rewrite for ${response.changes?.length || 0} downstream steps.`;
+      const draftSteps = Array.isArray(response.updated_steps) ? (response.updated_steps as Step[]) : [];
+      const changes = Array.isArray(response.changes) ? (response.changes as ChatAgentStepChange[]) : [];
+      const completedMessages: ChatAgentMessage[] = [
+        ...nextMessages,
+        { role: 'assistant', content: assistantMessage, created_at: new Date().toISOString() },
+      ];
+
+      const nextSteps = pendingSteps.map((step) => {
+        if (step.id !== stepId) return step;
+        return {
+          ...step,
+          chat_messages: completedMessages,
+          chat_agent_draft: {
+            rewrite_request: message.trim(),
+            target_step_ids: targets.map((target) => target.id),
+            updated_steps: draftSteps,
+            changes,
+            assistant_message: assistantMessage,
+            created_at: createdAt,
+          },
+        } as Step;
+      });
+
+      persistChatAgentDraft(nextSteps);
+    } catch (error: any) {
+      setChatAgentErrorByStep((prev) => ({ ...prev, [stepId]: error?.message || 'Failed to draft downstream changes.' }));
+      setWorkflowStoreSteps(pendingSteps);
+    } finally {
+      setChatAgentLoadingByStep((prev) => ({ ...prev, [stepId]: false }));
+    }
+  }, [steps, getChatAgentTargetSteps, initialRequest, currentRequest, persistChatAgentDraft, setWorkflowStoreSteps]);
+
+  const handleChatAgentDiscard = useCallback((stepId: string) => {
+    const nextSteps = steps.map((step) => {
+      if (step.id !== stepId) return step;
+      return {
+        ...step,
+        chat_agent_draft: null,
+      } as Step;
+    });
+    setChatAgentErrorByStep((prev) => ({ ...prev, [stepId]: null }));
+    persistChatAgentDraft(nextSteps);
+  }, [steps, persistChatAgentDraft]);
+
+  const handleChatAgentApply = useCallback(async (stepId: string) => {
+    const chatStep = steps.find((step) => step.id === stepId);
+    const draft = chatStep?.chat_agent_draft;
+    if (!chatStep || !draft || !Array.isArray(draft.updated_steps) || draft.updated_steps.length === 0) {
+      setChatAgentErrorByStep((prev) => ({ ...prev, [stepId]: 'There is no pending draft to apply.' }));
+      return;
+    }
+
+    const updatedById = new Map<string, Step>();
+    draft.updated_steps.forEach((step) => {
+      if (step?.id) updatedById.set(step.id, step as Step);
+    });
+
+    const previousSteps = steps;
+    const previousInputValues = { ...(useWorkflowStore.getState().stepInputValues || {}) } as Record<string, Record<string, any>>;
+    const previousGraph = graphSpec;
+    const previousDirty = graphDirty;
+
+    const nextSteps = steps.map((step) => {
+      if (step.id === stepId) {
+        return {
+          ...step,
+          chat_agent_draft: null,
+        } as Step;
+      }
+      const updated = updatedById.get(step.id);
+      if (!updated) return step;
+      return {
+        ...step,
+        ...updated,
+        media: step.media,
+        selections: step.selections,
+        preloaded_editor_selections: step.preloaded_editor_selections,
+      } as Step;
+    });
+
+    const nextInputValues: Record<string, Record<string, any>> = { ...previousInputValues };
+    updatedById.forEach((updatedStep, updatedStepId) => {
+      const currentValues = { ...(nextInputValues[updatedStepId] || {}) };
+      if (Array.isArray(updatedStep.required_parameters)) {
+        updatedStep.required_parameters.forEach((param: any) => {
+          const key = String(param?.key || '');
+          if (!key) return;
+          currentValues[key] = param?.default_value ?? '';
+        });
+      }
+      if (updatedStep.advanced_defaults && typeof updatedStep.advanced_defaults === 'object') {
+        Object.entries(updatedStep.advanced_defaults).forEach(([key, value]) => {
+          currentValues[key] = value;
+        });
+      }
+      nextInputValues[updatedStepId] = currentValues;
+    });
+
+    setChatAgentLoadingByStep((prev) => ({ ...prev, [stepId]: true }));
+    setChatAgentErrorByStep((prev) => ({ ...prev, [stepId]: null }));
+    setWorkflowStoreSteps(nextSteps);
+    useWorkflowStore.setState({ stepInputValues: nextInputValues, hasUnsavedChanges: true } as any);
+    setGraphDirty(true);
+
+    const nextPlan = await recompilePlanFromSteps(nextSteps);
+    if (!nextPlan) {
+      setWorkflowStoreSteps(previousSteps);
+      useWorkflowStore.setState({ stepInputValues: previousInputValues, hasUnsavedChanges: true } as any);
+      setGraphSpec(previousGraph);
+      setGraphSpecStore(previousGraph);
+      setGraphDirty(previousDirty);
+      setChatAgentLoadingByStep((prev) => ({ ...prev, [stepId]: false }));
+      setChatAgentErrorByStep((prev) => ({ ...prev, [stepId]: 'Failed to compile the workflow after applying the draft. Your previous steps were restored.' }));
+      return;
+    }
+
+    persistWorkflowStepState(nextSteps, nextPlan);
+    setChatAgentLoadingByStep((prev) => ({ ...prev, [stepId]: false }));
+  }, [steps, graphSpec, graphDirty, persistWorkflowStepState, setGraphSpecStore, setWorkflowStoreSteps, recompilePlanFromSteps, setGraphDirty]);
 
   const getAnalysisTargetSteps = (analysisStepId: string): { imageStep?: Step; videoStep?: Step } => {
     const stepIndex = steps.findIndex((s) => s.id === analysisStepId);
@@ -6223,25 +6447,27 @@ export default function WorkflowPage() {
                 />
               </div>
 
-              {/* Middle: Results panel fills the remaining space */}
-              <div className="flex-1 min-h-0 overflow-y-auto scrollbar-hide">
-                <div className="w-full h-full">
+              {/* Middle: Results panel fills the remaining space (hidden for chat_agent) */}
+              {selectedStep?.component_type !== 'chat_agent' ? (
+                <div className="flex-1 min-h-0 overflow-y-auto scrollbar-hide">
                   <div className="w-full h-full">
-                    <ResultsPanel
-                      step={selectedStep}
-                      mediaFilesForStep={selectedMediaFilesForStep}
-                      onMediaToggleSelection={(mediaId) => selectedStep && handleMediaToggleSelection(selectedStep.id, mediaId)}
-                      onFileDelete={(fileId) => selectedStep && handleFileDelete(selectedStep.id, fileId)}
-                      onRegenerateMedia={(mediaId) => selectedStep && handleRegenerateMedia(selectedStep.id, mediaId)}
-                      onHoverPromptIndex={setHoveredPromptIndex}
-                      onResultsCountChange={setResultsCount}
-                    />
+                    <div className="w-full h-full">
+                      <ResultsPanel
+                        step={selectedStep}
+                        mediaFilesForStep={selectedMediaFilesForStep}
+                        onMediaToggleSelection={(mediaId) => selectedStep && handleMediaToggleSelection(selectedStep.id, mediaId)}
+                        onFileDelete={(fileId) => selectedStep && handleFileDelete(selectedStep.id, fileId)}
+                        onRegenerateMedia={(mediaId) => selectedStep && handleRegenerateMedia(selectedStep.id, mediaId)}
+                        onHoverPromptIndex={setHoveredPromptIndex}
+                        onResultsCountChange={setResultsCount}
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
+              ) : null}
 
-              {/* Bottom: Step configuration dock */}
-              <div className="shrink-0">
+              {/* Bottom: Step configuration dock (fills remaining space for chat_agent) */}
+              <div className={selectedStep?.component_type === 'chat_agent' ? 'flex-1 min-h-0 flex flex-col' : 'shrink-0'}>
                 {selectedStep ? (
                   <StepCard
                     key={selectedStep.id}
@@ -6283,6 +6509,11 @@ export default function WorkflowPage() {
                     hoveredPromptIndex={hoveredPromptIndex}
                     analysisPrompts={analysisPromptsMap[selectedStep.id]}
                     dockMode={true}
+                    onChatAgentSubmit={(message) => handleChatAgentSubmit(selectedStep.id, message)}
+                    onChatAgentApply={() => handleChatAgentApply(selectedStep.id)}
+                    onChatAgentDiscard={() => handleChatAgentDiscard(selectedStep.id)}
+                    chatAgentLoading={!!chatAgentLoadingByStep[selectedStep.id]}
+                    chatAgentError={chatAgentErrorByStep[selectedStep.id] || null}
                   />
                 ) : null}
               </div>

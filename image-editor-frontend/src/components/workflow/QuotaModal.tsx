@@ -19,7 +19,7 @@ export function QuotaModal({ visible, title, message, showSignIn, showBuy, onClo
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div
-        className="relative overflow-hidden w-full max-w-md rounded-lg shadow-lg p-6"
+        className="relative overflow-hidden w-full max-w-md rounded-lg p-6"
         style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}
       >
         <GlowingEffect

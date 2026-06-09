@@ -9,6 +9,7 @@ import type { WorkflowSpecPayload, WorkflowStepSpecPayload, WorkflowStepKind } f
 type ManualStepKind =
   | 'upload'
   | 'analyze_video'
+  | 'chat_agent'
   | 'generate'
   | 'style'
   | 'editor'
@@ -38,6 +39,13 @@ export const MANUAL_TOOL_PRESETS: ManualToolPreset[] = [
     description: 'Generate images from text prompts',
     workflowName: 'Generate Images Workflow',
     sequence: ['generate', 'download'],
+  },
+  {
+    kind: 'chat_agent',
+    label: 'Story Agent',
+    description: 'Chat with an agent that rewrites downstream story, prompt, and script steps',
+    workflowName: 'Chat & Story Agent Workflow',
+    sequence: ['chat_agent', 'generate', 'download'],
   },
   {
     kind: 'analyze_video',
@@ -158,6 +166,19 @@ function buildStep(kind: ManualStepKind, id: string, existingSteps: Step[], next
       ],
       media_source_step_id: previousMediaSource ? previousMediaSource.id : undefined,
       origin: 'manual',
+    } as Step
+  }
+
+  if (kind === 'chat_agent') {
+    return {
+      id,
+      title: getCanonicalStepTitle('chat_agent'),
+      description: getCanonicalStepDescription('chat_agent'),
+      component_type: 'chat_agent',
+      required_parameters: [],
+      origin: 'manual',
+      chat_messages: [],
+      chat_agent_draft: null,
     } as Step
   }
 
@@ -340,6 +361,7 @@ function inferSpecKindForStep(step: Step, index: number, allSteps: Step[]): Work
 
   if (step.component_type === 'upload') return 'upload'
   if (step.component_type === 'download' || title.includes('download')) return 'download'
+  if (step.component_type === 'chat_agent') return 'custom_tool'
 
   const paramKeys = Array.isArray(step.required_parameters)
     ? step.required_parameters.map((p) => String(p?.key || ''))
@@ -717,8 +739,10 @@ function buildWorkflowSpecFromSteps(params: {
       description: step.description || '',
       input_from,
       ui: {
-        component_type: 'button_action',
-        props: {},
+        component_type: step.component_type || 'button_action',
+        props: {
+          role: step.requires_editor_input ? 'editor' : step.component_type === 'chat_agent' ? 'chat_agent' : undefined,
+        },
       },
     })
   })
@@ -911,6 +935,145 @@ export async function createWorkflowFromManualTool(kind: ManualToolKind): Promis
     }
   } catch {
     // Best-effort: workflow can still self-compile on first open.
+  }
+
+  return saved
+}
+
+// Normalize an ordered list of tools into a full ManualStepKind sequence by
+// auto-inserting implied steps like 'upload' at the beginning (when a consumer
+// is selected with no prior producer) and 'download' at the end.
+function normalizeToolSequence(kinds: ManualToolKind[]): ManualStepKind[] {
+  const seq: ManualStepKind[] = []
+  const needsMedia = (k: ManualToolKind) => (
+    k === 'style' ||
+    k === 'editor' ||
+    k === 'upscale' ||
+    k === 'video_style' ||
+    k === 'video_lipsync' ||
+    k === 'video_character_replace' ||
+    k === 'auto_caption' ||
+    k === 'analyze_video'
+  )
+  kinds.forEach((k) => {
+    const requiresInput = needsMedia(k)
+    const hasProducerBefore = seq.includes('upload') || seq.includes('generate') || seq.includes('video_generate')
+    if (requiresInput && !hasProducerBefore) {
+      seq.push('upload')
+    }
+    seq.push(k)
+  })
+  if (seq.length === 0) return []
+  if (seq[seq.length - 1] !== 'download') {
+    seq.push('download')
+  }
+  return seq
+}
+
+// Lightweight front-end validation for strict composer mode.
+export function isCompatibleToolSequence(kinds: ManualToolKind[]): boolean {
+  if (!Array.isArray(kinds)) return false
+  type Ctx = 'none' | 'image' | 'video' | 'audio'
+  const chatAgentSupportedTargets: ManualToolKind[] = [
+    'generate',
+    'style',
+    'video_generate',
+    'video_style',
+    'video_character_replace',
+    'video_lipsync',
+    'tts',
+  ]
+  let ctx: Ctx = 'none'
+  for (let i = 0; i < kinds.length; i++) {
+    const k = kinds[i]
+    if (k === 'chat_agent') {
+      let hasSupportedTarget = false
+      for (let j = i + 1; j < kinds.length; j++) {
+        const next = kinds[j]
+        if (next === 'chat_agent') break
+        if (chatAgentSupportedTargets.includes(next)) {
+          hasSupportedTarget = true
+          break
+        }
+      }
+      if (!hasSupportedTarget) return false
+      continue
+    }
+    if (k === 'generate') { ctx = 'image'; continue }
+    if (k === 'video_generate') { ctx = 'video'; continue }
+    if (k === 'tts') {
+      // TTS should be terminal (we'll auto-append download later)
+      if (i !== kinds.length - 1) return false
+      ctx = 'audio'
+      continue
+    }
+    if (k === 'style' || k === 'upscale' || k === 'editor') {
+      if (ctx === 'video' || ctx === 'audio') return false
+      // Allow auto-insert upload if none; treat output as image
+      ctx = 'image'
+      continue
+    }
+    if (k === 'video_style') {
+      // Accept image->video and video->video, or none (auto-insert upload)
+      if (ctx === 'audio') return false
+      ctx = 'video'
+      continue
+    }
+    if (k === 'video_lipsync' || k === 'auto_caption' || k === 'video_character_replace') {
+      // Require a video context or allow auto-upload if none
+      if (ctx === 'image' || ctx === 'audio') return false
+      ctx = 'video'
+      continue
+    }
+    if (k === 'analyze_video') {
+      // Neutral for media context; allows auto-insert upload when needed at build time
+      continue
+    }
+  }
+  return true
+}
+
+export async function createWorkflowFromToolsOrdered(kinds: ManualToolKind[], userRequest: string): Promise<SavedWorkflow> {
+  const ordered = Array.isArray(kinds) ? kinds : []
+  if (ordered.length === 0 && !userRequest.trim()) throw new Error('Please add at least one tool or describe your project')
+  if (!isCompatibleToolSequence(ordered)) throw new Error('The selected tools are not compatible in this order')
+
+  const expanded = normalizeToolSequence(ordered)
+  if (expanded.length === 0) throw new Error('No tools selected')
+
+  const steps: Step[] = []
+  expanded.forEach((stepKind, index) => {
+    const id = makeStepId(index, stepKind)
+    const nextKind = index < expanded.length - 1 ? expanded[index + 1] : undefined
+    steps.push(buildStep(stepKind, id, steps, nextKind))
+  })
+
+  const workflowName = userRequest.trim() || ordered.join(' · ')
+
+  const saved = await saveWorkflow({
+    name: workflowName,
+    request: { user_request: workflowName, refinement_requests: [] },
+    steps,
+    perform_uploads: false,
+  })
+
+  if (!saved?.id) throw new Error('Failed to save workflow')
+
+  try {
+    const spec = buildWorkflowSpecFromSteps({ workflowId: saved.id, workflowName, steps })
+    const compiled = await compileWorkflowSpec(spec)
+    const plan = compiled?.plan
+    if (plan && typeof plan === 'object' && Object.keys(plan).length > 0) {
+      await updateWorkflow(saved.id, {
+        name: workflowName,
+        request: { user_request: workflowName, refinement_requests: [] },
+        steps,
+        graph_spec: plan,
+        perform_uploads: false,
+      })
+    }
+  } catch {
+    // Best-effort; workflow can still self-compile when opened.
   }
 
   return saved

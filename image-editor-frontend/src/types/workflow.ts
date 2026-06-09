@@ -2,11 +2,32 @@
  * Types for workflow generation and management
  */
 
+import { SelectionArea } from './media';
+
 // Defines the structure for a workflow parameter, especially for input_text components
 export interface WorkflowParameter {
   key: string; // Unique identifier for the parameter
   label: string; // User-friendly label for the input field
   default_value?: string; // Optional default value
+}
+
+export interface ChatAgentMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  created_at?: string;
+}
+
+export interface ChatAgentFieldChange {
+  key: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface ChatAgentStepChange {
+  step_id: string;
+  step_title: string;
+  fields: ChatAgentFieldChange[];
 }
 
 // Defines the modes for the editor when opened from a workflow step
@@ -16,8 +37,6 @@ export type EditorMode =
   | 'crop_definition' 
   | 'multi_area_selection'
   | 'generic_selection'; // A default or generic selection mode
-
-import { SelectionArea } from './media';
 
 export interface Step {
   id: string;
@@ -41,6 +60,15 @@ export interface Step {
   show_masks?: boolean; // If false, UI will hide masks/overlays for this step
   supports_manual_mask_creation?: boolean; // If true, this step supports both auto-generation and manual mask creation
   media_type?: 'image' | 'video' | 'audio'; // Optional hint for whether this step primarily works with images, videos, or audio
+  chat_messages?: ChatAgentMessage[];
+  chat_agent_draft?: {
+    rewrite_request: string;
+    target_step_ids: string[];
+    updated_steps: Step[];
+    changes: ChatAgentStepChange[];
+    assistant_message?: string;
+    created_at?: string;
+  } | null;
 }
 
 export interface TimelineClip {

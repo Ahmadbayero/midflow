@@ -978,6 +978,36 @@ export interface CompileWorkflowSpecResponse {
   warning?: string;
 }
 
+export interface ChatAgentRewriteFieldChange {
+  key: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface ChatAgentRewriteStepChange {
+  step_id: string;
+  step_title: string;
+  fields: ChatAgentRewriteFieldChange[];
+}
+
+export interface ChatAgentRewriteRequestPayload {
+  original_task: string;
+  rewrite_request: string;
+  current_steps: Record<string, any>[];
+  target_step_ids: string[];
+  chat_history?: Array<{ role: string; content: string }>;
+  llm_model?: string;
+}
+
+export interface ChatAgentRewriteResponse {
+  success: boolean;
+  assistant_message?: string;
+  updated_steps?: Record<string, any>[];
+  changes?: ChatAgentRewriteStepChange[];
+  error?: string;
+}
+
 export async function compileWorkflowSpec(spec: WorkflowSpecPayload): Promise<CompileWorkflowSpecResponse> {
   const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
   const resp = await authFetch(`${API_BASE}/v1/ai/planner/compile-spec`, {
@@ -997,6 +1027,30 @@ export async function compileWorkflowSpec(spec: WorkflowSpecPayload): Promise<Co
   let data: any;
   try { data = JSON.parse(text); } catch { data = { plan: null, warning: 'Invalid JSON from compile-spec' }; }
   return data as CompileWorkflowSpecResponse;
+}
+
+export async function requestChatAgentRewrite(payload: ChatAgentRewriteRequestPayload): Promise<ChatAgentRewriteResponse> {
+  const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+  const resp = await authFetch(`${API_BASE}/v1/ai/planner/chat-agent-rewrite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  const text = await resp.text();
+  let data: any;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = { success: false, error: text || `HTTP ${resp.status}` };
+  }
+
+  if (!resp.ok || !data?.success) {
+    const msg = data?.detail || data?.message || data?.error || `HTTP ${resp.status}`;
+    throw new Error(msg);
+  }
+
+  return data as ChatAgentRewriteResponse;
 }
 
 export async function cleanupLocalStatic(paths: string[]): Promise<void> {

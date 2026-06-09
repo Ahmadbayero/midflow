@@ -26,6 +26,15 @@ class RefineWorkflowRequest(BaseModel):
     previous_graph_spec: Optional[Dict[str, Any]] = None
 
 
+class ChatAgentRewriteRequest(BaseModel):
+    original_task: str
+    rewrite_request: str
+    current_steps: List[Dict[str, Any]]
+    target_step_ids: List[str]
+    chat_history: Optional[List[Dict[str, Any]]] = None
+    llm_model: Optional[str] = None
+
+
 class PlanExecutionRequest(BaseModel):
     steps: List[Dict[str, Any]]
 

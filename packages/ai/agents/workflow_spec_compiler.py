@@ -152,6 +152,91 @@ def build_plan_v2_from_spec(spec: WorkflowSpec, *, dataset_key: str = "dataset.a
     ):
         return PlanV2(graph=Graph(nodes=[], edges=[]), budgets=Budgets(max_parallel=8, timeout_sec=1800))
 
+    if (
+        has_analyze_video
+        and has_generate
+        and not has_style
+        and not has_blend
+        and not has_upscale
+        and not has_video_generate
+        and not has_video_style
+        and not has_auto_caption
+        and not has_tts
+    ):
+        print("[Compiler] CASE ANALYZE+GENERATE TRIGGERED: analyze_video + generate")
+
+        generate_step = generate_steps[0]
+        download_step: Optional[WorkflowStepSpec] = download_steps[0] if download_steps else None
+
+        nodes: List[Any] = []
+        edges: List[Edge] = []
+
+        gen_cfg: WorkflowToolConfig = generate_step.tool or WorkflowToolConfig(
+            name="image.gen.text_to_image_batch",
+            params={},
+        )
+        gen_params: Dict[str, Any] = dict(gen_cfg.params or {})
+
+        gen_params.setdefault("provider_id", f"${{step.{generate_step.id}.provider_id}}")
+        gen_params.setdefault("model_id", f"${{step.{generate_step.id}.model_id}}")
+        gen_params.setdefault("prompt", f"${{step.{generate_step.id}.prompt}}")
+
+        if "items" not in gen_params:
+            gen_params["items"] = [
+                {
+                    "output_uri": f"static://processed/${{run.id}}/{generate_step.id}/${{uuid()}}/generated.png",
+                }
+            ]
+
+        gen_params["items"] = [
+            {k: v for k, v in dict(it).items() if v is not None}
+            for it in (gen_params.get("items") or [])
+            if it
+        ]
+
+        gen_node_id = f"node.{generate_step.id}.t2i"
+        gen_node = ToolNode(
+            id=gen_node_id,
+            tool=gen_cfg.name or "image.gen.text_to_image_batch",
+            params=gen_params,
+        )
+        gen_node.metadata = {"ui_step_id": generate_step.id}
+        nodes.append(gen_node)
+
+        gather_id = f"gather.{generate_step.id}"
+        gather = GatherNode(id=gather_id, inputs=[gen_node_id], reduce="concat")
+        nodes.append(gather)
+        edges.append(Edge(from_=gen_node_id, to=gather_id))
+
+        export_id = f"export.{generate_step.id}.auto"
+        export = ExportNode(
+            id=export_id,
+            params={
+                "artifacts": f"${{select.artifacts(from='{gen_node_id}')}}",
+                "to_step_id": generate_step.id,
+            },
+        )
+        export.metadata = {"ui_step_id": generate_step.id, "auto_generated": True}
+        nodes.append(export)
+        edges.append(Edge(from_=gather_id, to=export_id))
+
+        if download_step is not None:
+            export_dl_id = f"export.{download_step.id}.auto"
+            export_dl = ExportNode(
+                id=export_dl_id,
+                params={
+                    "artifacts": f"${{select.artifacts(from='{gen_node_id}')}}",
+                    "to_step_id": download_step.id,
+                },
+            )
+            export_dl.metadata = {"ui_step_id": download_step.id, "auto_generated": True}
+            nodes.append(export_dl)
+            edges.append(Edge(from_=export_id, to=export_dl_id))
+
+        graph = Graph(nodes=nodes, edges=edges)
+        budgets = Budgets(max_parallel=8, timeout_sec=1800)
+        return PlanV2(graph=graph, budgets=budgets)
+
     # Case 0: Generate + Style (mixed image workflow, optional upload, no video tools)
     #
     # Example: "Generate an image of a cat on a couch, then I want to add a hat to the cat"

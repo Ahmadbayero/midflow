@@ -17,6 +17,11 @@ export type StepCardDockProps = {
   inputMediaForStep?: UploadedMediaFile[];
   excludedInputMediaIds?: Set<string>;
   onToggleInputMediaExclusion?: (id: string) => void;
+  onReorderInputMedia?: (newOrderIds: string[]) => void;
+  handleInputMediaDragStart?: (id: string) => void;
+  handleInputMediaDropOn?: (id: string) => void;
+  handleInputMediaDragEnd?: () => void;
+  draggingInputMediaId?: string | null;
   excludedPromptLineIndexes?: Set<number>;
   onTogglePromptLineExclusion?: (index: number) => void;
   inputValues: Record<string, any>;
@@ -81,6 +86,11 @@ export function StepCardDock({
   inputMediaForStep,
   excludedInputMediaIds,
   onToggleInputMediaExclusion,
+  onReorderInputMedia,
+  handleInputMediaDragStart,
+  handleInputMediaDropOn,
+  handleInputMediaDragEnd,
+  draggingInputMediaId,
   excludedPromptLineIndexes,
   onTogglePromptLineExclusion,
   inputValues,
@@ -142,7 +152,7 @@ export function StepCardDock({
   if (step.component_type === 'upload') {
     return (
       <div className="w-full flex justify-center px-6 pb-4 pt-2">
-        <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl backdrop-blur-xl" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)', boxShadow: '0 8px 32px rgba(0,0,0,0.3)' }}>
+        <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl backdrop-blur-xl" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)' }}>
           <span className="text-xs font-medium shrink-0" style={{ color: 'var(--editor-text-muted)' }}>{normalizedTitle}</span>
           {mediaFilesForStep && mediaFilesForStep.length > 0 && (
             <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide">
@@ -172,7 +182,7 @@ export function StepCardDock({
   if (step.component_type === 'download') {
     return (
       <div className="w-full flex justify-center px-6 pb-4 pt-2">
-        <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl backdrop-blur-xl" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)', boxShadow: '0 8px 32px rgba(0,0,0,0.3)' }}>
+        <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl backdrop-blur-xl" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)' }}>
           <span className="text-xs font-medium shrink-0" style={{ color: 'var(--editor-text-muted)' }}>{normalizedTitle}</span>
           {mediaFilesForStep && mediaFilesForStep.length > 0 && (
             <span className="text-xs" style={{ color: 'var(--editor-text-secondary)' }}>{mediaFilesForStep.length} file{mediaFilesForStep.length !== 1 ? 's' : ''} ready</span>
@@ -185,7 +195,7 @@ export function StepCardDock({
   if (step.component_type !== 'button_action') {
     return (
       <div className="w-full flex justify-center px-6 pb-4 pt-2">
-        <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl backdrop-blur-xl" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)', boxShadow: '0 8px 32px rgba(0,0,0,0.3)' }}>
+        <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl backdrop-blur-xl" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)' }}>
           <span className="text-xs font-medium" style={{ color: 'var(--editor-text-muted)' }}>{normalizedTitle}</span>
           <span className="text-xs" style={{ color: 'var(--editor-text-secondary)' }}>{normalizedDescription}</span>
         </div>
@@ -228,6 +238,37 @@ export function StepCardDock({
     return step.component_type === 'button_action' && looksStyle && !isVideoStep && dockEffectiveInputCount >= 2;
   })();
   const ttsVoiceChangeMode = String(inputValues['voice_change_mode'] || '').toLowerCase() === 'true';
+  const dockVideoInlineParamOrder = ['generate_audio', 'audio', 'sound', 'keep_original_sound'];
+  const dockVideoInlineParams = isVideoStep
+    ? dockVideoInlineParamOrder
+        .map((key) => (Array.isArray(advancedParams) ? advancedParams.find((param: any) => String(param?.key || '').trim() === key) || null : null))
+        .filter(Boolean)
+    : [];
+  const dockVideoAudioTextParam = dockVideoInlineParams.find((param: any) => String(param?.key || '').trim() === 'audio' && String(param?.type || '').toLowerCase() === 'string') || null;
+  const dockVideoBooleanParams = dockVideoInlineParams.filter((param: any) => {
+    const key = String(param?.key || '').trim();
+    const type = String(param?.type || '').toLowerCase();
+    return type === 'boolean' && key !== 'audio';
+  });
+  const getDockVideoParamLabel = (key: string): string => {
+    if (key === 'generate_audio') return 'Audio';
+    if (key === 'audio') return 'Audio URL';
+    if (key === 'sound') return 'Sound';
+    if (key === 'keep_original_sound') return 'Keep sound';
+    return key
+      .split(/[_-]/)
+      .filter(Boolean)
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(' ');
+  };
+  const getDockVideoBooleanValue = (param: any): boolean => {
+    const key = String(param?.key || '').trim();
+    const rawValue = key ? inputValues[key] : undefined;
+    const value = rawValue === undefined || rawValue === null || rawValue === '' ? param?.default : rawValue;
+    if (typeof value === 'boolean') return value;
+    const normalized = String(value ?? '').trim().toLowerCase();
+    return normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on';
+  };
 
   return (
     <div className="w-full">
@@ -244,8 +285,44 @@ export function StepCardDock({
                 const isAud = t.startsWith('audio') || pathLower.endsWith('.mp3') || pathLower.endsWith('.wav') || pathLower.endsWith('.m4a') || pathLower.endsWith('.ogg');
                 const src = resolveMediaUrl(preferredMediaSrc(mf as any));
                 return (
-                  <div key={mf.id} className="relative w-9 h-9 rounded-lg overflow-hidden shrink-0 cursor-pointer transition-opacity ring-1 ring-white/10" style={{ opacity: isExcluded ? 0.35 : 1, background: 'rgba(255,255,255,0.05)' }} onClick={() => onToggleInputMediaExclusion && onToggleInputMediaExclusion(mf.id)} title={isExcluded ? 'Excluded — click to include' : 'Included — click to exclude'}>
-                    {isVid ? <video src={src} className="w-full h-full object-cover" muted playsInline /> : isAud ? <div className="w-full h-full p-1"><div className="editor-audio-card editor-audio-card--compact"><div className="editor-audio-card__glow" /><div className="editor-audio-card__icon"><svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M14 3.23v17.54a3.5 3.5 0 1 1-2-3.15V6.5l8-2v9.77a3.5 3.5 0 1 1-2-3.15V5.06l-4 1v11.56a3.5 3.5 0 1 1-2-3.15V3.73l2-.5Z" /></svg></div><div className="editor-audio-card__visual" aria-hidden="true">{AUDIO_VISUAL_BARS.map((height, index) => <span key={index} className="editor-audio-card__bar" style={{ height: `${Math.round(height * 100)}%` }} />)}</div></div></div> : <img src={src} alt="" className="w-full h-full object-cover" />}
+                  <div
+                    key={mf.id}
+                    className="relative w-9 h-9 rounded-lg overflow-hidden shrink-0 cursor-pointer transition-opacity ring-1 ring-white/10"
+                    style={{
+                      opacity: draggingInputMediaId === mf.id ? 0.6 : isExcluded ? 0.35 : 1,
+                      background: 'rgba(255,255,255,0.05)',
+                    }}
+                    draggable={!!onReorderInputMedia}
+                    onDragStart={(e) => {
+                      if (!onReorderInputMedia || !handleInputMediaDragStart) return;
+                      e.stopPropagation();
+                      try {
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', mf.id);
+                      } catch {}
+                      handleInputMediaDragStart(mf.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!onReorderInputMedia || !draggingInputMediaId) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      try {
+                        e.dataTransfer.dropEffect = 'move';
+                      } catch {}
+                    }}
+                    onDrop={(e) => {
+                      if (!onReorderInputMedia || !handleInputMediaDropOn) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleInputMediaDropOn(mf.id);
+                    }}
+                    onDragEnd={() => {
+                      handleInputMediaDragEnd?.();
+                    }}
+                    onClick={() => onToggleInputMediaExclusion && onToggleInputMediaExclusion(mf.id)}
+                    title={isExcluded ? 'Excluded — click to include' : 'Included — click to exclude'}
+                  >
+                    {isVid ? <video src={src} className="w-full h-full object-cover pointer-events-none" muted playsInline draggable={false} /> : isAud ? <div className="w-full h-full p-1 pointer-events-none"><div className="editor-audio-card editor-audio-card--compact"><div className="editor-audio-card__glow" /><div className="editor-audio-card__icon"><svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M14 3.23v17.54a3.5 3.5 0 1 1-2-3.15V6.5l8-2v9.77a3.5 3.5 0 1 1-2-3.15V5.06l-4 1v11.56a3.5 3.5 0 1 1-2-3.15V3.73l2-.5Z" /></svg></div><div className="editor-audio-card__visual" aria-hidden="true">{AUDIO_VISUAL_BARS.map((height, index) => <span key={index} className="editor-audio-card__bar" style={{ height: `${Math.round(height * 100)}%` }} />)}</div></div></div> : <img src={src} alt="" className="w-full h-full object-cover pointer-events-none" draggable={false} />}
                     {isExcluded && <div className="absolute inset-0 flex items-center justify-center bg-black/40"><svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-red-400" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" /></svg></div>}
                   </div>
                 );
@@ -254,48 +331,17 @@ export function StepCardDock({
           </div>
         )}
         {isTtsStep && (
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(12rem,14rem)_minmax(0,1fr)]">
-            <div className="editor-dock-panel rounded-[22px] px-3 py-3">
-              <label className="editor-label" htmlFor={`dock-voice-${step.id}`}>Voice</label>
-              <RichSelect
-                id={`dock-voice-${step.id}`}
-                value={inputValues['voice_id'] || ''}
-                onChange={(nextValue) => onInputChange('voice_id', nextValue)}
-                groups={voiceDropdownGroups}
-                placeholder={isLoadingVoices ? 'Loading voices…' : 'Select a voice'}
-                disabled={isLoadingVoices}
-                menuPlacement="top"
-                appearance="dock"
-                className="h-10 min-h-[2.5rem] rounded-xl"
-              />
-              {voiceError && <p className="mt-2 text-xs text-red-400">{voiceError}</p>}
-            </div>
-            <div className="editor-dock-panel rounded-[22px] px-3 py-3">
-              <label className="editor-label" htmlFor={`dock-tts-text-${step.id}`}>Script</label>
-              <textarea
-                id={`dock-tts-text-${step.id}`}
-                value={inputValues['text'] || ''}
-                onChange={(e) => onInputChange('text', e.target.value)}
-                placeholder="Enter the text you want to synthesize into speech"
-                className="w-full resize-none border-none bg-transparent text-sm leading-6 outline-none"
-                style={{ color: 'var(--editor-text-primary)', minHeight: '104px' }}
-              />
-              <p className="mt-2 text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Use tags like [laughs], [excited] with a v3 voice for more expressive delivery.</p>
-            </div>
-            {ttsVoiceCatalogKind === 'gemini' && (
-              <div className="editor-dock-panel rounded-[22px] px-3 py-3 lg:col-span-2">
-                <label className="editor-label" htmlFor={`dock-tts-style-${step.id}`}>Style instructions</label>
-                <textarea
-                  id={`dock-tts-style-${step.id}`}
-                  value={inputValues['prompt'] || ''}
-                  onChange={(e) => onInputChange('prompt', e.target.value)}
-                  placeholder="e.g., Say this in a calm, professional tone"
-                  className="w-full resize-none border-none bg-transparent text-sm leading-6 outline-none"
-                  style={{ color: 'var(--editor-text-primary)', minHeight: '72px' }}
-                />
-                <p className="mt-2 text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Optional style guidance for speech delivery (tone, pace, accent, emotion).</p>
-              </div>
-            )}
+          <div className="editor-dock-panel rounded-[22px] px-3 py-3">
+            <label className="editor-label" htmlFor={`dock-tts-text-${step.id}`}>Script</label>
+            <textarea
+              id={`dock-tts-text-${step.id}`}
+              value={inputValues['text'] || ''}
+              onChange={(e) => onInputChange('text', e.target.value)}
+              placeholder="Enter the text you want to synthesize into speech, Supports markup tags like [sigh], [laughing], [whispering], [shouting], [extremely fast] for expressive delivery"
+              className="w-full resize-none border-none bg-transparent text-sm leading-6 outline-none"
+              style={{ color: 'var(--editor-text-primary)', minHeight: '80px' }}
+            />
+            <p className="mt-2 text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Use tags like [laughs], [excited] with a v3 voice for more expressive delivery.</p>
           </div>
         )}
         <StepCardDockPromptRow step={step} wantsPrompt={wantsPrompt} isTtsStep={isTtsStep} isVideoLipsyncStep={isVideoLipsyncStep} isVideoStyleStep={isVideoStyleStep} isVideoStep={isVideoStep} inputValues={inputValues} promptParamKeys={promptParamKeys} excludedPromptLineIndexes={excludedPromptLineIndexes} onTogglePromptLineExclusion={onTogglePromptLineExclusion} onInputChange={onInputChange} setGraphDirty={setGraphDirty} dockCanBlend={dockCanBlend} />
@@ -366,6 +412,45 @@ export function StepCardDock({
               <RichSelect id={`dock-res-${step.id}`} value={selectedResolutionValue} onChange={(v) => onInputChange(String((resolutionParam as any).key || 'resolution'), v)} options={resolutionDropdownOptions} placeholder={resolutionControlTitle} dense menuPlacement="top" appearance="dock" className="h-9 min-h-[2.25rem] rounded-xl" />
             </div>
           )}
+          {dockVideoAudioTextParam && (
+            <div className="shrink-0" style={{ width: '10.75rem' }}>
+              <input
+                id={`dock-video-audio-${step.id}`}
+                type="text"
+                value={inputValues['audio'] === undefined || inputValues['audio'] === null ? String((dockVideoAudioTextParam as any)?.default || '') : String(inputValues['audio'])}
+                onChange={(e) => onInputChange('audio', e.target.value)}
+                placeholder={getDockVideoParamLabel('audio')}
+                disabled={isStepDisabled}
+                title={String((dockVideoAudioTextParam as any)?.description || getDockVideoParamLabel('audio'))}
+                className="w-full h-9 min-h-[2.25rem] rounded-xl px-3 text-xs outline-none disabled:cursor-not-allowed"
+                style={{
+                  background: 'rgba(255,255,255,0.06)',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                  color: 'var(--editor-text-primary)',
+                }}
+              />
+            </div>
+          )}
+          {dockVideoBooleanParams.map((param: any) => {
+            const key = String(param?.key || '').trim();
+            const checked = getDockVideoBooleanValue(param);
+            const label = getDockVideoParamLabel(key);
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => onInputChange(key, checked ? 'false' : 'true')}
+                disabled={isStepDisabled}
+                aria-pressed={checked}
+                title={String(param?.description || label)}
+                className={`editor-dock-control shrink-0 h-9 min-h-[2.25rem] px-3 text-xs font-medium disabled:cursor-not-allowed rounded-xl flex items-center justify-center gap-1.5 ${checked ? 'editor-glass-accent-soft text-white' : ''}`}
+                style={checked ? undefined : { color: 'var(--editor-text-secondary)' }}
+              >
+                <span>{label}</span>
+                <span className="text-[10px] uppercase tracking-wide opacity-75">{checked ? 'On' : 'Off'}</span>
+              </button>
+            );
+          })}
           {shouldShowAdvancedButton && (
             <button
               type="button"
@@ -391,6 +476,20 @@ export function StepCardDock({
             </button>
           ) : isTtsStep ? (
             <div className="flex w-full flex-wrap items-stretch justify-center gap-2">
+              <div className="shrink-0" style={{ width: '11rem' }}>
+                <RichSelect
+                  id={`dock-voice-${step.id}`}
+                  value={inputValues['voice_id'] || ''}
+                  onChange={(nextValue) => onInputChange('voice_id', nextValue)}
+                  groups={voiceDropdownGroups}
+                  placeholder={isLoadingVoices ? 'Loading voices…' : 'Select a voice'}
+                  disabled={isLoadingVoices}
+                  menuPlacement="top"
+                  appearance="dock"
+                  className="h-11 min-h-[2.25rem] rounded-xl"
+                />
+                {voiceError && <p className="mt-1 text-xs text-red-400">{voiceError}</p>}
+              </div>
               {ttsSupportsVoiceChange && <button
                 type="button"
                 disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || !hasSelectedInputMedia}
@@ -407,6 +506,20 @@ export function StepCardDock({
               >
                 {executionStatus === 'running' && ttsVoiceChangeMode ? 'Changing voice…' : 'Change Voice'}
               </button>}
+              {ttsVoiceCatalogKind === 'gemini' && (
+                <div className="flex-1 min-w-[8rem] flex items-center gap-2 rounded-xl px-3" style={{ border: '1px solid var(--editor-border)' }}>
+                  <label htmlFor={`dock-tts-style-${step.id}`} className="text-[11px] uppercase tracking-[0.14em] shrink-0" style={{ color: 'var(--editor-text-muted)' }}>Style</label>
+                  <input
+                    id={`dock-tts-style-${step.id}`}
+                    type="text"
+                    value={inputValues['prompt'] || ''}
+                    onChange={(e) => onInputChange('prompt', e.target.value)}
+                    placeholder="e.g., calm, professional"
+                    className="w-full bg-transparent text-sm outline-none"
+                    style={{ color: 'var(--editor-text-primary)' }}
+                  />
+                </div>
+              )}
               <button
                 onClick={() => {
                   if (inputValues['voice_change_mode'] === 'true') {
@@ -417,7 +530,7 @@ export function StepCardDock({
                 }}
                 disabled={isStepDisabled || !!isActionLoading || executionStatus === 'running' || (ttsSupportsVoiceChange && hasSelectedInputMedia)}
                 title={ttsSupportsVoiceChange && hasSelectedInputMedia ? 'To generate voice, deselect all input media.' : undefined}
-                className={`${ttsSupportsVoiceChange ? 'flex-1 min-w-[11rem]' : 'w-full'} h-9 min-h-[2.25rem] text-center font-semibold transition-all duration-200 disabled:cursor-not-allowed rounded-xl ${executionStatus === 'success' ? 'editor-btn-success' : ''} ${executionStatus === 'error' ? 'editor-btn-danger' : ''} ${!executionStatus || executionStatus === 'running' ? 'editor-btn-primary' : ''} ${executionStatus === 'running' || isActionLoading ? 'loading-pulse opacity-90' : ''}`}
+                className={`${ttsSupportsVoiceChange ? 'flex-1 min-w-[11rem]' : ttsVoiceCatalogKind === 'gemini' ? 'shrink-0' : 'w-full'} h-11 min-h-[2.25rem] text-center font-semibold transition-all duration-200 disabled:cursor-not-allowed rounded-xl ${executionStatus === 'success' ? 'editor-btn-success' : ''} ${executionStatus === 'error' ? 'editor-btn-danger' : ''} ${!executionStatus || executionStatus === 'running' ? 'editor-btn-primary' : ''} ${executionStatus === 'running' || isActionLoading ? 'loading-pulse opacity-90' : ''}`}
               >
                 {isActionLoading || executionStatus === 'running'
                   ? <span className="flex items-center justify-center gap-2"><svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg><span>{normalizedTitle}...</span></span>

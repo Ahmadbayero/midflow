@@ -263,7 +263,6 @@
   transition: all 200ms;
   background: var(--editor-bg-secondary);
   border: 1px solid var(--editor-border);
-  box-shadow: 0 2px 8px -2px var(--editor-shadow);
 }
 
 .editor-card:hover {
@@ -295,7 +294,6 @@
   background: color-mix(in srgb, var(--editor-bg-elevated) 36%, transparent);
   color: color-mix(in srgb, var(--editor-text-primary) 56%, var(--editor-accent-muted) 4%);
   border: 0.05px solid color-mix(in srgb, var(--editor-accent-muted) 6%, var(--editor-border));
-  box-shadow: inset 0 0.05px 0 rgba(255, 255, 255, 0.04), 0 6px 18px rgba(0, 0, 0, 0.14);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
@@ -309,7 +307,6 @@
   background: linear-gradient(180deg, color-mix(in srgb, var(--editor-bg-elevated) 88%, transparent) 0%, color-mix(in srgb, var(--editor-accent-muted) 7%, var(--editor-bg-elevated)) 100%);
   color: var(--editor-text-primary);
   border: 0.05px solid color-mix(in srgb, var(--editor-accent-muted) 18%, var(--editor-border-hover));
-  box-shadow: inset 0 0.05px 0 rgba(255, 255, 255, 0.05), 0 8px 20px rgba(0, 0, 0, 0.16);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
 }
@@ -322,7 +319,6 @@
 .editor-dock-panel {
   background: color-mix(in srgb, var(--editor-bg-elevated) 30%, transparent);
   border: 0.05px solid color-mix(in srgb, var(--editor-accent-muted) 10%, var(--editor-border));
-  box-shadow: inset 0 0.05px 0 rgba(255, 255, 255, 0.04), 0 1px 1px rgba(0, 0, 0, 0.14);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
 }
@@ -346,7 +342,6 @@
     radial-gradient(circle at top left, color-mix(in srgb, var(--editor-accent-muted) 18%, transparent) 0%, transparent 42%),
     linear-gradient(180deg, color-mix(in srgb, var(--editor-bg-elevated) 88%, transparent) 0%, color-mix(in srgb, var(--editor-bg-tertiary) 92%, transparent) 100%);
   border: 1px solid color-mix(in srgb, var(--editor-accent-muted) 12%, var(--editor-border));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 16px 40px rgba(0, 0, 0, 0.18);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
@@ -387,7 +382,6 @@
   border-radius: 9999px;
   background: color-mix(in srgb, var(--editor-bg-elevated) 88%, transparent);
   border: 1px solid color-mix(in srgb, var(--editor-accent-muted) 18%, var(--editor-border-hover));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: var(--editor-text-primary);
 }
 
@@ -482,7 +476,6 @@
   background: linear-gradient(180deg, color-mix(in srgb, var(--editor-bg-elevated) 90%, transparent) 0%, color-mix(in srgb, var(--editor-accent-muted) 8%, var(--editor-bg-elevated)) 100%);
   color: var(--editor-text-primary);
   border: 1px solid color-mix(in srgb, var(--editor-accent-muted) 16%, var(--editor-border-hover));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 24px rgba(0, 0, 0, 0.16);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
@@ -491,7 +484,6 @@
   background: linear-gradient(180deg, color-mix(in srgb, var(--editor-bg-elevated) 86%, transparent) 0%, color-mix(in srgb, var(--editor-accent-hover) 11%, var(--editor-bg-elevated)) 100%);
   border-color: color-mix(in srgb, var(--editor-accent-hover) 22%, var(--editor-border-hover));
   transform: translateY(-1px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 12px 28px rgba(0, 0, 0, 0.2);
 }
 
 .editor-btn-primary:active:not(:disabled) {
@@ -529,7 +521,6 @@
 .editor-glass-accent {
   background: linear-gradient(180deg, color-mix(in srgb, var(--editor-bg-elevated) 82%, transparent) 0%, color-mix(in srgb, var(--editor-accent-muted) 14%, var(--editor-bg-elevated)) 100%);
   border: 1px solid color-mix(in srgb, var(--editor-accent-muted) 28%, var(--editor-border-hover));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 30px rgba(0, 0, 0, 0.18);
   color: var(--editor-text-primary);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
@@ -538,13 +529,11 @@
 .editor-glass-accent:hover:not(:disabled) {
   background: linear-gradient(180deg, color-mix(in srgb, var(--editor-bg-elevated) 78%, transparent) 0%, color-mix(in srgb, var(--editor-accent-hover) 16%, var(--editor-bg-elevated)) 100%);
   border-color: color-mix(in srgb, var(--editor-accent-hover) 34%, var(--editor-border-hover));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 14px 34px rgba(0, 0, 0, 0.22);
 }
 
 .editor-glass-accent-soft {
   background: color-mix(in srgb, var(--editor-bg-elevated) 74%, transparent);
   border: 1px solid color-mix(in srgb, var(--editor-accent-muted) 18%, var(--editor-border));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   color: color-mix(in srgb, var(--editor-text-primary) 92%, var(--editor-accent-muted) 8%);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -569,7 +558,6 @@
   background: var(--editor-success);
   color: white;
   border: none;
-  box-shadow: 0 2px 4px var(--editor-success-subtle);
 }
 
 .editor-btn-success:hover:not(:disabled) {

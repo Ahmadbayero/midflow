@@ -133,6 +133,28 @@ def _to_abs(path: str) -> str:
     return os.path.join(static_root, path)
 
 
+def _is_remote_like_path(path: Any) -> bool:
+    if not isinstance(path, str):
+        return False
+    return (
+        path.startswith("http://")
+        or path.startswith("https://")
+        or path.startswith("/storage/v1/")
+        or path.startswith("storage/v1/")
+    )
+
+
+def _should_cleanup_temp_input(path: Any) -> bool:
+    if not isinstance(path, str) or not path:
+        return False
+    try:
+        abs_path = os.path.abspath(path)
+        static_root = os.path.abspath(os.getenv("STATIC_ROOT", "/static"))
+        return not abs_path.startswith(static_root.rstrip(os.sep) + os.sep)
+    except Exception:
+        return False
+
+
 def _safe_image_suffix(path_or_url: Optional[str], default: str = ".png") -> str:
     """Return a safe image suffix for temporary downloads.
 
@@ -161,6 +183,9 @@ def _upload_and_get_url(
     workflow_id: Optional[str],
     step_id: Optional[str],
 ) -> Optional[str]:
+    wf = str(workflow_id or "").strip().lower()
+    if wf.startswith("public-tool-session:") or wf.startswith("public-tool:"):
+        return None
     bucket = (os.getenv("SUPABASE_STORAGE_BUCKET") or "").strip() or None
     supabase_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/") or None
     supabase_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or "").strip() or None
@@ -289,6 +314,7 @@ def image_gen_inpaint_batch_task(
 
     Saves generated images to the specified output paths and returns a list of output paths.
     """
+    temp_input_paths: List[str] = []
     try:
         prov = (provider_id or "").strip().lower()
         if prov == "replicate":
@@ -312,7 +338,27 @@ def image_gen_inpaint_batch_task(
             raw_masks = it.get("mask_paths") or it.get("mask_uris") or []
 
             img_path = _to_abs(raw_img)
-            mask_paths = raw_masks
+            if _is_remote_like_path(img_path):
+                try:
+                    resolved_img_path = ensure_local_path(img_path, suffix=_safe_image_suffix(raw_img))
+                    if _should_cleanup_temp_input(resolved_img_path):
+                        temp_input_paths.append(resolved_img_path)
+                    img_path = resolved_img_path
+                except Exception:
+                    img_path = _to_abs(raw_img)
+            mask_paths: List[str] = []
+            for raw_mask in raw_masks:
+                abs_mask = _to_abs(raw_mask)
+                if _is_remote_like_path(abs_mask):
+                    try:
+                        resolved_mask_path = ensure_local_path(abs_mask, suffix=_safe_image_suffix(raw_mask))
+                        if _should_cleanup_temp_input(resolved_mask_path):
+                            temp_input_paths.append(resolved_mask_path)
+                        mask_paths.append(resolved_mask_path)
+                    except Exception:
+                        mask_paths.append(abs_mask)
+                else:
+                    mask_paths.append(abs_mask)
             out_path = _to_abs(raw_out)
             # Ensure output dir exists
             out_dir = os.path.dirname(out_path)
@@ -342,7 +388,7 @@ def image_gen_inpaint_batch_task(
                 res = generate_inpaint_result(
                     model_id=model_id,
                     image_path=img_path,
-                    mask_paths=[_to_abs(m) for m in mask_paths] if mask_paths else None,
+                    mask_paths=mask_paths if mask_paths else None,
                     prompt=sub_p,
                     options=it_options,
                 )
@@ -371,6 +417,13 @@ def image_gen_inpaint_batch_task(
             "workflow_id": workflow_id,
             "step_id": step_id,
         }
+    finally:
+        for p in temp_input_paths:
+            try:
+                if isinstance(p, str) and os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                continue
 
 
 @celery_app.task(name="tasks.image_gen_blend_images_batch")

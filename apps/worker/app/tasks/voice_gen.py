@@ -225,6 +225,57 @@ def voice_gen_text_to_speech_task(
         }
 
 
+@celery_app.task(name="tasks.audio_transcribe")
+def audio_transcribe_task(
+    *,
+    provider_id: str,
+    model_id: str,
+    audio_uri: str,
+    options: Optional[Dict[str, Any]] = None,
+    owner_id: Optional[str] = None,
+    workflow_id: Optional[str] = None,
+    step_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    try:
+        prov = (provider_id or "").strip().lower()
+        if prov != "replicate":
+            raise RuntimeError(f"Unsupported provider: {provider_id}")
+
+        from ai.vision.providers.replicate import generate_audio_transcription
+
+        if not isinstance(audio_uri, str) or not audio_uri:
+            raise RuntimeError("audio_uri is required for transcription")
+
+        local_path = ensure_local_path(_to_abs(audio_uri), suffix=os.path.splitext(str(audio_uri))[1] or ".mp3")
+        result = generate_audio_transcription(
+            model_id=model_id,
+            audio_path=local_path,
+            options=options or {},
+        )
+
+        segments = result.get("segments") if isinstance(result, dict) else result
+        detected_language = ""
+        if isinstance(result, dict):
+            detected_language = str(result.get("detected_language") or result.get("language") or "")
+
+        return {
+            "success": True,
+            "segments": segments,
+            "detected_language": detected_language,
+            "result": result,
+            "workflow_id": workflow_id,
+            "step_id": step_id,
+        }
+    except Exception as e:
+        logger.exception("[tasks.audio_transcribe] error: %s", e)
+        return {
+            "success": False,
+            "error": str(e),
+            "workflow_id": workflow_id,
+            "step_id": step_id,
+        }
+
+
 @celery_app.task(name="tasks.voice_gen_speech_to_speech")
 def voice_gen_speech_to_speech_task(
     *,

@@ -176,7 +176,7 @@ const Header: React.FC<HeaderProps> = ({ onReset, centerContent }) => {
           )}
           {!isWorkflowDetail && (
             <div className="relative" ref={toolsMenuRef}>
-              {/* <button
+              <button
                 type="button"
                 onClick={() => setToolsMenuOpen((prev) => !prev)}
                 className="px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 flex items-center gap-2"
@@ -187,7 +187,7 @@ const Header: React.FC<HeaderProps> = ({ onReset, centerContent }) => {
               >
                 <span>Tools</span>
                 <FiChevronDown className="h-4 w-4" />
-              </button> */}
+              </button>
               {toolsMenuOpen && (
                 <div
                   className="absolute right-0 mt-2 rounded-xl z-[70] overflow-hidden"

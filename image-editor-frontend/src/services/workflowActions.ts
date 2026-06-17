@@ -40,13 +40,13 @@ export const MANUAL_TOOL_PRESETS: ManualToolPreset[] = [
     workflowName: 'Generate Images Workflow',
     sequence: ['generate', 'download'],
   },
-  {
-    kind: 'chat_agent',
-    label: 'Story Agent',
-    description: 'Chat with an agent that rewrites downstream story, prompt, and script steps',
-    workflowName: 'Chat & Story Agent Workflow',
-    sequence: ['chat_agent', 'generate', 'download'],
-  },
+  // {
+  //   kind: 'chat_agent',
+  //   label: 'Story Agent',
+  //   description: 'Chat with an agent that rewrites downstream story, prompt, and script steps',
+  //   workflowName: 'Chat & Story Agent Workflow',
+  //   sequence: ['chat_agent', 'generate', 'download'],
+  // },
   {
     kind: 'analyze_video',
     label: 'Analyze Reference Media',
@@ -96,13 +96,13 @@ export const MANUAL_TOOL_PRESETS: ManualToolPreset[] = [
     workflowName: 'AutoCaption Workflow',
     sequence: ['upload', 'auto_caption', 'download'],
   },
-  {
-    kind: 'editor',
-    label: 'Editor',
-    description: 'Open the editor for selection/mask workflows',
-    workflowName: 'Editor Workflow',
-    sequence: ['upload', 'editor', 'download'],
-  },
+  // {
+  //   kind: 'editor',
+  //   label: 'Editor',
+  //   description: 'Open the editor for selection/mask workflows',
+  //   workflowName: 'Editor Workflow',
+  //   sequence: ['upload', 'editor', 'download'],
+  // },
   {
     kind: 'tts',
     label: 'Generate Voice',

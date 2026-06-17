@@ -39,6 +39,7 @@ async def upload_media(
     file: UploadFile = File(...),
     workflow_id: str | None = Form(default=None),
     step_id: str | None = Form(default=None),
+    temporary: str | None = Form(default=None),
     authorization: str | None = Header(default=None),
 ) -> Dict[str, Any]:
     token = get_bearer_token(authorization)
@@ -60,6 +61,12 @@ async def upload_media(
     except Exception:
         plan = None
     normalized_plan = (plan or "free").lower()
+    guest_ref: Optional[str] = None
+    try:
+        guest_ref = request.cookies.get("guest_ref") if normalized_plan in {"free", "anon", "anonymous"} else None
+    except Exception:
+        guest_ref = None
+    is_temporary_upload = str(temporary or "").strip().lower() in {"1", "true", "yes", "on"}
 
     ext = _ext(file.filename or "")
     if ext not in ALLOWED_UPLOAD_EXTENSIONS:
@@ -77,7 +84,7 @@ async def upload_media(
 
     # Enforce upload limit for free/anonymous plans
     if normalized_plan in {"free", "anon", "anonymous"}:
-        credits, uploads_used = ensure_defaults(sub, plan=normalized_plan)
+        credits, uploads_used = ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
         if uploads_used >= FREE_PLAN_UPLOAD_LIMIT:
             raise HTTPException(status_code=403, detail=f"Upload limit exceeded ({uploads_used}/{FREE_PLAN_UPLOAD_LIMIT}). Upgrade to continue.")
 
@@ -119,27 +126,28 @@ async def upload_media(
     # context so uploads reopen reliably across sessions and containers.
     storage_ref: Optional[Dict[str, str]] = None
     durable_file_path: Optional[str] = None
-    try:
-        meta = upload_to_bucket(
-            file_path,
-            UPLOADS_BUCKET,
-            owner_id=sub,
-            workflow_id=(workflow_id or None),
-            step_id=(step_id or None),
-            kind="upload",
-        )
-        if isinstance(meta, dict) and meta.get("bucket") and meta.get("key"):
-            storage_ref = {"bucket": str(meta.get("bucket")), "key": str(meta.get("key"))}
-            durable_file_path = (
-                meta.get("public_url")
-                or meta.get("signed_url")
-                or meta.get("url")
+    if not is_temporary_upload:
+        try:
+            meta = upload_to_bucket(
+                file_path,
+                UPLOADS_BUCKET,
+                owner_id=sub,
+                workflow_id=(workflow_id or None),
+                step_id=(step_id or None),
+                kind="upload",
             )
-            # Also mirror into metadata so existing frontend mapping keeps it.
-            metadata["storage_ref"] = storage_ref
-    except Exception:
-        storage_ref = None
-        durable_file_path = None
+            if isinstance(meta, dict) and meta.get("bucket") and meta.get("key"):
+                storage_ref = {"bucket": str(meta.get("bucket")), "key": str(meta.get("key"))}
+                durable_file_path = (
+                    meta.get("public_url")
+                    or meta.get("signed_url")
+                    or meta.get("url")
+                )
+                # Also mirror into metadata so existing frontend mapping keeps it.
+                metadata["storage_ref"] = storage_ref
+        except Exception:
+            storage_ref = None
+            durable_file_path = None
 
     # If the file was offloaded successfully, remove the local copy.
     if durable_file_path:

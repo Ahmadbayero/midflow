@@ -22,8 +22,14 @@ interface ModernEditorProps {
   initialSelections?: SelectionArea[];
   onConfirm: () => void;
   onCancel: () => void;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  confirmAction?: 'external' | 'runSelection';
   editorMode?: EditorMode;
   editorPrompt?: string;
+  selectionTaskPanelVisibility?: 'auto' | 'hidden';
+  allowedSelectionTasks?: SelectionTaskOption[];
+  visibleEditorTools?: Array<'select' | 'rectangle' | 'crop' | 'object'>;
   timeline?: any;
   onTimelineChange?: (updater: (prev: any) => any) => void;
 }
@@ -218,8 +224,14 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
   initialSelections,
   onConfirm,
   onCancel,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  confirmAction = 'external',
   editorMode,
   editorPrompt,
+  selectionTaskPanelVisibility = 'auto',
+  allowedSelectionTasks: allowedSelectionTasksProp,
+  visibleEditorTools,
   timeline,
   onTimelineChange,
 }) => {
@@ -645,6 +657,18 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     [stepInputsForCurrentStep],
   );
 
+  const allowedSelectionTasks = useMemo<SelectionTaskOption[]>(() => {
+    const normalized = (Array.isArray(allowedSelectionTasksProp) ? allowedSelectionTasksProp : [])
+      .map((task) => String(task || '').trim().toLowerCase())
+      .map((task) => {
+        if (task === 'remove_background') return 'remove_background' as const;
+        if (task === 'upscale') return 'upscale' as const;
+        return 'custom' as const;
+      });
+
+    return normalized.length > 0 ? Array.from(new Set(normalized)) : ['remove_background', 'upscale', 'custom'];
+  }, [allowedSelectionTasksProp]);
+
   const { providers: inpaintProviders, fetchProviders: fetchInpaintProviders } = useInpaint('image');
 
   const selectionProviderId = useMemo(
@@ -656,6 +680,12 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     () => String(stepInputsForCurrentStep[SELECTION_MODEL_INPUT_KEY] ?? '').trim(),
     [stepInputsForCurrentStep],
   );
+
+  const isSelectionOptionalEditModel = useMemo(() => {
+    const provider = String(selectionProviderId || '').trim().toLowerCase();
+    const model = String(selectionModelId || '').trim().toLowerCase();
+    return provider === 'replicate' && model.startsWith('851-labs/background-remover');
+  }, [selectionModelId, selectionProviderId]);
 
   const isUpscaleSelectionTask = activeSelectionTask === 'upscale';
   const isEditSelectionTask = activeSelectionTask === 'custom';
@@ -715,11 +745,75 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     return null;
   }, [activeSelectionForCurrentVersion, boxSelections]);
 
-  const canUpscaleSelection = Boolean(activeBoxSelection);
+  const hasExplicitWholeImageTool = useMemo(
+    () => Array.isArray(visibleEditorTools) && visibleEditorTools.includes('select'),
+    [visibleEditorTools],
+  );
+
+  const isWholeImageToolActive = hasExplicitWholeImageTool && currentActiveTool === 'select';
+
+  const fullImageUpscaleSelection = useMemo(() => {
+    const width = Math.max(
+      0,
+      Number(currentMedia?.metadata?.width || 0),
+      Number(currentMedia?.dimensions?.width || 0),
+      Number(mediaFile?.metadata?.width || 0),
+      Number(mediaFile?.dimensions?.width || 0),
+      Number(cropImageSize.width || 0),
+    );
+    const height = Math.max(
+      0,
+      Number(currentMedia?.metadata?.height || 0),
+      Number(currentMedia?.dimensions?.height || 0),
+      Number(mediaFile?.metadata?.height || 0),
+      Number(mediaFile?.dimensions?.height || 0),
+      Number(cropImageSize.height || 0),
+    );
+
+    if (!width || !height) return null;
+
+    return {
+      x: 0,
+      y: 0,
+      width,
+      height,
+    };
+  }, [cropImageSize.height, cropImageSize.width, currentMedia?.dimensions?.height, currentMedia?.dimensions?.width, currentMedia?.metadata?.height, currentMedia?.metadata?.width, mediaFile?.dimensions?.height, mediaFile?.dimensions?.width, mediaFile?.metadata?.height, mediaFile?.metadata?.width]);
+
+  const effectiveUpscaleSelection = useMemo(() => {
+    if (isWholeImageToolActive) {
+      return fullImageUpscaleSelection;
+    }
+    if (activeBoxSelection) {
+      return {
+        x: Math.max(0, Math.floor(Number(activeBoxSelection?.x ?? 0))),
+        y: Math.max(0, Math.floor(Number(activeBoxSelection?.y ?? 0))),
+        width: Math.max(1, Math.floor(Number(activeBoxSelection?.width ?? 0))),
+        height: Math.max(1, Math.floor(Number(activeBoxSelection?.height ?? 0))),
+      };
+    }
+    return null;
+  }, [activeBoxSelection, fullImageUpscaleSelection, isWholeImageToolActive]);
+
+  const canUpscaleSelection = Boolean(effectiveUpscaleSelection);
+  const canRunCurrentSelectionAction = useMemo(() => {
+    if (activeSelectionTask === 'upscale') {
+      return Boolean(effectiveUpscaleSelection);
+    }
+
+    if (activeSelectionTask === 'remove_background') {
+      if (isWholeImageToolActive) {
+        return isSelectionOptionalEditModel;
+      }
+      return hasMaskSelections;
+    }
+
+    return isSelectionOptionalEditModel || hasMaskSelections || hasBoxSelections;
+  }, [activeSelectionTask, effectiveUpscaleSelection, hasBoxSelections, hasMaskSelections, isSelectionOptionalEditModel, isWholeImageToolActive]);
 
   const isCanvasTabActive = activeEditorTab === 'canvas' || !onTimelineChange;
   const isCropToolActive = isCanvasTabActive && !isVideoMedia && currentActiveTool === 'crop';
-  const showSelectionTaskPanel = isCanvasTabActive && !isVideoMedia && !isCropToolActive && (hasMaskSelections || hasBoxSelections);
+  const showSelectionTaskPanel = selectionTaskPanelVisibility !== 'hidden' && isCanvasTabActive && !isVideoMedia && !isCropToolActive && (hasMaskSelections || hasBoxSelections);
 
   useEffect(() => {
     if (!cropImageSize.width || !cropImageSize.height) {
@@ -812,10 +906,6 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     if (!showSelectionTaskPanel || !currentStepId) return;
 
     if (!hasMaskSelections && activeSelectionTask === 'remove_background') {
-      setStepInputValue(currentStepId, SELECTION_TASK_INPUT_KEY, 'custom');
-    }
-
-    if (!canUpscaleSelection && activeSelectionTask === 'upscale') {
       setStepInputValue(currentStepId, SELECTION_TASK_INPUT_KEY, 'custom');
     }
 
@@ -955,8 +1045,11 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
         ? 'upscale'
         : (nextTaskRaw === 'custom' || nextTaskRaw === 'remove_object' ? 'custom' : 'remove_background');
 
+    if (!allowedSelectionTasks.includes(nextTask)) {
+      nextTask = allowedSelectionTasks.includes('custom') ? 'custom' : (allowedSelectionTasks[0] || 'custom');
+    }
+
     if (nextTask === 'remove_background' && !hasMaskSelections) nextTask = 'custom';
-    if (nextTask === 'upscale' && !canUpscaleSelection) nextTask = 'custom';
 
     const previousTask = activeSelectionTask;
     const previousDefault = getSelectionTaskDefaultPrompt(previousTask, editorPrompt).trim();
@@ -980,6 +1073,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     setStepInputValue,
     hasMaskSelections,
     canUpscaleSelection,
+    allowedSelectionTasks,
   ]);
 
   const handleSelectionPromptChange = useCallback((nextPrompt: string) => {
@@ -1088,17 +1182,17 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
         .filter((b: any) => Number.isFinite(b.x) && Number.isFinite(b.y) && Number.isFinite(b.width) && Number.isFinite(b.height));
 
       if (activeSelectionTask === 'remove_background') {
-        if (maskPaths.length === 0 && maskItems.length === 0) {
+        if (!isWholeImageToolActive && maskPaths.length === 0 && maskItems.length === 0) {
           setError('No mask data found for this selection');
           return;
         }
       } else if (activeSelectionTask === 'upscale') {
-        if (!activeBoxSelection) {
-          setError('Select a box selection to upscale');
+        if (!effectiveUpscaleSelection) {
+          setError('Image dimensions are not available for upscaling yet');
           return;
         }
       } else {
-        if (maskPaths.length === 0 && maskItems.length === 0 && boxes.length === 0) {
+        if (!isSelectionOptionalEditModel && maskPaths.length === 0 && maskItems.length === 0 && boxes.length === 0) {
           setError('No selection data found for this edit');
           return;
         }
@@ -1110,6 +1204,49 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
       ensureMediaVersionStack(currentMedia);
 
       if (activeSelectionTask === 'remove_background') {
+        if (isWholeImageToolActive && isSelectionOptionalEditModel) {
+          const stamp = Date.now();
+          const rand = Math.random().toString(36).slice(2, 8);
+          const outputUri = `/static/processed/editor/${stamp}_${rand}_background_removed.png`;
+          const providerId = selectionProviderId || 'replicate';
+          const modelId = selectionModelId || '851-labs/background-remover';
+
+          const resp = await fetch('/api/image/inpaint', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider_id: providerId,
+              model_id: modelId,
+              prompt: String(selectionTaskPrompt || '').trim() || undefined,
+              items: [
+                {
+                  image_uri: imagePath,
+                  output_uri: outputUri,
+                },
+              ],
+              workflow_id: workflowId || null,
+              step_id: currentStepId || null,
+            }),
+          });
+
+          const data = await resp.json().catch(() => ({} as any));
+          if (!resp.ok || !data?.success) {
+            const msg = data?.error || data?.detail || data?.message || 'Failed to remove background';
+            throw new Error(msg);
+          }
+
+          const outPath = String((Array.isArray(data?.output_paths) ? data.output_paths[0] : '') || data?.output_path || outputUri).trim();
+          if (!outPath) throw new Error('Background removal completed but no output was returned');
+
+          pushMediaVersion(currentMedia.id, {
+            url: outPath,
+            file_path: outPath,
+            serverFilePath: toServerPath(outPath),
+            source: 'remove_background',
+          });
+          return;
+        }
+
         const resp = await fetch('/api/editing/cutout-by-mask', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1139,41 +1276,46 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
           source: 'remove_background',
         });
       } else if (activeSelectionTask === 'upscale') {
-        const regionX = Math.max(0, Math.floor(Number(activeBoxSelection?.x ?? 0)));
-        const regionY = Math.max(0, Math.floor(Number(activeBoxSelection?.y ?? 0)));
-        const regionWidth = Math.max(1, Math.floor(Number(activeBoxSelection?.width ?? 0)));
-        const regionHeight = Math.max(1, Math.floor(Number(activeBoxSelection?.height ?? 0)));
+        const regionX = Math.max(0, Math.floor(Number(effectiveUpscaleSelection?.x ?? 0)));
+        const regionY = Math.max(0, Math.floor(Number(effectiveUpscaleSelection?.y ?? 0)));
+        const regionWidth = Math.max(1, Math.floor(Number(effectiveUpscaleSelection?.width ?? 0)));
+        const regionHeight = Math.max(1, Math.floor(Number(effectiveUpscaleSelection?.height ?? 0)));
         const stamp = Date.now();
         const rand = Math.random().toString(36).slice(2, 8);
-        const cropOutputUri = `static://processed/editor/${stamp}_${rand}_selection_crop.png`;
-
-        const cropResp = await fetch('/api/image/crop', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            image_path: imagePath,
-            output_uri: cropOutputUri,
-            x: regionX,
-            y: regionY,
-            width: regionWidth,
-            height: regionHeight,
-            workflow_id: workflowId || null,
-            step_id: currentStepId || null,
-          }),
-        });
-
-        const cropData = await cropResp.json().catch(() => ({} as any));
-        if (!cropResp.ok || !cropData?.success) {
-          const msg = cropData?.error || cropData?.detail || cropData?.message || 'Failed to crop selection for upscaling';
-          throw new Error(msg);
-        }
-
-        const croppedImagePath = String(cropData?.output_path || cropData?.output_uri || '').trim();
-        if (!croppedImagePath) throw new Error('Selection crop completed but no cropped image was returned');
-
         const providerId = selectionProviderId || 'replicate';
         const modelId = selectionModelId || 'philz1337x/clarity-upscaler';
-        const upscaledPatchOutputUri = `static://processed/editor/${stamp}_${rand}_selection_upscaled_patch.png`;
+        const isFullImageUpscale = isWholeImageToolActive;
+        const upscaledPatchOutputUri = `static://processed/editor/${stamp}_${rand}_${isFullImageUpscale ? 'full' : 'selection'}_upscaled_patch.png`;
+
+        let croppedImagePath = imagePath;
+
+        if (!isFullImageUpscale) {
+          const cropOutputUri = `static://processed/editor/${stamp}_${rand}_selection_crop.png`;
+
+          const cropResp = await fetch('/api/image/crop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              image_path: imagePath,
+              output_uri: cropOutputUri,
+              x: regionX,
+              y: regionY,
+              width: regionWidth,
+              height: regionHeight,
+              workflow_id: workflowId || null,
+              step_id: currentStepId || null,
+            }),
+          });
+
+          const cropData = await cropResp.json().catch(() => ({} as any));
+          if (!cropResp.ok || !cropData?.success) {
+            const msg = cropData?.error || cropData?.detail || cropData?.message || 'Failed to crop selection for upscaling';
+            throw new Error(msg);
+          }
+
+          croppedImagePath = String(cropData?.output_path || cropData?.output_uri || '').trim();
+          if (!croppedImagePath) throw new Error('Selection crop completed but no cropped image was returned');
+        }
 
         const upscaleResp = await fetch('/api/image/upscale', {
           method: 'POST',
@@ -1204,6 +1346,16 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
 
         const upscaledPatchPath = String((Array.isArray(upscaleData?.output_paths) ? upscaleData.output_paths[0] : '') || upscaleData?.output_path || '').trim();
         if (!upscaledPatchPath) throw new Error('Selection upscale completed but no output was returned');
+
+        if (isFullImageUpscale) {
+          pushMediaVersion(currentMedia.id, {
+            url: upscaledPatchPath,
+            file_path: upscaledPatchPath,
+            serverFilePath: toServerPath(upscaledPatchPath),
+            source: 'upscale',
+          });
+          return;
+        }
 
         const compositeOutputUri = `static://processed/editor/${stamp}_${rand}_selection_upscaled_full.png`;
         const compositeResp = await fetch('/api/image/composite-region', {
@@ -1295,8 +1447,11 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
     activeSelectionTask,
     selectionProviderId,
     selectionModelId,
+    isSelectionOptionalEditModel,
     selectionTaskPrompt,
     activeBoxSelection,
+    effectiveUpscaleSelection,
+    isWholeImageToolActive,
     ensureMediaVersionStack,
     pushMediaVersion,
     toServerPath,
@@ -2670,10 +2825,20 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
   };
 
   const handleConfirmClick = async () => {
+    if (confirmAction === 'runSelection') {
+      await handleRunSelectionAction();
+      return;
+    }
     onConfirm();
   };
 
   const handleCancelClick = () => onCancel();
+
+  const confirmButtonDisabled = confirmAction === 'runSelection'
+    ? isLoading || !canRunCurrentSelectionAction
+    : false;
+
+  const confirmButtonText = confirmAction === 'runSelection' && isLoading ? 'Running...' : confirmLabel;
 
   const videoBounds = getVideoTrackBounds();
   const timelineBounds = getTimelineBounds();
@@ -2697,6 +2862,7 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
           <Toolbar 
             activeTool={currentActiveTool} 
             onToolChange={handleToolChange}
+            visibleTools={visibleEditorTools}
             // onToggleMediaPanel={() => {}} 
             disabled={false} 
           />
@@ -2886,9 +3052,15 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
                                 onChange={(e) => handleSelectionTaskChange(e.target.value)}
                                 className="editor-select focus:outline-none"
                               >
-                                <option value="remove_background" disabled={!hasMaskSelections}>Remove background</option>
-                                <option value="upscale" disabled={!canUpscaleSelection}>Upscale</option>
-                                <option value="custom">Custom</option>
+                                {allowedSelectionTasks.includes('remove_background') && (
+                                  <option value="remove_background" disabled={!hasMaskSelections}>Remove background</option>
+                                )}
+                                {allowedSelectionTasks.includes('upscale') && (
+                                  <option value="upscale" disabled={!canUpscaleSelection}>Upscale</option>
+                                )}
+                                {allowedSelectionTasks.includes('custom') && (
+                                  <option value="custom">Custom</option>
+                                )}
                               </select>
                             </div>
                             <div className="md:col-span-1">
@@ -3225,13 +3397,14 @@ const ModernEditor: React.FC<ModernEditorProps> = ({
               className="px-5 py-2.5 text-sm font-medium rounded-lg transition-all border hover:bg-black/5 dark:hover:bg-white/[0.1]"
               style={{ color: 'var(--editor-text-secondary)', background: 'color-mix(in srgb, var(--editor-bg-elevated) 88%, transparent)', borderColor: 'var(--editor-border)' }}
             >
-              Cancel
+              {cancelLabel}
             </button>
             <button 
               onClick={handleConfirmClick}
-              className="px-5 py-2.5 text-sm font-medium text-white editor-glass-accent rounded-lg transition-all shadow-lg"
+              disabled={confirmButtonDisabled}
+              className="px-5 py-2.5 text-sm font-medium text-white editor-glass-accent rounded-lg transition-all shadow-lg disabled:opacity-60"
             >
-              Confirm
+              {confirmButtonText}
             </button>
           </div>
         </div>

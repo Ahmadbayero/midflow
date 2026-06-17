@@ -182,6 +182,8 @@ export async function ensureAuthToken(): Promise<string | null> {
   try {
     const { data } = await supabase.auth.getSession();
     if (data?.session?.access_token) return data.session.access_token;
+    const anon = await (supabase as any).auth.signInAnonymously();
+    return anon?.data?.session?.access_token || null;
   } catch {}
   return null;
 }
@@ -610,11 +612,19 @@ export async function executeWorkflow(
  * @param stepId Optional ID of the step this file is associated with.
  * @returns A promise that resolves to a file upload response.
  */
-export async function uploadFile(file: File, workflowId: string, stepId: string): Promise<FileUploadResponse> {
+export async function uploadFile(
+  file: File,
+  workflowId: string,
+  stepId: string,
+  options?: { temporary?: boolean },
+): Promise<FileUploadResponse> {
   const formData = new FormData();
   formData.append('file', file);
   formData.append('workflow_id', workflowId);
   formData.append('step_id', stepId);
+  if (options?.temporary) {
+    formData.append('temporary', '1');
+  }
 
   try {
     const response = await authFetch('/api/uploads', { // Next.js proxy to backend upload endpoint

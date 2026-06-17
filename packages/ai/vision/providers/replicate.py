@@ -423,6 +423,37 @@ def _select_audio_field(props: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _normalize_structured_output(value: Any) -> Any:
+    try:
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if isinstance(value, dict):
+            return {k: _normalize_structured_output(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [_normalize_structured_output(v) for v in value]
+        model_dump = getattr(value, "model_dump", None)
+        if callable(model_dump):
+            return _normalize_structured_output(model_dump())
+        dict_fn = getattr(value, "dict", None)
+        if callable(dict_fn):
+            return _normalize_structured_output(dict_fn())
+        raw_dict = getattr(value, "__dict__", None)
+        if isinstance(raw_dict, dict) and raw_dict:
+            return {
+                k: _normalize_structured_output(v)
+                for k, v in raw_dict.items()
+                if not str(k).startswith("_")
+            }
+        if hasattr(value, "__iter__") and not isinstance(value, (bytes, bytearray)):
+            try:
+                return [_normalize_structured_output(v) for v in list(value)]
+            except Exception:
+                pass
+    except Exception:
+        return value
+    return value
+
+
 def _select_video_field(props: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     candidates = [
         # Common video field names across Replicate video models
@@ -2319,6 +2350,96 @@ def generate_video_autocaption(
     if not data:
         raise RuntimeError("Replicate output did not contain a video URL or bytes")
     return data
+
+
+def generate_audio_transcription(
+    *,
+    model_id: str,
+    audio_path: str,
+    options: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    if replicate is None:
+        raise RuntimeError("replicate package not installed in worker")
+    _require_token()
+
+    model_ref = _normalize_model_id(model_id)
+    schema = _get_model_schema(model_ref)
+    props = _find_input_props(schema) if schema else None
+
+    inputs: Dict[str, Any] = {}
+    reserved = {
+        "audio",
+        "input_audio",
+        "audio_file",
+        "audio_input",
+        "voice",
+        "voice_audio",
+        "audio_track",
+    }
+
+    if isinstance(options, dict):
+        if props:
+            for k, v in options.items():
+                if v is None or k not in props or k in reserved:
+                    continue
+                if isinstance(v, str) and not v.strip():
+                    continue
+                inputs[k] = _coerce_option_value_for_prop(props.get(k) or {}, v)
+        else:
+            for k, v in options.items():
+                if k in reserved or v is None:
+                    continue
+                if isinstance(v, str) and not v.strip():
+                    continue
+                inputs[k] = v
+
+    audio_files: List[Any] = []
+    try:
+        af = open(audio_path, "rb")
+        audio_files.append(af)
+        primary = audio_files[0]
+
+        chosen_field: Optional[str] = None
+        if props:
+            a_spec = _select_audio_field(props)
+            if a_spec and isinstance(a_spec, dict):
+                name = a_spec.get("name")
+                if name:
+                    chosen_field = str(name)
+                    inputs[chosen_field] = primary
+            else:
+                chosen_field = "audio_file"
+                inputs[chosen_field] = primary
+        else:
+            chosen_field = "audio_file"
+            inputs[chosen_field] = primary
+
+        try:
+            logger.info(
+                "[generate_audio_transcription] model=%s field=%s inputs_keys=%s audio_path=%s",
+                model_ref,
+                chosen_field,
+                sorted(list(inputs.keys())),
+                audio_path,
+            )
+        except Exception:
+            pass
+
+        out = _replicate_run_with_retries(model_ref, inputs)
+    finally:
+        try:
+            for fh in audio_files:
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    normalized = _normalize_structured_output(out)
+    if isinstance(normalized, dict):
+        return normalized
+    return {"segments": normalized, "detected_language": ""}
 
 
 def generate_multi_image_blend(

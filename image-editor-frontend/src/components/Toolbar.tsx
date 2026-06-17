@@ -6,21 +6,32 @@ import { MdCrop, MdOutlineAutoFixHigh } from 'react-icons/md';
 import { BsImages } from 'react-icons/bs'; // Added for Media button
 import { FiScissors } from 'react-icons/fi'; // Added for Cutout tool
 
+type ToolbarToolId = 'select' | 'rectangle' | 'crop' | 'object'
+
+interface ToolbarTool {
+  id: ToolbarToolId
+  icon: React.ComponentType<{ className?: string }>
+  label: string
+  title?: string
+}
+
 interface ToolbarProps {
   activeTool: string
   onToolChange: (tool: string) => void
   onToggleMediaPanel?: () => void; // Added new prop
   disabled?: boolean
+  visibleTools?: ToolbarToolId[]
 }
 
 const Toolbar: React.FC<ToolbarProps> = ({ 
   activeTool, 
   onToolChange, 
   onToggleMediaPanel, // Added new prop
-  disabled = false 
+  disabled = false,
+  visibleTools,
 }) => {
-  const tools = [
-    // { id: 'select', icon: BiSelection, label: 'Select' },
+  const tools: ToolbarTool[] = [
+    { id: 'select', icon: BiSelection, label: 'Whole', title: 'Whole image' },
     { id: 'rectangle', icon: BiSquare, label: 'Box' },
     { id: 'crop', icon: MdCrop, label: 'Crop' },
     { id: 'object', icon: MdOutlineAutoFixHigh, label: 'Object' },
@@ -28,6 +39,10 @@ const Toolbar: React.FC<ToolbarProps> = ({
     // Note: The 'media' button doesn't change the 'activeTool' state, it toggles a panel.
     // So, it's handled slightly differently or could be a separate button element if styling needs to differ.
   ];
+
+  const filteredTools = Array.isArray(visibleTools) && visibleTools.length > 0
+    ? tools.filter((tool) => visibleTools.includes(tool.id))
+    : tools.filter((tool) => tool.id !== 'select');
 
   const mediaButton = {
     id: 'media-library',
@@ -39,7 +54,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
   return (
     <div className="h-full p-2 flex flex-col items-center justify-start pt-4 space-y-2" style={{ color: 'var(--editor-text-primary)' }}>
       {/* Regular tools */}
-      {tools.map((tool) => (
+      {filteredTools.map((tool) => (
         <button
           key={tool.id}
           onClick={() => onToolChange(tool.id)}
@@ -51,7 +66,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
             } 
             ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
           style={activeTool === tool.id ? undefined : { color: 'var(--editor-text-secondary)' }}
-          title={tool.label}
+          title={tool.title || tool.label}
         >
           <tool.icon className="h-5 w-5" />
           <span className="text-[9px] mt-1 font-medium">{tool.label}</span>

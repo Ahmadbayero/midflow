@@ -328,6 +328,15 @@ class ImageUpscaleRequest(BaseModel):
     step_id: Optional[str] = None
 
 
+class AudioTranscriptionRequest(BaseModel):
+    provider_id: str
+    model_id: str
+    audio_uri: str
+    options: Optional[Dict[str, Any]] = None
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None
+
+
 # ───────────────────────────────────────────────────────────────────────────────
 # Video Timeline Export
 # ───────────────────────────────────────────────────────────────────────────────

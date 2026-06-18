@@ -340,7 +340,7 @@ export function SavedWorkflowsCard({
     return (
       <div 
         className="relative overflow-hidden rounded-xl p-10 text-center"
-        style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}
+        style={{ border: '1px solid var(--editor-border)' }}
       >
         <GlowingEffect
           spread={30}

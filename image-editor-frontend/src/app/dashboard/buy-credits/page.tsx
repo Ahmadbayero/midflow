@@ -148,7 +148,7 @@ export default function DashboardBuyCreditsPage() {
         </div>
 
         <div className="grid grid-cols-1 xl:grid-cols-[0.9fr_1.1fr] gap-5">
-          <section className="rounded-2xl p-5 sm:p-6" style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
+          <section className="rounded-xl p-5 sm:p-6" style={{border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
             <div className="flex items-center justify-between mb-4">
               <span className="text-xs uppercase tracking-[0.18em]" style={{ color: 'var(--editor-text-muted)' }}>Current balance</span>
               <Coins className="h-4 w-4" style={{ color: 'var(--editor-accent)' }} />
@@ -171,7 +171,7 @@ export default function DashboardBuyCreditsPage() {
             </div>
           </section>
 
-          <section className="rounded-2xl p-5 sm:p-6" style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
+          <section className="rounded-xl p-5 sm:p-6" style={{ border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
             <div className="mb-5">
               <div className="text-sm font-medium" style={{ color: 'var(--editor-text-primary)' }}>
                 Credit packs
@@ -181,7 +181,7 @@ export default function DashboardBuyCreditsPage() {
               </p>
             </div>
 
-            <div className="rounded-xl p-4 mb-4" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
+            <div className="rounded-xl mb-4">
               <label className="text-sm block mb-2" style={{ color: 'var(--editor-text-primary)' }}>Quantity (packs)</label>
               <input
                 type="number"
@@ -193,7 +193,7 @@ export default function DashboardBuyCreditsPage() {
                 style={{ borderColor: 'var(--editor-border)', color: 'var(--editor-text-primary)' }}
               />
               <p className="mt-3 text-sm" style={{ color: 'var(--editor-text-muted)' }}>
-                You will purchase <span style={{ color: 'var(--editor-text-primary)' }}>{totalCredits.toLocaleString()} credits</span> for <span style={{ color: 'var(--editor-text-primary)' }}>₦{totalNgn.toLocaleString()}</span> ≈ <span style={{ color: 'var(--editor-text-primary)' }}>${totalUsd.toLocaleString()}</span>.
+                You will purchase <span style={{ color: 'var(--editor-text-primary)' }}>{totalCredits.toLocaleString()} credits</span> for <span style={{ color: 'var(--editor-text-primary)' }}>${totalUsd.toLocaleString()}</span>.
               </p>
             </div>
 

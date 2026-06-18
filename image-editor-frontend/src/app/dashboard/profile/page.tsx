@@ -102,8 +102,8 @@ export default function DashboardProfilePage() {
   const initials = previewName.slice(0, 2).toUpperCase()
 
   const sectionStyle: React.CSSProperties = {
-    background:
-      'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)',
+    // background:
+    //   'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)',
     border: '1px solid var(--editor-border)',
     backdropFilter: 'blur(18px)',
   }

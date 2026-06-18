@@ -158,9 +158,9 @@ export function NewWorkflowDialog({
           {/* Header */}
           <div className="p-5 pb-4">
             <h2 className="text-lg font-medium mb-1" style={{ color: 'var(--editor-text-primary)' }}>Create New Workflow</h2>
-            <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>
+            {/* <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>
               Tell me what you want to create in details so our prompts agent can help you get started
-            </p>
+            </p> */}
           </div>
 
           {/* Input */}

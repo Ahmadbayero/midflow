@@ -35,9 +35,9 @@ export default function DashboardLayout({
       <Header />
 
       <div className="relative z-10 px-4 sm:px-6 lg:px-4 2xl:px-4 pt-8 pb-8">
-        <div className="mx-auto w-full max-w-[1760px] flex flex-col lg:flex-row gap-5 lg:gap-6 xl:gap-8 items-start">
+        <div className="mx-auto w-full max-w-[1760px] flex flex-col lg:flex-row gap-5 lg:gap-6 xl:gap-8">
           <DashboardSidebar />
-          <section className="min-w-0 flex-1 w-full">{children}</section>
+          <section className="min-w-0 flex-1 w-full lg:self-start">{children}</section>
         </div>
       </div>
     </main>

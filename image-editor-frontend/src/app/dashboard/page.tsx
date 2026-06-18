@@ -656,8 +656,7 @@ export default function DashboardPage() {
             <button 
               onClick={() => !creating && setDialogOpen(true)}
               className="relative w-full rounded-xl p-4 sm:p-5 text-left transition-all duration-200 overflow-hidden group"
-              style={{ 
-                background: 'var(--editor-bg-secondary)', 
+              style={{
                 border: '1px solid var(--editor-border)',
               }}
             >
@@ -680,7 +679,7 @@ export default function DashboardPage() {
                     className="font-medium text-[15px]"
                     style={{ color: 'var(--editor-text-primary)' }}
                   >Create New Workflow</h3>
-                  <p className="text-sm mt-0.5" style={{ color: 'var(--editor-text-muted)' }}>Describe what you want to do</p>
+                  <p className="text-sm mt-0.5" style={{ color: 'var(--editor-text-muted)' }}>Describe what you want to create</p>
                 </div>
                 <Sparkles className="w-4 h-4 shrink-0 opacity-60 group-hover:opacity-100 transition-opacity duration-200" style={{ color: 'color-mix(in srgb, var(--editor-text-secondary) 70%, var(--editor-accent) 30%)' }} />
               </div>

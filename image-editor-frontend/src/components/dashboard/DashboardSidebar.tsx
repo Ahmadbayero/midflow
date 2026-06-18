@@ -8,14 +8,14 @@ const NAV_ITEMS = [
   {
     href: '/dashboard',
     label: 'Workflows',
-    description: 'Manage and open your saved workflows',
+    description: 'Create and Manage your saved workflows',
     icon: FolderOpen,
     match: (pathname: string) => pathname === '/dashboard',
   },
   {
     href: '/dashboard/earn',
     label: 'Earn',
-    description: 'Track creator earnings and workflow performance',
+    description: 'Track workflow earnings performance',
     icon: WalletCards,
     match: (pathname: string) => pathname === '/dashboard/earn',
   },
@@ -36,7 +36,7 @@ const NAV_ITEMS = [
   {
     href: '/dashboard/buy-credits',
     label: 'Buy credits',
-    description: 'Top up your balance and manage credit packs',
+    description: 'Top up your balance',
     icon: Coins,
     match: (pathname: string) => pathname === '/dashboard/buy-credits',
   },
@@ -50,7 +50,7 @@ export default function DashboardSidebar() {
       <div
         className="lg:sticky lg:top-24 rounded-2xl p-3 sm:p-4"
         style={{
-          background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)',
+          // background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)',
           border: '1px solid var(--editor-border)',
           backdropFilter: 'blur(18px)',
         }}
@@ -61,7 +61,7 @@ export default function DashboardSidebar() {
             Creator Dashboard
           </div>
           <p className="mt-2 text-sm leading-relaxed" style={{ color: 'var(--editor-text-secondary)' }}>
-            Navigate your workflows, earnings, analytics, and credits from one place.
+            Navigate your workflows, earnings, analytics, and credits.
           </p>
         </div>
 

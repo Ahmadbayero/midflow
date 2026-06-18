@@ -52,7 +52,7 @@ export default function DashboardEarnPage() {
             Earn
           </h1>
           <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>
-            See the net credits your workflows have earned for you after MidFlow takes its split.
+            Earnings from your published workflows.
           </p>
         </div>
 
@@ -70,46 +70,46 @@ export default function DashboardEarnPage() {
 
             <section
               className="rounded-2xl p-5 sm:p-6"
-              style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}
+              style={{border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}
             >
               <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 mb-5">
                 <div>
                   <h2 className="text-lg font-semibold" style={{ color: 'var(--editor-text-primary)' }}>
-                    Creator workflow earnings
+                    Published workflows stats
                   </h2>
-                  <p className="text-sm mt-1" style={{ color: 'var(--editor-text-muted)' }}>
-                    A simple view of what your published workflows have earned for you.
-                  </p>
+                  {/* <p className="text-sm mt-1" style={{ color: 'var(--editor-text-muted)' }}>
+                    What your published workflows have earned for you.
+                  </p> */}
                 </div>
-                <div className="inline-flex items-center gap-2 text-xs" style={{ color: 'var(--editor-text-muted)' }}>
+                {/* <div className="inline-flex items-center gap-2 text-xs" style={{ color: 'var(--editor-text-muted)' }}>
                   <Sparkles className="h-3.5 w-3.5" />
                   Creator earnings only
-                </div>
+                </div> */}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="rounded-lg px-3 py-3" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
+                <div className="rounded-lg px-3 py-3">
                   <div className="text-[11px] uppercase tracking-wide" style={{ color: 'var(--editor-text-muted)' }}>Published workflows</div>
                   <div className="mt-1 text-lg font-semibold" style={{ color: 'var(--editor-text-primary)' }}>{Array.isArray(data?.templates) ? data.templates.length : templateRows.length}</div>
                 </div>
-                <div className="rounded-lg px-3 py-3" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
+                <div className="rounded-lg px-3 py-3">
                   <div className="text-[11px] uppercase tracking-wide" style={{ color: 'var(--editor-text-muted)' }}>Qualifying runs</div>
                   <div className="mt-1 text-lg font-semibold" style={{ color: 'var(--editor-text-primary)' }}>{formatCredits(summary?.qualifying_runs)}</div>
                 </div>
-                <div className="rounded-lg px-3 py-3" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
+                <div className="rounded-lg px-3 py-3">
                   <div className="text-[11px] uppercase tracking-wide" style={{ color: 'var(--editor-text-muted)' }}>You earned</div>
                   <div className="mt-1 text-lg font-semibold" style={{ color: 'var(--editor-text-primary)' }}>{formatCredits(summary?.creator_earnings_credits)} cr</div>
                 </div>
               </div>
             </section>
 
-            <section className="rounded-2xl p-5 sm:p-6" style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
+            <section className="rounded-2xl p-5 sm:p-6" style={{ border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
               <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 mb-5">
                 <div>
                   <h2 className="text-lg font-semibold" style={{ color: 'var(--editor-text-primary)' }}>
-                    Workflow earnings
+                    Earnings by worklfow
                   </h2>
                   <p className="text-sm mt-1" style={{ color: 'var(--editor-text-muted)' }}>
-                    A creator RPM-style view of the net credits each workflow has earned for you.
+                    Net credits each workflow has earned for you.
                   </p>
                 </div>
                 <div className="inline-flex items-center gap-2 text-xs" style={{ color: 'var(--editor-text-muted)' }}>
@@ -142,7 +142,7 @@ export default function DashboardEarnPage() {
                   </table>
                 </div>
               ) : (
-                <div className="rounded-xl px-4 py-10 text-center" style={{ background: 'var(--editor-bg-tertiary)', border: '1px solid var(--editor-border)' }}>
+                <div className="rounded-xl px-4 py-10 text-center">
                   <p className="text-sm font-medium" style={{ color: 'var(--editor-text-primary)' }}>
                     No creator earnings yet
                   </p>

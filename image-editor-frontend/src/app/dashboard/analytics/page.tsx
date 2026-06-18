@@ -173,7 +173,7 @@ export default function DashboardAnalyticsPage() {
             Analytics
           </h1>
           <p className="text-sm" style={{ color: 'var(--editor-text-muted)' }}>
-            Review workflow activity, credit usage, and creator performance from one place.
+            Review workflow activity, credit usage by workflows
           </p>
         </div>
 
@@ -189,7 +189,7 @@ export default function DashboardAnalyticsPage() {
           </div>
         ) : (
           <div className="space-y-6 sm:space-y-8">
-            <section className="rounded-2xl p-5 sm:p-6" style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
+            <section className="rounded-2xl p-5 sm:p-6" style={{border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-2">
                   <BarChart3 className="w-4 h-4" style={{ color: 'var(--editor-accent)' }} />
@@ -268,15 +268,15 @@ export default function DashboardAnalyticsPage() {
               )}
             </section>
 
-            <section className="rounded-2xl p-5 sm:p-6" style={{ background: 'color-mix(in srgb, var(--editor-bg-secondary) 88%, transparent)', border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
+            <section className="rounded-2xl p-5 sm:p-6" style={{border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}>
               <div className="flex items-center justify-between mb-3">
                 <div className="flex flex-col">
                   <span className="text-sm sm:text-base font-medium" style={{ color: 'var(--editor-text-primary)' }}>
                     Runs for selected workflow
                   </span>
-                  <span className="text-xs" style={{ color: 'var(--editor-text-muted)' }}>
+                  {/* <span className="text-xs" style={{ color: 'var(--editor-text-muted)' }}>
                     Click a workflow row above to filter.
-                  </span>
+                  </span> */}
                 </div>
                 <span className="text-xs" style={{ color: 'var(--editor-text-muted)' }}>
                   {selectedWorkflowId ? (workflowNameById.get(selectedWorkflowId) || 'Untitled workflow') : 'None selected'}

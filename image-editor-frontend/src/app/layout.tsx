@@ -1,5 +1,6 @@
 
 import type { Metadata } from "next";
+import Script from "next/script";
 import { Geist, Geist_Mono } from "next/font/google";
 import { ThemeProviders } from "@/components/ThemeProviders";
 import { AuthProvider } from "@/context/AuthProvider";
@@ -107,23 +108,42 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning className="h-full">
-      <head>
-        <script
+      <body
+        className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased min-h-full transition-colors duration-300`}
+        style={{
+          backgroundColor: 'var(--editor-bg-primary)',
+          color: 'var(--editor-text-primary)',
+        }}
+      >
+        <Script
+          id="jsonld"
           type="application/ld+json"
           dangerouslySetInnerHTML={{
             __html: JSON.stringify(structuredData),
           }}
         />
-        <script async src="/js/pa-c9bJq0HpoVyqWYk_nlSiv.js"></script>
-        <script
+        <Script async src="/js/pa-c9bJq0HpoVyqWYk_nlSiv.js" strategy="afterInteractive" />
+        <Script
+          id="plausible-init"
           dangerouslySetInnerHTML={{
             __html:
               "window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};plausible.init()",
           }}
+          strategy="afterInteractive"
         />
-        <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8514506714113601" crossOrigin="anonymous"></script>
-        <script async src="https://www.googletagmanager.com/gtag/js?id=G-PYC02Y7CP7"></script>
-        <script
+        <Script
+          async
+          src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8514506714113601"
+          crossOrigin="anonymous"
+          strategy="afterInteractive"
+        />
+        <Script
+          async
+          src="https://www.googletagmanager.com/gtag/js?id=G-PYC02Y7CP7"
+          strategy="afterInteractive"
+        />
+        <Script
+          id="gtm-config"
           dangerouslySetInnerHTML={{
             __html: `
               window.dataLayer = window.dataLayer || [];
@@ -132,15 +152,8 @@ export default function RootLayout({
               gtag('config', 'G-PYC02Y7CP7');
             `,
           }}
+          strategy="afterInteractive"
         />
-      </head>
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased min-h-full transition-colors duration-300`}
-        style={{
-          backgroundColor: 'var(--editor-bg-primary)',
-          color: 'var(--editor-text-primary)',
-        }}
-      >
         <AuthProvider>
           <ThemeProviders 
             attribute="class" 

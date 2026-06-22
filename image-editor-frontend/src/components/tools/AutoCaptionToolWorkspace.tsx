@@ -1,0 +1,464 @@
+'use client'
+
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { Loader2, UploadCloud } from 'lucide-react'
+
+import { StepCard } from '@/components/workflow/StepCard'
+import { ResultsPanel } from '@/components/workflow/ResultsPanel'
+import WorkflowControls from '@/components/workflow/WorkflowControls'
+import { useInpaint } from '@/hooks/useInpaint'
+import { queuePublicToolCleanupPath, validatePublicToolUploadLimits } from '@/lib/tools/publicToolUploads'
+import { cleanupLocalStatic, uploadFile } from '@/services/workflowService'
+import { useWorkflowStore } from '@/stores/workflowStore'
+import { UploadedMediaFile } from '@/types/media'
+import { Step } from '@/types/workflow'
+
+function inferMimeTypeFromMedia(m: any): string {
+  const rawPath = String(m?.serverFilePath || m?.uri || m?.url || '').toLowerCase()
+  let path = rawPath
+  try {
+    const qIdx = path.indexOf('?')
+    const hIdx = path.indexOf('#')
+    const cutIdx = qIdx >= 0 && hIdx >= 0 ? Math.min(qIdx, hIdx) : qIdx >= 0 ? qIdx : hIdx
+    if (cutIdx > 0) path = path.slice(0, cutIdx)
+  } catch {}
+  if (path.endsWith('.mp4') || path.endsWith('.webm') || path.endsWith('.mov') || path.endsWith('.m4v')) return 'video/mp4'
+  const raw = (m && (m.type || m.mime_type)) as string | undefined
+  if (raw && typeof raw === 'string' && raw.trim().length > 0) return raw
+  return 'video/mp4'
+}
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function getMediaSource(media: UploadedMediaFile): string {
+  return String(media.serverFilePath || media.url || '').trim()
+}
+
+export default function AutoCaptionToolWorkspace() {
+  const slug = 'auto-caption'
+  const workflowId = useMemo(() => {
+    const sessionId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    return `public-tool-session:${slug}:${sessionId}`
+  }, [slug])
+  const stepId = useMemo(() => `step_${slug.replace(/-/g, '_')}`, [slug])
+
+  const captionStep = useMemo<Step>(
+    () => ({
+      id: stepId,
+      title: 'Auto Caption',
+      header_title: 'Auto Caption',
+      description: 'Automatically add captions and subtitles to your videos.',
+      component_type: 'button_action',
+      required_parameters: [
+        { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
+        { key: 'model_id', label: 'Model', default_value: 'shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504' },
+      ],
+      media_type: 'video',
+      origin: 'manual',
+    }),
+    [stepId],
+  )
+
+  const clearWorkflow = useWorkflowStore((s) => s.clearWorkflow)
+  const setWorkflowId = useWorkflowStore((s) => s.setWorkflowId)
+  const setWorkflowName = useWorkflowStore((s) => s.setWorkflowName)
+  const setSteps = useWorkflowStore((s) => s.setSteps)
+  const steps = useWorkflowStore((s) => s.steps)
+  const stepInputValues = useWorkflowStore((s) => s.stepInputValues)
+  const setStepInputValue = useWorkflowStore((s) => s.setStepInputValue)
+
+  const [inputVideos, setInputVideos] = useState<UploadedMediaFile[]>([])
+  const [inputMediaOrder, setInputMediaOrder] = useState<string[]>([])
+  const [excludedInputMediaIds, setExcludedInputMediaIds] = useState<Set<string>>(new Set())
+  const [generatedMedia, setGeneratedMedia] = useState<UploadedMediaFile[]>([])
+  const [activeMediaId, setActiveMediaId] = useState<string | null>(null)
+  const [resultsCount, setResultsCount] = useState(1)
+  const [excludedPromptLineIndexes, setExcludedPromptLineIndexes] = useState<Set<number>>(new Set())
+  const [isActionLoading, setIsActionLoading] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [executionStatus, setExecutionStatus] = useState<'running' | 'success' | 'error' | null>(null)
+  const [isUploading, setIsUploading] = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+
+  const generatedPathsRef = useRef<Set<string>>(new Set())
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const dropdownRef = useRef<HTMLDivElement>(null)
+
+  const { runAutoCaption } = useInpaint('video')
+
+  useEffect(() => {
+    clearWorkflow()
+    setWorkflowId(workflowId)
+    setWorkflowName('Auto Caption')
+    setSteps([captionStep])
+    return () => {
+      clearWorkflow()
+      try {
+        const paths = Array.from(generatedPathsRef.current).filter((p): p is string => typeof p === 'string')
+        if (paths.length > 0) {
+          cleanupLocalStatic(paths).catch(() => {})
+        }
+      } catch {}
+    }
+  }, [clearWorkflow, setWorkflowId, setWorkflowName, setSteps, captionStep, workflowId])
+
+  const currentStep = steps[0] || captionStep
+  const inputs = stepInputValues[stepId] || {}
+
+  const orderedInputMedia = useMemo(() => {
+    if (inputMediaOrder.length === 0) return inputVideos
+    const byId = new Map(inputVideos.map((media) => [media.id, media]))
+    const ordered = inputMediaOrder.map((id) => byId.get(id)).filter((media): media is UploadedMediaFile => !!media)
+    const seenIds = new Set(ordered.map((media) => media.id))
+    const missing = inputVideos.filter((media) => !seenIds.has(media.id))
+    return [...ordered, ...missing]
+  }, [inputMediaOrder, inputVideos])
+
+  const selectedInputMedia = useMemo(
+    () => orderedInputMedia.filter((media) => !excludedInputMediaIds.has(media.id)),
+    [excludedInputMediaIds, orderedInputMedia],
+  )
+
+  const handleInputChange = useCallback(
+    (key: string, value: string) => {
+      setStepInputValue(stepId, key, value)
+    },
+    [setStepInputValue, stepId],
+  )
+
+  const handleVideoUpload = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files
+    if (!files || files.length === 0) return
+
+    const nextFiles = Array.from(files)
+    if (nextFiles.some((file) => !file.type.startsWith('video/'))) {
+      setUploadError('Please upload video files only')
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
+
+    const limitError = validatePublicToolUploadLimits(inputVideos, nextFiles)
+    if (limitError) {
+      setUploadError(limitError)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
+
+    setIsUploading(true)
+    setUploadError(null)
+    try {
+      for (const file of nextFiles) {
+        const result = await uploadFile(file, workflowId, stepId, { temporary: true })
+        if (!result?.success || !result.file_path) {
+          throw new Error(result?.message || result?.error || `Failed to upload ${file.name}`)
+        }
+        const media: UploadedMediaFile = {
+          id: result.file_id || makeId('vid'),
+          file,
+          url: result.file_path,
+          name: file.name,
+          type: file.type,
+          serverFilePath: result.file_path,
+          serverFileId: result.file_id,
+          storage_ref: result.storage_ref || result.metadata?.storage_ref,
+          metadata: result.metadata || {},
+        }
+        queuePublicToolCleanupPath(generatedPathsRef.current, media.serverFilePath)
+        queuePublicToolCleanupPath(generatedPathsRef.current, media.url)
+        setInputVideos((prev) => [...prev, media])
+        setInputMediaOrder((prev) => [...prev, media.id])
+      }
+    } catch (err: any) {
+      setUploadError(err?.message || 'Failed to upload video')
+    } finally {
+      setIsUploading(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }, [inputVideos, stepId, workflowId])
+
+  const handleRemoveVideo = useCallback((mediaId: string) => {
+    setInputVideos((prev) => prev.filter((m) => m.id !== mediaId))
+    setInputMediaOrder((prev) => prev.filter((id) => id !== mediaId))
+    setExcludedInputMediaIds((prev) => {
+      const next = new Set(prev)
+      next.delete(mediaId)
+      return next
+    })
+  }, [])
+
+  const handleActionClick = useCallback(async () => {
+    if (selectedInputMedia.length === 0) {
+      setActionError('Please upload at least one video')
+      setExecutionStatus('error')
+      return
+    }
+
+    const providerId = inputs.provider_id || 'replicate'
+    const modelId = inputs.model_id || 'shreejalmaharjan-27/tiktok-short-captions:46bf1c12c77ad1782d6f87828d4d8ba4d48646b8e1271b490cb9e95ccdbc4504'
+
+    setIsActionLoading(true)
+    setActionError(null)
+    setExecutionStatus('running')
+
+    try {
+      const genStamp = Date.now()
+      const randSuffix = Math.random().toString(36).slice(2, 8)
+      const generationGroup = `${genStamp}_${randSuffix}`
+
+      const items = selectedInputMedia.map((video, index) => ({
+        output_uri: `/static/processed/${workflowId}/${generationGroup}/${index}.mp4`,
+        video_uri: getMediaSource(video),
+      }))
+
+      const result = await runAutoCaption({
+        provider_id: providerId,
+        model_id: modelId,
+        items,
+        workflow_id: workflowId,
+        step_id: stepId,
+      })
+
+      if (!result?.success) {
+        throw new Error((result as any)?.error || 'Auto-caption failed')
+      }
+
+      const outputPaths = Array.isArray(result?.output_paths) ? result.output_paths : []
+      if (outputPaths.length === 0) {
+        throw new Error('No videos were generated')
+      }
+
+      const timestamp = Date.now()
+      const nextMedia: UploadedMediaFile[] = outputPaths.map((path, index) => {
+        const name = `captioned-${generationGroup}-${index + 1}.mp4`
+        const type = inferMimeTypeFromMedia({ url: path })
+        return {
+          id: `generated-${timestamp}-${index}`,
+          file: new File([], name, { type }),
+          url: path,
+          name,
+          type,
+          serverFilePath: path,
+          gen_group: generationGroup,
+          metadata: {
+            source: 'generated',
+            model_id: modelId,
+            provider_id: providerId,
+            step_id: stepId,
+          },
+        }
+      })
+
+      setGeneratedMedia((prev) => [...nextMedia, ...prev])
+      nextMedia.forEach((m) => {
+        if (m.serverFilePath) generatedPathsRef.current.add(m.serverFilePath)
+        if (m.url) generatedPathsRef.current.add(m.url)
+      })
+      setExecutionStatus('success')
+      if (nextMedia[0]?.id) {
+        setActiveMediaId(nextMedia[0].id)
+      }
+    } catch (error: any) {
+      console.error('[AutoCaption] Generation failed:', error)
+      setActionError(error?.message || 'Auto-caption failed')
+      setExecutionStatus('error')
+    } finally {
+      setIsActionLoading(false)
+    }
+  }, [inputs, runAutoCaption, selectedInputMedia, stepId, workflowId])
+
+  const handleTogglePromptLineExclusion = useCallback((index: number) => {
+    setExcludedPromptLineIndexes((prev) => {
+      const next = new Set(prev)
+      if (next.has(index)) {
+        next.delete(index)
+      } else {
+        next.add(index)
+      }
+      return next
+    })
+  }, [])
+
+  const handleToggleInputMediaExclusion = useCallback((mediaId: string) => {
+    setExcludedInputMediaIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(mediaId)) {
+        next.delete(mediaId)
+      } else {
+        next.add(mediaId)
+      }
+      return next
+    })
+  }, [])
+
+  const handleReorderInputMedia = useCallback((newOrderIds: string[]) => {
+    setInputMediaOrder(Array.isArray(newOrderIds) ? [...newOrderIds] : [])
+  }, [])
+
+  const handleCancelExecution = useCallback(() => {
+    setIsActionLoading(false)
+    setExecutionStatus(null)
+  }, [])
+
+  const handleSetActiveMedia = useCallback((mediaId: string) => {
+    setActiveMediaId((prev) => (prev === mediaId ? null : mediaId))
+  }, [])
+
+  const handleMediaToggleSelection = useCallback((mediaId: string) => {
+    setActiveMediaId((prev) => (prev === mediaId ? null : mediaId))
+  }, [])
+
+  const handleFileDelete = useCallback((mediaId: string) => {
+    setGeneratedMedia((prev) => prev.filter((m) => m.id !== mediaId))
+    setActiveMediaId((prev) => (prev === mediaId ? null : prev))
+  }, [])
+
+  const handleRegenerateMedia = useCallback(
+    (_mediaId: string) => {
+      void handleActionClick()
+    },
+    [handleActionClick],
+  )
+
+  if (!currentStep) {
+    return null
+  }
+
+  const activeMediaFile = generatedMedia.find((m) => m.id === activeMediaId) || null
+
+  return (
+    <div className="flex flex-col h-full">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*"
+        multiple
+        className="hidden"
+        onChange={handleVideoUpload}
+      />
+
+      <WorkflowControls
+        currentRequest=""
+        initialRequest=""
+        workflowAction="create"
+        isDropdownOpen={false}
+        isLoading={false}
+        isSaving={false}
+        stepsCount={1}
+        dropdownRef={dropdownRef}
+        currentStepTitle={currentStep.title}
+        onChangeRequest={() => {}}
+        onPrimaryAction={() => {}}
+        onToggleDropdown={() => {}}
+        onSelectAction={() => {}}
+        onSave={() => {}}
+        onClearData={() => {}}
+      />
+
+      {uploadError && (
+        <div className="mt-3 px-4 py-3 text-sm" style={{ background: 'rgba(127,29,29,0.16)', color: 'rgba(254,226,226,0.96)' }}>
+          {uploadError}
+        </div>
+      )}
+
+      {orderedInputMedia.length === 0 ? (
+        <div className="mt-5 flex flex-1 min-h-0 flex-col items-center justify-center px-6 py-12 text-center" style={{ background: 'var(--editor-bg-primary)' }}>
+          <h2 className="mt-5 text-xl font-semibold" style={{ color: 'var(--editor-text-primary)' }}>
+            Upload videos to begin
+          </h2>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isUploading}
+            className="mt-6 flex w-full max-w-md items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
+            style={{
+              borderColor: 'var(--editor-border)',
+              background: 'color-mix(in srgb, var(--editor-bg-elevated) 72%, transparent)',
+              color: 'var(--editor-text-primary)',
+            }}
+          >
+            <div className="flex h-10 w-10 items-center justify-center" style={{ background: 'var(--editor-bg-primary)' }}>
+              {isUploading ? <Loader2 className="h-5 w-5 animate-spin" /> : <UploadCloud className="h-5 w-5" />}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium" style={{ color: 'var(--editor-text-primary)' }}>
+                {isUploading ? 'Uploading videos...' : 'Choose videos'}
+              </div>
+              <div className="text-xs" style={{ color: 'var(--editor-text-muted)' }}>
+                Upload one or more videos to caption
+              </div>
+            </div>
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="mt-3 flex items-center justify-between gap-3 px-1">
+            <div className="text-sm" style={{ color: 'var(--editor-text-secondary)' }}>
+              {selectedInputMedia.length} of {orderedInputMedia.length} input videos selected
+            </div>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isUploading}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
+            >
+              {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}
+              Upload more
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto mt-3">
+          <ResultsPanel
+            step={currentStep}
+            mediaFilesForStep={generatedMedia}
+            onMediaToggleSelection={handleMediaToggleSelection}
+            onFileDelete={handleFileDelete}
+            onRegenerateMedia={handleRegenerateMedia}
+            onResultsCountChange={setResultsCount}
+          />
+          </div>
+        </>
+      )}
+
+      <div className="shrink-0">
+        <StepCard
+          step={currentStep}
+          stepNumber={1}
+          isEditing={false}
+          onEdit={() => {}}
+          onSave={() => {}}
+          onDelete={() => {}}
+          inputValues={inputs}
+          onInputChange={handleInputChange}
+          onFilesChange={() => {}}
+          onFileDelete={handleFileDelete}
+          onMediaToggleSelection={handleMediaToggleSelection}
+          onSetActiveMediaForStep={handleSetActiveMedia}
+          onActionClick={handleActionClick}
+          onCancelExecution={handleCancelExecution}
+          isActionLoading={isActionLoading}
+          actionError={actionError}
+          executionStatus={executionStatus}
+          dockMode={true}
+          hidePreview={true}
+          resultsPanelColumnCount={resultsCount}
+          mediaFilesForStep={generatedMedia}
+          activeMediaFileForStep={activeMediaFile}
+          inputMediaForStep={orderedInputMedia}
+          excludedInputMediaIds={excludedInputMediaIds}
+          onToggleInputMediaExclusion={handleToggleInputMediaExclusion}
+          onReorderInputMedia={handleReorderInputMedia}
+          excludedPromptLineIndexes={excludedPromptLineIndexes}
+          onTogglePromptLineExclusion={handleTogglePromptLineExclusion}
+          allSteps={[currentStep]}
+        />
+      </div>
+    </div>
+  )
+}

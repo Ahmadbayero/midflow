@@ -35,6 +35,7 @@ import { useWorkflowEditor } from '@/hooks/useWorkflowEditor';
 import { useWorkflowAutosave } from '@/hooks/useWorkflowAutosave';
 import { useNodeStatusSync } from '@/hooks/useNodeStatusSync';
 import { useFileUpload } from '@/hooks/useFileUpload';
+import { getPromptLineEntries } from '@/lib/promptLines';
 import { getCanonicalStepDescription, getCanonicalStepTitle, inferWorkflowDisplayStepKind, normalizeStepTitle } from '@/lib/workflowStepPresentation';
 import { useTaskPolling } from '@/hooks/useTaskPolling';
 import { useWorkflowValidation } from '@/hooks/useWorkflowValidation';
@@ -4553,15 +4554,12 @@ export default function WorkflowPage() {
             const rawPrompt = typeof baseInputs['prompt'] === 'string' ? String(baseInputs['prompt']) : '';
             if (!rawPrompt || !rawPrompt.includes('\n')) return baseInputs;
 
-            const lines = rawPrompt
-              .split(/\r?\n/)
-              .map(s => s.trim())
-              .filter(s => s.length > 0);
+            const lines = getPromptLineEntries(rawPrompt);
 
             if (lines.length <= 1) return baseInputs;
 
-            const filtered = lines.filter((_, idx) => !excluded.has(idx));
-            const nextPrompt = filtered.join('\n');
+            const filtered = lines.filter((line) => !excluded.has(line.rawIndex));
+            const nextPrompt = filtered.map((line) => line.rawValue).join('\n');
 
             // Apply to both keys if present/used.
             const next = { ...baseInputs };

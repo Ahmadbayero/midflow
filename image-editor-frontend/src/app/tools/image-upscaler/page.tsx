@@ -1,24 +1,21 @@
-import type { Metadata } from 'next'
+import Script from 'next/script'
 
+import { buildPublicToolMetadata, buildPublicToolStructuredData } from '@/lib/tools/seo'
 import SelectionToolWorkspace from '@/components/tools/SelectionToolWorkspace'
 
-export const metadata: Metadata = {
-  title: 'Upscale Images Online',
-  description: 'Upscale images online with MidFlow. Upload an image, draw a box around the region you want to enhance, and export a sharper high-resolution result.',
-  alternates: {
-    canonical: '/tools/image-upscaler',
-  },
-  keywords: [
-    'image upscaler',
-    'upscale image online',
-    'ai image upscaler',
-    'increase image resolution',
-  ],
-}
+export const metadata = buildPublicToolMetadata('image-upscaler')
 
 export default function ImageUpscalerPage() {
   return (
-    <SelectionToolWorkspace
+    <>
+      <Script
+        id="tool-structured-data-image-upscaler"
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(buildPublicToolStructuredData('image-upscaler')),
+        }}
+      />
+      <SelectionToolWorkspace
       slug="image-upscaler"
       eyebrow="Image Enhancement Tool"
       title="Image Upscaler"
@@ -33,5 +30,6 @@ export default function ImageUpscalerPage() {
       allowedSelectionTasks={['upscale']}
       visibleEditorTools={['select', 'rectangle', 'crop']}
     />
+    </>
   )
 }

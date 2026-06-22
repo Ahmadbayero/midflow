@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'react'
+import { authFetch } from '@/services/workflowService'
 
 export type ProviderAdvancedParam = {
   key: string
@@ -55,7 +56,7 @@ export function useInpaint(domain: 'image' | 'video' = 'image') {
       }
       const url = domain === 'video' ? '/api/video/providers' : '/api/image/providers'
       const p = (async () => {
-        const resp = await fetch(url, { method: 'GET' })
+        const resp = await authFetch(url, { method: 'GET' })
         const data = await resp.json()
         if (!resp.ok || !data?.success) throw new Error(data?.error || 'Failed to load providers')
         return data
@@ -91,7 +92,7 @@ export function useInpaint(domain: 'image' | 'video' = 'image') {
     setLoading(true)
     setError(null)
     try {
-      const resp = await fetch('/api/image/inpaint', {
+      const resp = await authFetch('/api/image/inpaint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(args),
@@ -120,7 +121,7 @@ export function useInpaint(domain: 'image' | 'video' = 'image') {
     setLoading(true)
     setError(null)
     try {
-      const resp = await fetch('/api/image/upscale', {
+      const resp = await authFetch('/api/image/upscale', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(args),
@@ -136,7 +137,7 @@ export function useInpaint(domain: 'image' | 'video' = 'image') {
     }
   }, [])
 
-  type TextToImageItem = { output_uri: string; prompt?: string; options?: Record<string, any>; init_image_uri?: string; init_from_prev?: boolean; init_from_index?: number }
+  type TextToImageItem = { output_uri: string; prompt?: string; options?: Record<string, any>; init_image_uri?: string; image_uris?: string[]; init_from_prev?: boolean; init_from_index?: number }
 
   const runTextToImage = useCallback(async (args: {
     provider_id: string
@@ -151,7 +152,7 @@ export function useInpaint(domain: 'image' | 'video' = 'image') {
     setLoading(true)
     setError(null)
     try {
-      const resp = await fetch('/api/image/text-to-image', {
+      const resp = await authFetch('/api/image/text-to-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(args),
@@ -177,5 +178,211 @@ export function useInpaint(domain: 'image' | 'video' = 'image') {
     }
   }, [])
 
-  return { providers, fetchProviders, runInpaint, runUpscale, runTextToImage, loading, error }
+  type TextToVideoItem = { output_uri: string; prompt?: string; options?: Record<string, any> }
+
+  const runTextToVideo = useCallback(async (args: {
+    provider_id: string
+    model_id: string
+    prompt?: string
+    items: TextToVideoItem[]
+    workflow_id?: string
+    step_id?: string
+    options?: Record<string, any>
+  }) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const resp = await authFetch('/api/video/text-to-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      })
+      const data = await resp.json()
+      if (!resp.ok) {
+        const msg = data?.error || data?.message || 'Text-to-video generation failed'
+        setError(msg)
+        return { success: false, output_paths: [], error: msg }
+      }
+      if (!data?.success) {
+        const msg = data?.error || data?.message || 'Text-to-video generation failed'
+        setError(msg)
+        return { success: false, output_paths: [], error: msg }
+      }
+      return data as { success: boolean; output_paths: string[] }
+    } catch (e: any) {
+      setError(e?.message || 'Text-to-video generation failed')
+      return { success: false, output_paths: [] }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  type ImageToVideoItem = { output_uri: string; prompt?: string; options?: Record<string, any>; init_image_uri?: string; end_image_uri?: string; ref_image_uris?: string[]; reference_video_uri?: string; init_from_prev?: boolean; init_from_index?: number }
+
+  const runImageToVideo = useCallback(async (args: {
+    provider_id: string
+    model_id: string
+    prompt?: string
+    items: ImageToVideoItem[]
+    workflow_id?: string
+    step_id?: string
+    options?: Record<string, any>
+    sequential?: boolean
+  }) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const resp = await authFetch('/api/video/image-to-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      })
+      const data = await resp.json()
+      if (!resp.ok) {
+        const msg = data?.error || data?.message || 'Image-to-video generation failed'
+        setError(msg)
+        return { success: false, output_paths: [], error: msg }
+      }
+      if (!data?.success) {
+        const msg = data?.error || data?.message || 'Image-to-video generation failed'
+        setError(msg)
+        return { success: false, output_paths: [], error: msg }
+      }
+      return data as { success: boolean; output_paths: string[] }
+    } catch (e: any) {
+      setError(e?.message || 'Image-to-video generation failed')
+      return { success: false, output_paths: [] }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  const runVideoToVideo = useCallback(async (args: {
+    provider_id: string
+    model_id: string
+    prompt?: string
+    items: Array<{ output_uri: string; image_uri?: string; video_uri?: string; prompt?: string; options?: Record<string, any> }>
+    workflow_id?: string
+    step_id?: string
+    options?: Record<string, any>
+  }) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const resp = await authFetch('/api/video/video-to-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      })
+      const data = await resp.json()
+      if (!resp.ok || !data?.success) {
+        const msg = data?.error || data?.message || 'Video-to-video generation failed'
+        setError(msg)
+        return { success: false, output_paths: [], error: msg }
+      }
+      return data as { success: boolean; output_paths: string[] }
+    } catch (e: any) {
+      setError(e?.message || 'Video-to-video generation failed')
+      return { success: false, output_paths: [] }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  const runLipsync = useCallback(async (args: {
+    provider_id: string
+    model_id: string
+    prompt?: string
+    items: Array<{ output_uri: string; image_uri?: string; video_uri?: string; audio_uri?: string; prompt?: string; options?: Record<string, any> }>
+    workflow_id?: string
+    step_id?: string
+    options?: Record<string, any>
+  }) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const resp = await authFetch('/api/video/lipsync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      })
+      const data = await resp.json()
+      if (!resp.ok || !data?.success) {
+        const msg = data?.error || data?.message || 'Lip sync generation failed'
+        setError(msg)
+        return { success: false, output_paths: [], error: msg }
+      }
+      return data as { success: boolean; output_paths: string[] }
+    } catch (e: any) {
+      setError(e?.message || 'Lip sync generation failed')
+      return { success: false, output_paths: [] }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  const runAutoCaption = useCallback(async (args: {
+    provider_id: string
+    model_id: string
+    items: Array<{ output_uri: string; video_uri?: string; options?: Record<string, any> }>
+    workflow_id?: string
+    step_id?: string
+    options?: Record<string, any>
+  }) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const resp = await authFetch('/api/video/auto-caption', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      })
+      const data = await resp.json()
+      if (!resp.ok || !data?.success) {
+        const msg = data?.error || data?.message || 'Auto-caption generation failed'
+        setError(msg)
+        return { success: false, output_paths: [], error: msg }
+      }
+      return data as { success: boolean; output_paths: string[] }
+    } catch (e: any) {
+      setError(e?.message || 'Auto-caption generation failed')
+      return { success: false, output_paths: [] }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  const runTts = useCallback(async (args: {
+    voice_id: string
+    model_id: string
+    text?: string
+    prompt?: string
+    items: Array<{ output_uri: string; text?: string }>
+    workflow_id?: string
+    step_id?: string
+  }) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const resp = await authFetch('/api/audio/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      })
+      const data = await resp.json()
+      if (!resp.ok || !data?.success) {
+        const msg = data?.error || data?.message || 'TTS generation failed'
+        setError(msg)
+        return { success: false, output_paths: [], error: msg }
+      }
+      return data as { success: boolean; output_paths: string[] }
+    } catch (e: any) {
+      setError(e?.message || 'TTS generation failed')
+      return { success: false, output_paths: [] }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  return { providers, fetchProviders, runInpaint, runUpscale, runTextToImage, runTextToVideo, runImageToVideo, runVideoToVideo, runLipsync, runAutoCaption, runTts, loading, error }
 }

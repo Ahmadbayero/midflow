@@ -292,6 +292,13 @@ class VideoGenItem(BaseModel):
     ref_image_uris: Optional[List[str]] = None
     reference_video_path: Optional[str] = None
     reference_video_uri: Optional[str] = None
+    # Optional paths for video-to-video, lipsync, auto-caption
+    image_path: Optional[str] = None
+    image_uri: Optional[str] = None
+    video_path: Optional[str] = None
+    video_uri: Optional[str] = None
+    audio_path: Optional[str] = None
+    audio_uri: Optional[str] = None
     # Output video path (static:// or /static/ preferred)
     output_path: str
     # Optional per-item prompt and options (overrides global when provided)
@@ -307,6 +314,23 @@ class VideoGenerateRequest(BaseModel):
     options: Optional[Dict[str, Any]] = None
     items: List[VideoGenItem]
     # Context
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None
+
+
+class TtsGenItem(BaseModel):
+    output_path: str
+    text: Optional[str] = None
+
+
+class TtsGenerateRequest(BaseModel):
+    voice_id: str
+    model_id: str
+    text: Optional[str] = None
+    prompt: Optional[str] = None
+    output_format: Optional[str] = "mp3_44100_128"
+    voice_settings: Optional[Dict[str, Any]] = None
+    items: List[TtsGenItem]
     workflow_id: Optional[str] = None
     step_id: Optional[str] = None
 

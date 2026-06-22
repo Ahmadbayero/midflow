@@ -1,22 +1,21 @@
-import type { Metadata } from 'next'
+import Script from 'next/script'
 
-import ToolSignupGate from '@/components/tools/ToolSignupGate'
+import { buildPublicToolMetadata, buildPublicToolStructuredData } from '@/lib/tools/seo'
+import TextToSpeechToolWorkspace from '@/components/tools/TextToSpeechToolWorkspace'
 
-export const metadata: Metadata = {
-  title: 'Text to Speech',
-  description: 'Sign up to access text-to-speech generation inside the full MidFlow workflow builder.',
-  alternates: {
-    canonical: '/tools/text-to-speech',
-  },
-}
+export const metadata = buildPublicToolMetadata('text-to-speech')
 
 export default function TextToSpeechPage() {
   return (
-    <ToolSignupGate
-      slug="text-to-speech"
-      eyebrow="Full App Tool"
-      title="Text to Speech is available in the full workflow builder"
-      description="Generate voiceovers, combine them with video steps, and manage your audio workflows after signing up for the full MidFlow experience."
-    />
+    <>
+      <Script
+        id="tool-structured-data-text-to-speech"
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(buildPublicToolStructuredData('text-to-speech')),
+        }}
+      />
+      <TextToSpeechToolWorkspace />
+    </>
   )
 }

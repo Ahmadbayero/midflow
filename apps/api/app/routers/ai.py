@@ -63,6 +63,10 @@ router = APIRouter(prefix="/v1/ai", tags=["ai"])
 logger = logging.getLogger(__name__)
 
 
+def _is_public_tool_session(workflow_id: Optional[str]) -> bool:
+    return str(workflow_id or "").startswith("public-tool-session:")
+
+
 def _normalize_step_kind_for_chat_rewrite(step: Dict[str, Any]) -> Optional[str]:
     component_type = str(step.get("component_type") or "").strip().lower()
     title = str(step.get("title") or "").strip().lower()
@@ -517,13 +521,21 @@ def ai_video_clone_analyze(
     task id so the frontend can poll for completion via the existing task
     polling mechanism.
     """
+    is_public_tool_session = _is_public_tool_session(payload.workflow_id)
     token = get_bearer_token(authorization)
-    if not token:
+    if not token and not is_public_tool_session:
         raise HTTPException(status_code=401, detail="Missing bearer token")
 
-    claims = verify_any_token(token)
-    sub = claims.get("sub") or None
-    if not sub:
+    claims: Dict[str, Any] = {}
+    sub: Optional[str] = None
+    if token:
+        try:
+            claims = verify_any_token(token)
+            sub = claims.get("sub") or None
+        except Exception:
+            if not is_public_tool_session:
+                raise
+    if not sub and not is_public_tool_session:
         raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
 
     # Determine billing for the LLM analysis
@@ -543,10 +555,12 @@ def ai_video_clone_analyze(
     except Exception:
         guest_ref = None
 
-    ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
-    cur = get_credits(sub)
-    if cur <= 0:
-        raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
+    cur = 0
+    if not is_public_tool_session:
+        ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
+        cur = get_credits(sub)
+        if cur <= 0:
+            raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
 
     video_uri = (payload.video_uri or "").strip()
     image_uris = [str(uri).strip() for uri in (payload.image_uris or []) if str(uri).strip()]
@@ -584,7 +598,7 @@ def ai_video_clone_analyze(
         )
         run_kind = "image_clone_analyze"
 
-    if cur < credits_needed:
+    if not is_public_tool_session and cur < credits_needed:
         raise HTTPException(
             status_code=403,
             detail=insufficient_detail,
@@ -602,18 +616,20 @@ def ai_video_clone_analyze(
         },
     )
     task_payload = payload.model_dump()
-    task_payload["_billing"] = {
-        "credits_needed": int(credits_needed),
-        "charged_upfront": True,
-        "run_id": task.id,
-        "run_kind": run_kind,
-        "workflow_id": payload.workflow_id,
-        "step_id": payload.step_id,
-    }
+    if not is_public_tool_session:
+        task_payload["_billing"] = {
+            "credits_needed": int(credits_needed),
+            "charged_upfront": True,
+            "run_id": task.id,
+            "run_kind": run_kind,
+            "workflow_id": payload.workflow_id,
+            "step_id": payload.step_id,
+        }
 
-    consume_credits(sub, credits_needed)
+    if not is_public_tool_session:
+        consume_credits(sub, credits_needed)
 
-    if db_enabled() and getattr(payload, "workflow_id", None):
+    if not is_public_tool_session and db_enabled() and getattr(payload, "workflow_id", None):
         try:
             run_row = {
                 "id": task.id,
@@ -1273,12 +1289,15 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
     except Exception:
         guest_ref = None
     ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
-    if get_credits(sub) <= 0:
+    _is_public_exec = _is_public_tool_session((payload.run_ctx or {}).get("workflow_id"))
+    if not _is_public_exec and get_credits(sub) <= 0:
         raise HTTPException(status_code=403, detail="Insufficient credits. Upgrade to continue.")
 
     credits_consumed_total = 0
 
     def _tracking_consume_credits(owner_id: str, amount: int) -> None:
+        if _is_public_exec:
+            return
         nonlocal credits_consumed_total
         try:
             amt_int = int(amount or 0)
@@ -1354,7 +1373,10 @@ def ai_execute_plan_v2(payload: ExecutePlanV2Request, request: Request, authoriz
                     )
         except Exception:
             pass
-    iface = CreditIface(get_credits=get_credits, consume_credits=_tracking_consume_credits)
+    if _is_public_exec:
+        iface = CreditIface(get_credits=lambda _uid: 999999, consume_credits=lambda _uid, _amt: None)
+    else:
+        iface = CreditIface(get_credits=get_credits, consume_credits=_tracking_consume_credits)
     print(".........THIS IS WHERE THE MAGIC ENDS.........")
     # Helper: DB-backed event for this run
     def _on_event(e: Dict[str, Any]):

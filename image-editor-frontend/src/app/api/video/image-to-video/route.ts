@@ -57,8 +57,9 @@ export async function POST(request: NextRequest) {
       }
     })
 
+    const isSequential = body?.sequential === true
     const forwardBody = {
-      mode: 'image_to_video',
+      mode: isSequential ? 'image_to_video_sequential' : 'image_to_video',
       provider_id: body?.provider_id,
       model_id: body?.model_id,
       prompt: body?.prompt || null,

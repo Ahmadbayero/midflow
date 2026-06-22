@@ -36,6 +36,10 @@ from ai.executor.orchestrator import (
 from ai.executor.tool_registry import get_registry
 
 
+def _is_public_tool_session(workflow_id: Optional[str]) -> bool:
+    return str(workflow_id or "").startswith("public-tool-session:")
+
+
 def _chunk(lst: List[Any], n: int) -> Iterable[List[Any]]:
     if n <= 0:
         yield lst
@@ -4789,7 +4793,7 @@ def execute_plan_v2_dag(
                         # Pre-flight credit check for video.gen.* tools so we fail fast
                         # when the user does not have enough credits for the requested
                         # duration. This mirrors the direct video_gen API behavior.
-                        if isinstance(full_tool_name, str) and full_tool_name.startswith("video.gen."):
+                        if isinstance(full_tool_name, str) and full_tool_name.startswith("video.gen.") and not _is_public_tool_session(run_ctx.get("workflow_id")):
                             try:
                                 credits_needed = _estimate_video_credits_for_args(
                                     args_i if isinstance(args_i, dict) else {}
@@ -5049,7 +5053,8 @@ def execute_plan_v2_dag(
                             # video duration (summing across items). Most tools use the
                             # default rate (currently 8 credits/sec); auto captioning is
                             # cheaper at 1 credit/sec.
-                            if isinstance(full_tool_name, str) and full_tool_name.startswith("video.gen."):
+                            _is_public_scatter = _is_public_tool_session(run_ctx.get("workflow_id"))
+                            if isinstance(full_tool_name, str) and full_tool_name.startswith("video.gen.") and not _is_public_scatter:
                                 try:
                                     base_args = args_i if isinstance(args_i, dict) else {}
                                     credits_video = _estimate_video_credits_for_args(base_args)
@@ -5068,7 +5073,7 @@ def execute_plan_v2_dag(
                                         credit_iface.consume_credits(owner_id, credits_video)
                             # For voice.gen.text_to_speech, charge based on character count
                             # (1 app credit = 1000 ElevenLabs chars + margin)
-                            elif isinstance(full_tool_name, str) and full_tool_name == "voice.gen.text_to_speech":
+                            elif isinstance(full_tool_name, str) and full_tool_name == "voice.gen.text_to_speech" and not _is_public_scatter:
                                 try:
                                     credits_tts = _estimate_tts_credits_for_args(args_i if isinstance(args_i, dict) else {})
                                 except Exception:
@@ -5077,10 +5082,11 @@ def execute_plan_v2_dag(
                                     credit_iface.consume_credits(owner_id, credits_tts)
                                     logger.info("[Materializer] TTS credits consumed: %d for node %s", credits_tts, node.id)
                             else:
-                                pc, pa = _adjust_credits_for_model(per_call, per_art, model_id_eff)
-                                tot = pc + pa * len(arts)
-                                if tot:
-                                    credit_iface.consume_credits(owner_id, tot)
+                                if not _is_public_scatter:
+                                    pc, pa = _adjust_credits_for_model(per_call, per_art, model_id_eff)
+                                    tot = pc + pa * len(arts)
+                                    if tot:
+                                        credit_iface.consume_credits(owner_id, tot)
                             # Annotate media_id and t2i_prompt_index on artifacts
                             try:
                                 items_used = args_i.get("items")
@@ -5233,7 +5239,7 @@ def execute_plan_v2_dag(
 
                 # Pre-flight credit check for video.gen.* tools in non-scatter mode,
                 # using the same duration-based estimate as the post-call billing.
-                if isinstance(full_tool_name, str) and full_tool_name.startswith("video.gen."):
+                if isinstance(full_tool_name, str) and full_tool_name.startswith("video.gen.") and not _is_public_tool_session(run_ctx.get("workflow_id")):
                     try:
                         credits_needed = _estimate_video_credits_for_args(
                             args_base if isinstance(args_base, dict) else {}
@@ -5486,7 +5492,8 @@ def execute_plan_v2_dag(
                     # generic per-call/per-artifact pricing. Auto captioning is cheaper
                     # at 1 credit/sec, so we override the effective credits when
                     # full_tool_name == "video.gen.auto_caption_batch".
-                    if isinstance(full_tool_name, str) and full_tool_name.startswith("video.gen."):
+                    _is_public_single = _is_public_tool_session(run_ctx.get("workflow_id"))
+                    if isinstance(full_tool_name, str) and full_tool_name.startswith("video.gen.") and not _is_public_single:
                         try:
                             credits_video = _estimate_video_credits_for_args(
                                 args_base if isinstance(args_base, dict) else {}
@@ -5506,7 +5513,7 @@ def execute_plan_v2_dag(
                                 credit_iface.consume_credits(owner_id, credits_video)
                     # For voice.gen.text_to_speech, charge based on character count
                     # (1 app credit = 1000 ElevenLabs chars + margin)
-                    elif isinstance(full_tool_name, str) and full_tool_name == "voice.gen.text_to_speech":
+                    elif isinstance(full_tool_name, str) and full_tool_name == "voice.gen.text_to_speech" and not _is_public_single:
                         try:
                             credits_tts = _estimate_tts_credits_for_args(
                                 args_base if isinstance(args_base, dict) else {}
@@ -5517,10 +5524,11 @@ def execute_plan_v2_dag(
                             credit_iface.consume_credits(owner_id, credits_tts)
                             logger.info("[Materializer] TTS credits consumed (single): %d for node %s", credits_tts, node.id)
                     else:
-                        pc, pa = _adjust_credits_for_model(per_call, per_art, model_id_eff)
-                        total = pc + pa * len(arts)
-                        if total:
-                            credit_iface.consume_credits(owner_id, total)
+                        if not _is_public_single:
+                            pc, pa = _adjust_credits_for_model(per_call, per_art, model_id_eff)
+                            total = pc + pa * len(arts)
+                            if total:
+                                credit_iface.consume_credits(owner_id, total)
 
                     # Annotate media_id and t2i_prompt_index on artifacts (single execution)
                     try:

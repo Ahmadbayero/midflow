@@ -9,7 +9,7 @@ from ..celery_client import celery_app, record_task
 from ..auth import get_bearer_token
 from .auth import verify_any_token
 from ..redis_client import ensure_defaults, get_credits, consume_credits
-from ..schemas import VideoGenerateRequest, VideoExportRequest
+from ..schemas import VideoGenerateRequest, VideoExportRequest, TtsGenerateRequest
 from shared.models.video_providers import list_providers, default_model_for_mode
 from shared.models.video_model_advanced_params import get_video_model_advanced_params
 from shared.models.provider_pricing import get_credits_per_unit
@@ -19,6 +19,10 @@ from ..limiter import limiter
 
 router = APIRouter(prefix="/v1/video", tags=["video"])
 logger = logging.getLogger(__name__)
+
+
+def _is_public_tool_session(workflow_id: Optional[str]) -> bool:
+    return str(workflow_id or "").startswith("public-tool-session:")
 
 
 @router.get("/providers")
@@ -147,15 +151,18 @@ def video_generate(payload: VideoGenerateRequest, request: Request, authorizatio
         secs = _coerce_seconds(sec_val) or 5.0
         total_seconds += max(secs, 1.0)
 
-    credits_per_second = get_credits_per_unit(payload.provider_id, payload.model_id)
-    if credits_per_second <= 2:
-        credits_per_second = 8
-    credits_needed = int(math.ceil(total_seconds * float(credits_per_second))) if total_seconds > 0 else 0
-    cur = get_credits(owner_id)
-    if cur < credits_needed:
-        raise HTTPException(status_code=403, detail=f"Insufficient credits. Need {credits_needed}, have {cur}. Upgrade to continue.")
-    if credits_needed > 0:
-        consume_credits(owner_id, credits_needed)
+    if _is_public_tool_session(payload.workflow_id):
+        credits_needed = 0
+    else:
+        credits_per_second = get_credits_per_unit(payload.provider_id, payload.model_id)
+        if credits_per_second <= 2:
+            credits_per_second = 8
+        credits_needed = int(math.ceil(total_seconds * float(credits_per_second))) if total_seconds > 0 else 0
+        cur = get_credits(owner_id)
+        if cur < credits_needed:
+            raise HTTPException(status_code=403, detail=f"Insufficient credits. Need {credits_needed}, have {cur}. Upgrade to continue.")
+        if credits_needed > 0:
+            consume_credits(owner_id, credits_needed)
 
     kwargs = payload.model_dump()
     kwargs["owner_id"] = owner_id
@@ -195,6 +202,27 @@ def video_generate(payload: VideoGenerateRequest, request: Request, authorizatio
 
         task = celery_app.send_task(
             "tasks.video_gen_image_to_video_batch",
+            kwargs=kwargs,
+        )
+    elif mode in {"image_to_video_sequential", "img2vid_sequential", "i2v_sequential"}:
+        task = celery_app.send_task(
+            "tasks.video_gen_image_to_video_sequential",
+            kwargs=kwargs,
+        )
+    elif mode in {"video_to_video", "v2v", "kling_motion"}:
+        task = celery_app.send_task(
+            "tasks.video_gen_video_to_video_batch",
+            kwargs=kwargs,
+        )
+    elif mode in {"video_lipsync", "lipsync", "lip_sync"}:
+        task = celery_app.send_task(
+            "tasks.video_gen_video_lipsync_batch",
+            kwargs=kwargs,
+        )
+    elif mode in {"auto_caption", "caption", "auto_caption_batch"}:
+        kwargs.pop("prompt", None)
+        task = celery_app.send_task(
+            "tasks.video_gen_auto_caption_batch",
             kwargs=kwargs,
         )
     else:

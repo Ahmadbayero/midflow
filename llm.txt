@@ -4,6 +4,87 @@
 
 Midflow is a marketplace for AI-powered image and video workflows. Creators build and publish reusable workflows. Anyone can discover, run, and remix them in seconds. Creators earn a share of platform profit every time their workflow is used.
 
+## Free Public Tools (No Signup Required)
+
+Midflow exposes a set of free AI tools at `https://midflow.ai/tools` that anyone can use in their browser without creating an account. These tools serve as a top-of-funnel entry point, leading users to sign up for the full Midflow Studio.
+
+### Available Free Tools
+
+| Tool | Slug | Category | Description |
+|------|------|----------|-------------|
+| Background Remover | `background-remover` | Image | Remove photo backgrounds with AI subject cutouts |
+| Image Upscaler | `image-upscaler` | Image | Upscale low-resolution images and recover detail |
+| Transcription | `transcription` | Audio | Transcribe audio into timestamped text with AI |
+| Generate Images | `generate-images` | Image | Generate AI images from text prompts |
+| Apply Styles | `apply-styles` | Image | Apply AI styles to uploaded images |
+| Generate Video | `generate-video` | Video | Generate AI video clips from text prompts |
+| Style Video | `style-video` | Video | Turn still images into stylized AI videos |
+| Character Replacement | `character-replacement` | Video | Replace a character in video with a reference image |
+| Lip Sync Video | `lip-sync-video` | Video | Sync lip movements to an uploaded audio track |
+| Auto Caption | `auto-caption` | Video | Generate captions and subtitles for videos |
+| Generate Voice (TTS) | `text-to-speech` | Audio | Convert text into AI voice audio |
+| Analyze Reference Media | `analyze-reference-media` | Video | Analyze images/videos to generate prompt-ready insights |
+
+### Free Tool Rules
+
+- **No Supabase storage**: Public tool uploads use local static storage only (temporary). The backend and frontend both force `temporary=true` when the workflow ID starts with `public-tool-session:`.
+- **Upload limits**: 5 images max, 1 video max, 1 audio file max per tool.
+- **File cleanup**: Local static files (uploaded inputs and generated outputs) are cleaned up on unmount/navigation via `cleanupLocalStatic`.
+- **Ad-supported**: Lightweight ads on free tool pages cover compute costs.
+- **Upgrade path**: Users are prompted to sign up for the ad-free full Midflow Studio with multi-step workflows, project saving, and advanced models.
+
+### SEO Setup
+
+- **Sitemap**: All 12 live tool URLs are included in `sitemap.ts` with `priority: 0.85` and `changeFrequency: 'weekly'`. The tools index page (`/tools`) has `priority: 0.95` and `changeFrequency: 'daily'`.
+- **Robots**: `/tools` paths are crawlable. Only `/api/`, `/analytics`, `/auth`, `/dashboard`, and `/workflows/` are disallowed.
+- **Metadata**: Each tool page has SEO-optimized metadata (title, description, keywords, canonical URL, OpenGraph, Twitter cards) generated from `src/lib/tools/seo.ts`.
+- **Structured data (JSON-LD)**:
+  - Tools index page: `CollectionPage`, `ItemList`, and `FAQPage` schema
+  - Individual tool pages: `SoftwareApplication` schema with free offer pricing
+- **Internal linking**: The tools landing page (`ToolsLandingClient.tsx`) links to each tool via `<Link href="/tools/{slug}">`, and each tool page links back to the full tools catalog.
+
+### Key File Locations (Free Tools)
+
+```
+/image-editor-frontend/src/lib/tools/
+  - catalog.ts              # Public tool definitions (slug, label, description, status)
+  - seo.ts                  # SEO metadata + structured data helpers
+  - publicToolUploads.ts    # Upload limits, session detection, cleanup utilities
+
+/image-editor-frontend/src/app/tools/
+  - page.tsx                # Tools landing page (metadata + JSON-LD)
+  - layout.tsx              # Tools layout (shared metadata + sidebar)
+  - sitemap.ts              # Sitemap with all tool URLs
+  - [toolSlug]/page.tsx     # Dynamic route for signup_required tools
+  - background-remover/page.tsx
+  - image-upscaler/page.tsx
+  - transcription/page.tsx
+  - generate-images/page.tsx
+  - apply-styles/page.tsx
+  - generate-video/page.tsx
+  - style-video/page.tsx
+  - character-replacement/page.tsx
+  - lip-sync-video/page.tsx
+  - auto-caption/page.tsx
+  - text-to-speech/page.tsx
+  - analyze-reference-media/page.tsx
+
+/image-editor-frontend/src/components/tools/
+  - ToolsLandingClient.tsx  # Landing page UI with tool grid and upgrade CTA
+  - ToolsSidebar.tsx        # Tools navigation sidebar
+  - SelectionToolWorkspace.tsx          # Shared workspace for selection tools
+  - GenerateImagesToolWorkspace.tsx
+  - ApplyStylesToolWorkspace.tsx
+  - GenerateVideoToolWorkspace.tsx
+  - StyleVideoToolWorkspace.tsx
+  - CharacterReplacementToolWorkspace.tsx
+  - LipSyncVideoToolWorkspace.tsx
+  - AutoCaptionToolWorkspace.tsx
+  - TextToSpeechToolWorkspace.tsx
+  - AnalyzeReferenceMediaToolWorkspace.tsx
+  - TranscriptionToolLauncher.tsx
+```
+
 ## For Users
 
 ### Discover Workflows

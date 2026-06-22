@@ -780,6 +780,7 @@ export function StepCard({
         .filter((provider: any) => {
           if (!provider) return false;
           if (isVideoLipsyncStep) return String((provider as any).id || '') === 'replicate';
+          if (isAutoCaptionStep) return String((provider as any).id || '') === 'replicate';
           if (isUpscaleStep) return String((provider as any).id || '') === 'replicate';
           return true;
         })
@@ -791,6 +792,8 @@ export function StepCard({
             models = allModels.filter((m: any) => m && m.id === 'kwaivgi/kling-v2.6-motion-control');
           } else if (isVideoLipsyncStep && provider && (provider as any).id === 'replicate') {
             models = allModels.filter((m: any) => m && ['sync/lipsync-2-pro', 'veed/fabric-1.0'].includes(String(m.id || '')));
+          } else if (isAutoCaptionStep && provider && (provider as any).id === 'replicate') {
+            models = allModels.filter((m: any) => m && String(m.id || '').includes('tiktok-short-captions'));
           } else {
             models = allModels.filter((m: any) => {
               if (!m) return false;
@@ -819,7 +822,7 @@ export function StepCard({
     } catch {
       return [] as any[];
     }
-  }, [providers, isUpscaleStep, isKlingCharacterReplaceStep, isVideoLipsyncStep]);
+  }, [providers, isUpscaleStep, isKlingCharacterReplaceStep, isVideoLipsyncStep, isAutoCaptionStep]);
 
   const selectedProviderForModelPicker = useMemo(() => {
     const pid = inputValues['provider_id'] || '';

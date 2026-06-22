@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 const API_BASE = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const ADMIN_API_SECRET = process.env.ADMIN_API_SECRET || '';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +19,7 @@ export async function POST(request: NextRequest) {
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const guestRef = request.cookies.get('guest_ref')?.value || '';
     if (guestRef) headers['Cookie'] = `guest_ref=${guestRef}`;
+    if (ADMIN_API_SECRET) headers['x-admin-secret'] = ADMIN_API_SECRET;
 
     const resp = await fetch(`${API_BASE}/v1/static/cleanup_local`, {
       method: 'POST',

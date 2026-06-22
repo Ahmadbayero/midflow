@@ -5,7 +5,6 @@ export type PublicToolSlug =
   | 'image-upscaler'
   | 'transcription'
   | 'generate-images'
-  | 'analyze-reference-media'
   | 'apply-styles'
   | 'generate-video'
   | 'style-video'
@@ -13,6 +12,7 @@ export type PublicToolSlug =
   | 'lip-sync-video'
   | 'auto-caption'
   | 'text-to-speech'
+  | 'analyze-reference-media'
 
 export interface PublicToolDefinition {
   slug: PublicToolSlug
@@ -27,86 +27,86 @@ export const PUBLIC_TOOLS: PublicToolDefinition[] = [
     slug: 'background-remover',
     label: 'Background Remover',
     shortLabel: 'Background Remover',
-    description: 'Select the main subject and remove the background cleanly.',
+    description: 'Remove photo backgrounds online for free with clean AI subject cutouts.',
     status: 'live',
   },
   {
     slug: 'image-upscaler',
     label: 'Image Upscaler',
     shortLabel: 'Image Upscaler',
-    description: 'Increase image resolution and sharpen fine details.',
+    description: 'Upscale low-resolution images online and recover sharper detail with AI.',
     status: 'live',
   },
   {
     slug: 'transcription',
     label: 'Transcription',
     shortLabel: 'Transcription',
-    description: 'Transcribe audio into timestamped text with AI.',
+    description: 'Transcribe audio into timestamped text online for free with AI speech recognition.',
     status: 'live',
   },
   {
     slug: 'generate-images',
     label: 'Generate Images',
     shortLabel: 'Generate Images',
-    description: 'Generate images from text prompts in the full workflow builder.',
-    status: 'signup_required',
-  },
-  {
-    slug: 'analyze-reference-media',
-    label: 'Analyze Reference Media',
-    shortLabel: 'Analyze Media',
-    description: 'Analyze uploaded media and generate prompts for downstream image and video steps.',
-    status: 'signup_required',
+    description: 'Generate AI images from text prompts online for free in your browser.',
+    status: 'live',
   },
   {
     slug: 'apply-styles',
     label: 'Apply Styles',
     shortLabel: 'Apply Styles',
-    description: 'Apply styles to uploaded or generated images inside the workflow builder.',
-    status: 'signup_required',
+    description: 'Apply AI styles to uploaded images online and create fast styled variations.',
+    status: 'live',
   },
   {
     slug: 'generate-video',
     label: 'Generate Video',
     shortLabel: 'Generate Video',
-    description: 'Generate videos from text prompts in the full workflow builder.',
-    status: 'signup_required',
+    description: 'Generate AI video clips from text prompts online for free.',
+    status: 'live',
   },
-  {
-    slug: 'style-video',
-    label: 'Style Video',
-    shortLabel: 'Style Video',
-    description: 'Stylize or animate video content inside the workflow builder.',
-    status: 'signup_required',
-  },
+  // {
+  //   slug: 'style-video',
+  //   label: 'Style Video',
+  //   shortLabel: 'Style Video',
+  //   description: 'Turn still images into stylized AI video outputs online.',
+  //   status: 'signup_required',
+  // },
   {
     slug: 'character-replacement',
     label: 'Character Replacement',
     shortLabel: 'Character Replace',
-    description: 'Replace the main character in a video with the full workflow builder.',
-    status: 'signup_required',
+    description: 'Replace a character in video with a reference image using AI motion control.',
+    status: 'live',
   },
   {
     slug: 'lip-sync-video',
     label: 'Lip Sync Video',
     shortLabel: 'Lip Sync Video',
-    description: 'Sync lip movements for uploaded video content inside the workflow builder.',
-    status: 'signup_required',
+    description: 'Sync lip movements in video or portraits to an uploaded audio track with AI.',
+    status: 'live',
   },
   {
     slug: 'auto-caption',
     label: 'Auto Caption',
     shortLabel: 'Auto Caption',
-    description: 'Generate captions and subtitles inside the full workflow builder.',
-    status: 'signup_required',
+    description: 'Generate captions and subtitles for videos online for free.',
+    status: 'live',
   },
   {
     slug: 'text-to-speech',
     label: 'Generate Voice',
     shortLabel: 'Generate Voice',
-    description: 'Generate voice audio from text inside the full workflow builder.',
-    status: 'signup_required',
+    description: 'Convert text into AI voice audio online for free.',
+    status: 'live',
   },
+  {
+    slug: 'analyze-reference-media',
+    label: 'Analyze Reference Media',
+    shortLabel: 'Analyze Media',
+    description: 'Analyze images and videos to generate prompt-ready creative direction with AI.',
+    status: 'live',
+  }
 ]
 
 export function getPublicTool(slug: string): PublicToolDefinition | undefined {

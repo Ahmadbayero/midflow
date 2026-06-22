@@ -254,6 +254,9 @@ def _upload_and_get_url(
     workflow_id: Optional[str],
     step_id: Optional[str],
 ) -> Optional[str]:
+    wf = str(workflow_id or "").strip().lower()
+    if wf.startswith("public-tool-session:") or wf.startswith("public-tool:"):
+        return None
     bucket = (os.getenv("SUPABASE_STORAGE_BUCKET") or "").strip() or None
     supabase_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/") or None
     supabase_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or "").strip() or None

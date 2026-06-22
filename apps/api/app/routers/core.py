@@ -145,17 +145,22 @@ def get_task_status(request: Request, task_id: str, authorization: Optional[str]
     token = get_bearer_token(authorization)
     if not token and api_token:
         token = api_token
+
+    task_record = _get_task_record(task_id)
+    if not task_record:
+        raise HTTPException(status_code=404, detail="Task not found")
+    task_owner = task_record.get("owner_id")
+
+    # Public-tool sessions have no owner_id; allow anonymous polling for them.
+    if not task_owner:
+        return get_task_status_payload(task_id)
+
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
     claims = verify_any_token(token)
     owner_id = claims.get("sub") or None
     if not owner_id:
         raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
-
-    task_record = _get_task_record(task_id)
-    if not task_record:
-        raise HTTPException(status_code=404, detail="Task not found")
-    task_owner = task_record.get("owner_id")
     if task_owner != owner_id:
         raise HTTPException(status_code=403, detail="Forbidden")
     return get_task_status_payload(task_id)

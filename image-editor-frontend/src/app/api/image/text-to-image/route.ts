@@ -30,17 +30,18 @@ export async function POST(request: NextRequest) {
     const rawItems = Array.isArray(body?.items) ? body.items : []
 
     // Build txt2img items; allow per-item prompt and optional init/chain flags
-    const txt2imgItems: Array<{ output_path: string; prompt?: string; options?: Record<string, any>; init_image_path?: string; init_from_prev?: boolean; init_from_index?: number }> = rawItems.map((it: any, i: number) => ({
+    const txt2imgItems: Array<{ output_path: string; prompt?: string; options?: Record<string, any>; init_image_path?: string; image_uris?: string[]; init_from_prev?: boolean; init_from_index?: number }> = rawItems.map((it: any, i: number) => ({
       output_path: toWebPath(it?.output_uri) || `/static/processed/${body?.workflow_id || 'run'}/${i}/generated.png`,
       prompt: typeof it?.prompt === 'string' ? it.prompt : undefined,
       options: it?.options || undefined,
       init_image_path: toWebPath(it?.init_image_uri || it?.image_uri),
+      image_uris: Array.isArray(it?.image_uris) ? it.image_uris.map((uri: string) => toWebPath(uri)).filter(Boolean) : undefined,
       init_from_prev: Boolean(it?.init_from_prev) || undefined,
       init_from_index: Number.isInteger(it?.init_from_index) ? Number(it?.init_from_index) : undefined,
     }))
 
     const anyHasInit = txt2imgItems.some(it => typeof it.init_image_path === 'string' && it.init_image_path.length > 0)
-    const isSequential = !anyHasInit && (Boolean(body?.sequential) || txt2imgItems.some(it => it.init_from_prev || typeof it.init_from_index === 'number'))
+    const isSequential = Boolean(body?.sequential) || (!anyHasInit && txt2imgItems.some(it => it.init_from_prev || typeof it.init_from_index === 'number'))
 
     const forwardBody = {
       mode: isSequential ? 'text_to_image_sequential' : 'text_to_image',

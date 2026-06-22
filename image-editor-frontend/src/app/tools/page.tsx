@@ -1,5 +1,23 @@
-import { redirect } from 'next/navigation'
+import Script from 'next/script'
+
+import ToolsLandingClient from '@/components/tools/ToolsLandingClient'
+import { getToolsIndexStructuredData, toolsIndexMetadata } from '@/lib/tools/seo'
+
+export const metadata = toolsIndexMetadata
 
 export default function ToolsIndexPage() {
-  redirect('/tools/background-remover')
+  const structuredData = getToolsIndexStructuredData()
+
+  return (
+    <>
+      <Script
+        id="tools-index-structured-data"
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(structuredData),
+        }}
+      />
+      <ToolsLandingClient />
+    </>
+  )
 }

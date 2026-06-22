@@ -20,6 +20,10 @@ router = APIRouter(prefix="/v1/image", tags=["image-gen"])
 logger = logging.getLogger(__name__)
 
 
+def _is_public_tool_session(workflow_id: Optional[str]) -> bool:
+    return str(workflow_id or "").startswith("public-tool-session:")
+
+
 @router.get("/providers")
 @limiter.limit(RATE_LIMIT_GLOBAL)
 def image_providers(request: Request, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
@@ -115,15 +119,17 @@ def image_generate(payload: ImageGenerateRequest, request: Request, authorizatio
     except Exception:
         guest_ref = None
     ensure_defaults(owner_id, plan=normalized_plan, guest_ref=guest_ref)
-    num_items = len(payload.items or [])
-    credits_per_item = get_credits_per_unit(payload.provider_id, payload.model_id)
-    credits_needed = credits_per_item * num_items
-    cur = get_credits(owner_id)
-    if cur < credits_needed:
-        raise HTTPException(status_code=403, detail=f"Insufficient credits. Need {credits_needed}, have {cur}. Upgrade to continue.")
-    # Consume credits upfront
-    if credits_needed > 0:
-        consume_credits(owner_id, credits_needed)
+    if _is_public_tool_session(payload.workflow_id):
+        credits_needed = 0
+    else:
+        num_items = len(payload.items or [])
+        credits_per_item = get_credits_per_unit(payload.provider_id, payload.model_id)
+        credits_needed = credits_per_item * num_items
+        cur = get_credits(owner_id)
+        if cur < credits_needed:
+            raise HTTPException(status_code=403, detail=f"Insufficient credits. Need {credits_needed}, have {cur}. Upgrade to continue.")
+        if credits_needed > 0:
+            consume_credits(owner_id, credits_needed)
 
     kwargs = payload.model_dump()
     kwargs["owner_id"] = owner_id
@@ -198,14 +204,17 @@ def image_upscale(payload: ImageUpscaleRequest, request: Request, authorization:
     except Exception:
         guest_ref = None
     ensure_defaults(owner_id, plan=normalized_plan, guest_ref=guest_ref)
-    num_items = len(payload.items or [])
-    credits_per_item = get_credits_per_unit(payload.provider_id, payload.model_id)
-    credits_needed = credits_per_item * num_items
-    cur = get_credits(owner_id)
-    if cur < credits_needed:
-        raise HTTPException(status_code=403, detail=f"Insufficient credits. Need {credits_needed}, have {cur}. Upgrade to continue.")
-    if credits_needed > 0:
-        consume_credits(owner_id, credits_needed)
+    if _is_public_tool_session(payload.workflow_id):
+        credits_needed = 0
+    else:
+        num_items = len(payload.items or [])
+        credits_per_item = get_credits_per_unit(payload.provider_id, payload.model_id)
+        credits_needed = credits_per_item * num_items
+        cur = get_credits(owner_id)
+        if cur < credits_needed:
+            raise HTTPException(status_code=403, detail=f"Insufficient credits. Need {credits_needed}, have {cur}. Upgrade to continue.")
+        if credits_needed > 0:
+            consume_credits(owner_id, credits_needed)
 
     kwargs = payload.model_dump()
     kwargs["owner_id"] = owner_id

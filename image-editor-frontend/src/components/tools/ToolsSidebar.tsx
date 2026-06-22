@@ -12,7 +12,6 @@ const TOOL_ICONS = {
   'image-upscaler': ImageUp,
   'transcription': Captions,
   'generate-images': Sparkles,
-  'analyze-reference-media': Video,
   'apply-styles': Sparkles,
   'generate-video': Video,
   'style-video': Video,
@@ -20,11 +19,14 @@ const TOOL_ICONS = {
   'lip-sync-video': Video,
   'auto-caption': Captions,
   'text-to-speech': AudioLines,
+  'analyze-reference-media': Video,
 } as const
 
 export default function ToolsSidebar() {
   const pathname = usePathname()
   const [open, setOpen] = useState(false)
+
+  if (pathname === '/tools') return null
 
   return (
     <>
@@ -49,7 +51,7 @@ export default function ToolsSidebar() {
         <div className="px-2 py-2 mb-2">
           <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.22em]" style={{ color: 'var(--editor-text-muted)' }}>
             <Sparkles className="h-3.5 w-3.5" />
-            Editing Tools
+            Midflow Free Tools
           </div>
         </div>
 

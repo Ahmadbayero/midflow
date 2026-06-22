@@ -28,6 +28,7 @@ from ..db import (
 )
 from ai.utils.image_loader import (
     _extract_bucket_and_path,
+    _get_supabase_client,
     is_supabase_storage_path,
     resolve_supabase_url,
 )
@@ -505,6 +506,26 @@ def _generate_signed_urls(bucket: str, object_paths: List[str], expires_in: int 
     paths = [p.lstrip("/") for p in object_paths if isinstance(p, str) and p.strip()]
     if not paths:
         return {}
+
+    # Prefer the Supabase client: it correctly handles new `sb_secret_...` keys
+    # for signing operations where raw requests otherwise return 400.
+    client = _get_supabase_client()
+    if client is not None:
+        try:
+            resp = client.storage.from_(bucket).create_signed_urls(paths, expires_in)
+            if isinstance(resp, list):
+                out: Dict[str, str] = {}
+                for item in resp:
+                    if not isinstance(item, dict):
+                        continue
+                    path = item.get("path") or item.get("key") or ""
+                    signed = item.get("signedURL") or item.get("signedUrl") or item.get("signed_url") or item.get("url")
+                    if path and signed:
+                        out[path.lstrip("/")] = signed
+                return out
+        except Exception as e:
+            logger.debug("Supabase client batch signed URLs failed for %s: %s", bucket, e)
+
     headers = {
         "apikey": supabase_key,
         "Content-Type": "application/json",

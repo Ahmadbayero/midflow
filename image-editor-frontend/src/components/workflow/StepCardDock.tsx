@@ -250,6 +250,7 @@ export function StepCardDock({
     const type = String(param?.type || '').toLowerCase();
     return type === 'boolean' && key !== 'audio';
   });
+  const dockLipsyncModelRequirementText = 'Lipsync 2 Pro requires a video and an audio file. Fabric 1.0 (VEED) requires an image and an audio file.';
   const getDockVideoParamLabel = (key: string): string => {
     if (key === 'generate_audio') return 'Audio';
     if (key === 'audio') return 'Audio URL';
@@ -559,6 +560,11 @@ export function StepCardDock({
             </button>
           )}
         </div>
+        {isVideoLipsyncStep && (
+          <p className="-mt-1 text-center text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>
+            {dockLipsyncModelRequirementText}
+          </p>
+        )}
         {executionStatus === 'error' && actionErrorMessage && <p className="text-xs text-red-400 text-center">{actionErrorMessage}</p>}
       </div>
       {shouldShowAdvancedButton && mounted && isAdvancedOpen && Array.isArray(inlineAdvancedParams) && inlineAdvancedParams.length > 0 && createPortal(

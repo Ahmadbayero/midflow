@@ -16,7 +16,7 @@ import os
 import uuid
 import tempfile
 from io import BytesIO
-from typing import Optional, TYPE_CHECKING
+from typing import Any, Optional, TYPE_CHECKING
 from urllib.parse import urlparse
 
 import requests
@@ -57,6 +57,29 @@ def _get_supabase_key() -> str:
             os.getenv("SUPABASE_KEY", "").strip()
         )
     return _SUPABASE_KEY
+
+
+# Optional Supabase client for signed URL generation. The new `sb_secret_...`
+# API keys don't work reliably with raw requests to the Storage sign endpoint,
+# so we use the official client when available and fall back to raw requests.
+_SUPABASE_CLIENT: Optional[Any] = None
+
+
+def _get_supabase_client() -> Optional[Any]:
+    """Get or create a Supabase client for storage operations."""
+    global _SUPABASE_CLIENT
+    if _SUPABASE_CLIENT is not None:
+        return _SUPABASE_CLIENT
+    supabase_url = _get_supabase_url()
+    supabase_key = _get_supabase_key()
+    if not supabase_url or not supabase_key:
+        return None
+    try:
+        from supabase import create_client  # type: ignore
+        _SUPABASE_CLIENT = create_client(supabase_url, supabase_key)
+    except Exception:
+        _SUPABASE_CLIENT = None
+    return _SUPABASE_CLIENT
 
 
 def _get_static_root() -> str:
@@ -103,13 +126,6 @@ def _generate_signed_url(bucket: str, object_path: str, expires_in: int = 3600) 
         return None
 
     try:
-        headers = {
-            "apikey": supabase_key,
-            "Content-Type": "application/json",
-        }
-        if not supabase_key.startswith("sb_"):
-            headers["Authorization"] = f"Bearer {supabase_key}"
-
         def _normalize(signed_url: Optional[str]) -> Optional[str]:
             if not signed_url:
                 return None
@@ -132,6 +148,31 @@ def _generate_signed_url(bucket: str, object_path: str, expires_in: int = 3600) 
                 return f"{supabase_url}{s}"
             except Exception:
                 return None
+
+        # Prefer the Supabase client: it correctly handles new `sb_secret_...`
+        # keys and signs objects through the gateway without manual JWT wiring.
+        client = _get_supabase_client()
+        if client is not None:
+            try:
+                resp = client.storage.from_(bucket).create_signed_url(object_path, expires_in)
+                if isinstance(resp, dict):
+                    signed = resp.get("signedURL") or resp.get("signed_url") or resp.get("url")
+                    if signed:
+                        normalized = _normalize(signed)
+                        if normalized:
+                            return normalized
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).debug(
+                    "Supabase client signed URL failed for %s/%s: %s", bucket, object_path, e
+                )
+
+        headers = {
+            "apikey": supabase_key,
+            "Content-Type": "application/json",
+        }
+        if not supabase_key.startswith("sb_"):
+            headers["Authorization"] = f"Bearer {supabase_key}"
 
         last_error: Optional[Exception] = None
 
@@ -175,14 +216,24 @@ def _generate_signed_url(bucket: str, object_path: str, expires_in: int = 3600) 
 
         if last_error is not None:
             import logging
+            body = ""
+            if hasattr(last_error, "response") and last_error.response is not None:  # type: ignore
+                try:
+                    body = last_error.response.text[:500]  # type: ignore
+                except Exception:
+                    body = ""
             logging.getLogger(__name__).warning(
-                f"Failed to generate signed URL for {bucket}/{object_path}: {last_error}"
+                "Failed to generate signed URL for %s/%s: %s %s",
+                bucket,
+                object_path,
+                last_error,
+                f"body={body}" if body else "",
             )
         return None
     except Exception as e:  # noqa: BLE001
         import logging
         logging.getLogger(__name__).warning(
-            f"Failed to generate signed URL for {bucket}/{object_path}: {e}"
+            "Failed to generate signed URL for %s/%s: %s", bucket, object_path, e
         )
         return None
 

@@ -1,24 +1,21 @@
-import type { Metadata } from 'next'
+import Script from 'next/script'
 
+import { buildPublicToolMetadata, buildPublicToolStructuredData } from '@/lib/tools/seo'
 import SelectionToolWorkspace from '@/components/tools/SelectionToolWorkspace'
 
-export const metadata: Metadata = {
-  title: 'Remove Background from Image Online',
-  description: 'Remove backgrounds from images online with MidFlow. Upload an image, select the subject, and export a clean cutout in seconds.',
-  alternates: {
-    canonical: '/tools/background-remover',
-  },
-  keywords: [
-    'background remover',
-    'remove background from image online',
-    'transparent background maker',
-    'ai background remover',
-  ],
-}
+export const metadata = buildPublicToolMetadata('background-remover')
 
 export default function BackgroundRemoverPage() {
   return (
-    <SelectionToolWorkspace
+    <>
+      <Script
+        id="tool-structured-data-background-remover"
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(buildPublicToolStructuredData('background-remover')),
+        }}
+      />
+      <SelectionToolWorkspace
       slug="background-remover"
       eyebrow="Image Cleanup Tool"
       title="Background Remover"
@@ -34,5 +31,6 @@ export default function BackgroundRemoverPage() {
       allowedSelectionTasks={['remove_background']}
       visibleEditorTools={['select', 'object', 'crop']}
     />
+    </>
   )
 }

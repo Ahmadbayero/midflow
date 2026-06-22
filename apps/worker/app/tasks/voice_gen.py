@@ -11,7 +11,7 @@ import requests
 
 from app.celery_app import celery_app
 from ai.utils.image_loader import resolve_supabase_url, ensure_local_path
-from ai.utils.tts_provider import get_active_tts_provider_name, replicate_text_to_speech, tts_supports_voice_change, tts_supports_voice_clone
+from ai.utils.tts_provider import get_active_tts_provider_name, replicate_text_to_speech, replicate_text_to_speech_output, extract_replicate_audio_url, extract_replicate_audio_bytes, tts_supports_voice_change, tts_supports_voice_clone
 
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,9 @@ def _upload_and_get_url(
     Mirrors the image/video helpers so audio artifacts are persisted in the
     same bucket layout and served via signed URLs when available.
     """
+    wf = str(workflow_id or "").strip().lower()
+    if wf.startswith("public-tool-session:") or wf.startswith("public-tool:"):
+        return None
     bucket = (os.getenv("SUPABASE_STORAGE_BUCKET") or "").strip() or None
     supabase_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/") or None
     supabase_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or "").strip() or None
@@ -179,7 +182,22 @@ def voice_gen_text_to_speech_task(
             if out_dir and not os.path.exists(out_dir):
                 os.makedirs(out_dir, exist_ok=True)
 
-            if tts_provider == "replicate":
+            is_public = str(workflow_id or "").startswith("public-tool-session:") or str(workflow_id or "").startswith("public-tool:")
+
+            if tts_provider == "replicate" and is_public:
+                raw_output = replicate_text_to_speech_output(
+                    model_id=model_id,
+                    text=current_text,
+                    voice_id=voice_id,
+                    voice_settings=voice_settings,
+                    style_prompt=prompt,
+                )
+                direct_url = extract_replicate_audio_url(raw_output)
+                if direct_url:
+                    output_paths.append(direct_url)
+                    continue
+                audio_bytes = extract_replicate_audio_bytes(raw_output)
+            elif tts_provider == "replicate":
                 audio_bytes = replicate_text_to_speech(
                     model_id=model_id,
                     text=current_text,

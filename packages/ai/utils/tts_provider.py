@@ -313,6 +313,30 @@ def _coerce_output_items(output: Any) -> List[Any]:
     return [output]
 
 
+def extract_replicate_audio_url(output: Any) -> Optional[str]:
+    for item in _coerce_output_items(output):
+        if isinstance(item, str) and (item.startswith("http://") or item.startswith("https://")):
+            return item
+        if isinstance(item, dict):
+            for key in ("audio", "url", "uri", "file", "output"):
+                value = item.get(key)
+                if isinstance(value, str) and (value.startswith("http://") or value.startswith("https://")):
+                    return value
+        try:
+            url_attr = getattr(item, "url", None)
+            if isinstance(url_attr, str) and (url_attr.startswith("http://") or url_attr.startswith("https://")):
+                return url_attr
+        except Exception:
+            pass
+        try:
+            str_value = str(item)
+            if str_value.startswith("http://") or str_value.startswith("https://"):
+                return str_value
+        except Exception:
+            pass
+    return None
+
+
 def extract_replicate_audio_bytes(output: Any) -> bytes:
     if isinstance(output, (bytes, bytearray)):
         return bytes(output)
@@ -356,6 +380,24 @@ def extract_replicate_audio_bytes(output: Any) -> bytes:
     raise RuntimeError("Replicate TTS did not return downloadable audio output")
 
 
+def replicate_text_to_speech_output(
+    *,
+    model_id: Optional[str],
+    text: str,
+    voice_id: Optional[str],
+    voice_settings: Optional[Dict[str, Any]] = None,
+    style_prompt: Optional[str] = None,
+) -> Any:
+    resolved_model_id, inputs = build_replicate_tts_input(
+        model_id=model_id,
+        text=text,
+        voice_id=voice_id,
+        voice_settings=voice_settings,
+        style_prompt=style_prompt,
+    )
+    return _replicate_run_with_retries(resolved_model_id, inputs)
+
+
 def replicate_text_to_speech(
     *,
     model_id: Optional[str],
@@ -364,12 +406,11 @@ def replicate_text_to_speech(
     voice_settings: Optional[Dict[str, Any]] = None,
     style_prompt: Optional[str] = None,
 ) -> bytes:
-    resolved_model_id, inputs = build_replicate_tts_input(
+    output = replicate_text_to_speech_output(
         model_id=model_id,
         text=text,
         voice_id=voice_id,
         voice_settings=voice_settings,
         style_prompt=style_prompt,
     )
-    output = _replicate_run_with_retries(resolved_model_id, inputs)
     return extract_replicate_audio_bytes(output)

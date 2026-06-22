@@ -1,6 +1,7 @@
 import React from 'react';
 import { Step } from '../../types/workflow';
 import { StepCardRichSelect as RichSelect, type RichSelectGroup, type RichSelectOption } from './StepCardRichSelect';
+import { getPromptLineEntries, type PromptLineEntry } from '@/lib/promptLines';
 
 type StepCardInputTextProps = {
   step: Step;
@@ -117,8 +118,7 @@ export function StepCardInputText({
             <label htmlFor={`prompt-${step.id}`} className="editor-label">Prompt</label>
             <textarea id={`prompt-${step.id}`} value={inputValues['prompt'] || ''} onChange={(e) => onInputChange('prompt', e.target.value)} placeholder="Enter prompt (one line per output)" className="editor-textarea editor-prompt-field" />
             {(() => {
-              const raw = (inputValues['prompt'] || '').trim();
-              const lines = raw.split(/\r?\n/).map((s: string) => s.trim()).filter((s: string) => s.length > 0);
+              const lines = getPromptLineEntries(inputValues['prompt']);
               const canToggle = typeof onTogglePromptLineExclusion === 'function';
               if (!canToggle) return null;
               if (!lines || lines.length <= 1) return null;
@@ -126,9 +126,9 @@ export function StepCardInputText({
                 <div className="mt-3 rounded-lg bg-white/[0.02] p-3">
                   <div className="text-xs font-semibold text-gray-300">Prompt Lines</div>
                   <div className="mt-2 space-y-2">
-                    {lines.map((ln: string, idx: number) => {
-                      const isExcluded = excludedPromptLineIndexes ? excludedPromptLineIndexes.has(idx) : false;
-                      return <button key={`${step.id}-prompt-line-${idx}`} type="button" onClick={() => onTogglePromptLineExclusion && onTogglePromptLineExclusion(idx)} className={`w-full flex items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${isExcluded ? 'bg-white/[0.03] opacity-60' : 'bg-white/[0.06] hover:bg-white/[0.10]'} `} title={isExcluded ? 'Excluded from processing' : 'Included in processing'}><div className={`mt-0.5 h-4 w-4 rounded ${isExcluded ? 'bg-transparent' : 'bg-emerald-400/20'}`} /><div className="min-w-0"><div className="text-xs text-gray-200 truncate">{`#${idx + 1}: ${ln}`}</div></div></button>;
+                    {lines.map((line: PromptLineEntry, idx: number) => {
+                      const isExcluded = excludedPromptLineIndexes ? excludedPromptLineIndexes.has(line.rawIndex) : false;
+                      return <button key={`${step.id}-prompt-line-${line.rawIndex}`} type="button" onClick={() => onTogglePromptLineExclusion && onTogglePromptLineExclusion(line.rawIndex)} className={`w-full flex items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${isExcluded ? 'bg-white/[0.03] opacity-60' : 'bg-white/[0.06] hover:bg-white/[0.10]'} `} title={isExcluded ? 'Excluded from processing' : 'Included in processing'}><div className={`mt-0.5 h-4 w-4 rounded ${isExcluded ? 'bg-transparent' : 'bg-emerald-400/20'}`} /><div className="min-w-0"><div className="text-xs text-gray-200 truncate">{`#${idx + 1}: ${line.text}`}</div></div></button>;
                     })}
                   </div>
                   <div className="mt-2 text-[11px] text-gray-500">Toggle lines to include/exclude them from the next run.</div>

@@ -42,15 +42,21 @@ async def upload_media(
     temporary: str | None = Form(default=None),
     authorization: str | None = Header(default=None),
 ) -> Dict[str, Any]:
+    is_public_tool_session = str(workflow_id or "").startswith("public-tool-session:")
+    is_temporary_upload = is_public_tool_session or str(temporary or "").strip().lower() in {"1", "true", "yes", "on"}
+
     token = get_bearer_token(authorization)
-    if not token:
+    if not token and not is_public_tool_session:
         # Require Supabase authentication token
         raise HTTPException(status_code=401, detail="Missing bearer token")
 
-    claims = verify_any_token(token)
-    sub: Optional[str] = claims.get("sub") or None
-    if not sub:
-        raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
+    sub: Optional[str] = None
+    claims = {}
+    if token:
+        claims = verify_any_token(token)
+        sub = claims.get("sub") or None
+        if not sub:
+            raise HTTPException(status_code=401, detail="Invalid token: missing sub claim")
     # Extract plan from claims
     plan: Optional[str] = None
     try:
@@ -66,7 +72,6 @@ async def upload_media(
         guest_ref = request.cookies.get("guest_ref") if normalized_plan in {"free", "anon", "anonymous"} else None
     except Exception:
         guest_ref = None
-    is_temporary_upload = str(temporary or "").strip().lower() in {"1", "true", "yes", "on"}
 
     ext = _ext(file.filename or "")
     if ext not in ALLOWED_UPLOAD_EXTENSIONS:
@@ -82,8 +87,8 @@ async def upload_media(
     else:
         file_type = "image"
 
-    # Enforce upload limit for free/anonymous plans
-    if normalized_plan in {"free", "anon", "anonymous"}:
+    # Enforce upload limit for free/anonymous plans (skip for public-tool sessions)
+    if not is_public_tool_session and normalized_plan in {"free", "anon", "anonymous"}:
         credits, uploads_used = ensure_defaults(sub, plan=normalized_plan, guest_ref=guest_ref)
         if uploads_used >= FREE_PLAN_UPLOAD_LIMIT:
             raise HTTPException(status_code=403, detail=f"Upload limit exceeded ({uploads_used}/{FREE_PLAN_UPLOAD_LIMIT}). Upgrade to continue.")
@@ -157,12 +162,13 @@ async def upload_media(
         except Exception:
             pass
 
-    # Increment uploads counter after successful save (for all plans; free plan enforced above)
-    try:
-        incr_uploads(sub, 1)
-    except Exception:
-        # Non-fatal
-        pass
+    # Increment uploads counter after successful save (skip for public-tool sessions)
+    if not is_public_tool_session:
+        try:
+            incr_uploads(sub, 1)
+        except Exception:
+            # Non-fatal
+            pass
 
     response: Dict[str, Any] = {
         "filename": unique_filename,

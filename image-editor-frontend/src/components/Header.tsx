@@ -175,6 +175,17 @@ const Header: React.FC<HeaderProps> = ({ onReset, centerContent }) => {
             </Link>
           )}
           {!isWorkflowDetail && (
+            <Link
+              href="/tools"
+              className="px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200"
+              style={{
+                color: 'var(--editor-text-muted)',
+              }}
+            >
+              Free Tools
+            </Link>
+          )}
+          {!isWorkflowDetail && false && (
             <div className="relative" ref={toolsMenuRef}>
               <button
                 type="button"
@@ -389,6 +400,20 @@ const Header: React.FC<HeaderProps> = ({ onReset, centerContent }) => {
           )}
 
           {!isWorkflowDetail && (
+            <Link
+              href="/tools"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block w-full px-4 py-3 text-sm font-medium transition-colors rounded-lg"
+              style={{
+                color: 'var(--editor-text-primary)',
+                background: 'var(--editor-bg-secondary)',
+                border: '1px solid var(--editor-border)',
+              }}
+            >
+              Free Tools
+            </Link>
+          )}
+          {!isWorkflowDetail && false && (
             <div
               className="rounded-lg"
               style={{ background: 'var(--editor-bg-secondary)', border: '1px solid var(--editor-border)' }}
@@ -468,7 +493,7 @@ const Header: React.FC<HeaderProps> = ({ onReset, centerContent }) => {
               href="/auth"
               onClick={() => setMobileMenuOpen(false)}
               className="flex items-center justify-center px-4 py-3 rounded-lg text-sm font-medium transition-colors"
-              style={{ background: 'var(--editor-accent)', color: 'var(--editor-accent-text)' }}
+              style={{ background: 'var(--editor-accent)', color: '#000' }}
             >
               Sign in
             </Link>

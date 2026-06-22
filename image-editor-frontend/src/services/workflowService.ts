@@ -1,5 +1,6 @@
 import { Step, Workflow, WorkflowRequestPayload, Timeline } from '../types/workflow';
 import { supabase } from '@/lib/supabaseClient';
+import { isPublicToolWorkflowId } from '@/lib/tools/publicToolUploads';
 
 // Lightweight HTTP error with status code to allow callers to handle specific cases (e.g., 404)
 export class HttpError extends Error {
@@ -188,7 +189,7 @@ export async function ensureAuthToken(): Promise<string | null> {
   return null;
 }
 
-async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   let token = await ensureAuthToken();
   const headers = new Headers(init.headers || {});
   if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -622,7 +623,7 @@ export async function uploadFile(
   formData.append('file', file);
   formData.append('workflow_id', workflowId);
   formData.append('step_id', stepId);
-  if (options?.temporary) {
+  if (options?.temporary || isPublicToolWorkflowId(workflowId)) {
     formData.append('temporary', '1');
   }
 

@@ -6,6 +6,7 @@ import { StepCard } from '@/components/workflow/StepCard'
 import WorkflowControls from '@/components/workflow/WorkflowControls'
 import { ResultsPanel } from '@/components/workflow/ResultsPanel'
 import { useInpaint } from '@/hooks/useInpaint'
+import { openSmartlink } from '@/components/ads/smartlink'
 import { getEffectivePromptLineEntries } from '@/lib/promptLines'
 import { cleanupLocalStatic } from '@/services/workflowService'
 import { Step } from '@/types/workflow'
@@ -305,6 +306,7 @@ export default function GenerateImagesToolWorkspace() {
   }, [])
 
   const handleMediaToggleSelection = useCallback((mediaId: string) => {
+    openSmartlink()
     setActiveMediaId((prev) => (prev === mediaId ? null : mediaId))
   }, [])
 
@@ -315,6 +317,7 @@ export default function GenerateImagesToolWorkspace() {
 
   const handleRegenerateMedia = useCallback(
     (mediaId: string) => {
+      openSmartlink()
       void handleActionClick({ regenTargetMediaId: mediaId })
     },
     [handleActionClick],
@@ -373,7 +376,10 @@ export default function GenerateImagesToolWorkspace() {
           onFileDelete={handleFileDelete}
           onMediaToggleSelection={handleMediaToggleSelection}
           onSetActiveMediaForStep={handleSetActiveMedia}
-          onActionClick={handleActionClick}
+          onActionClick={() => {
+            openSmartlink()
+            void handleActionClick()
+          }}
           onCancelExecution={handleCancelExecution}
           isActionLoading={isActionLoading}
           actionError={actionError}

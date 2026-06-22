@@ -6,6 +6,7 @@ import { Loader2, UploadCloud } from 'lucide-react'
 import { StepCard } from '@/components/workflow/StepCard'
 import AnalysisResultView from '@/components/tools/AnalysisResultView'
 import WorkflowControls from '@/components/workflow/WorkflowControls'
+import { openSmartlink } from '@/components/ads/smartlink'
 import { queuePublicToolCleanupPath, validatePublicToolUploadLimits } from '@/lib/tools/publicToolUploads'
 import { cleanupLocalStatic, uploadFile } from '@/services/workflowService'
 import { useWorkflowStore } from '@/stores/workflowStore'
@@ -313,6 +314,7 @@ export default function AnalyzeReferenceMediaToolWorkspace() {
   }, [])
 
   const handleMediaToggleSelection = useCallback((mediaId: string) => {
+    openSmartlink()
     setActiveMediaId((prev) => (prev === mediaId ? null : mediaId))
   }, [])
 
@@ -323,6 +325,7 @@ export default function AnalyzeReferenceMediaToolWorkspace() {
 
   const handleRegenerateMedia = useCallback(
     (_mediaId: string) => {
+      openSmartlink()
       void handleActionClick()
     },
     [handleActionClick],
@@ -376,7 +379,7 @@ export default function AnalyzeReferenceMediaToolWorkspace() {
           </h2>
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => { openSmartlink(); fileInputRef.current?.click() }}
             disabled={isUploading}
             className="mt-6 flex w-full max-w-md items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
             style={{
@@ -406,7 +409,7 @@ export default function AnalyzeReferenceMediaToolWorkspace() {
             </div>
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => { openSmartlink(); fileInputRef.current?.click() }}
               disabled={isUploading}
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
             >
@@ -439,7 +442,10 @@ export default function AnalyzeReferenceMediaToolWorkspace() {
           onFileDelete={handleFileDelete}
           onMediaToggleSelection={handleMediaToggleSelection}
           onSetActiveMediaForStep={handleSetActiveMedia}
-          onActionClick={handleActionClick}
+          onActionClick={() => {
+            openSmartlink()
+            void handleActionClick()
+          }}
           onCancelExecution={handleCancelExecution}
           isActionLoading={isActionLoading}
           actionError={actionError}

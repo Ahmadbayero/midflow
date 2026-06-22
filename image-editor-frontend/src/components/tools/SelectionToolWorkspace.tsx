@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { Loader2, UploadCloud, Wand2 } from 'lucide-react'
 
 import ModernEditor from '@/components/ModernEditor'
+import { openSmartlink } from '@/components/ads/smartlink'
 import { cleanupLocalStatic, uploadFile } from '@/services/workflowService'
 import { useMediaStore } from '@/stores/mediaStore'
 import { useSelectionStore } from '@/stores/selectionStore'
@@ -310,6 +311,7 @@ export default function SelectionToolWorkspace({
   }, [handleUploadSelectedFile])
 
   const handleChooseFile = useCallback(() => {
+    openSmartlink()
     fileInputRef.current?.click()
   }, [])
 
@@ -421,6 +423,7 @@ export default function SelectionToolWorkspace({
               cancelLabel="Start over"
               confirmAction="runSelection"
               onConfirm={() => {
+                openSmartlink()
                 void handleDownloadCurrent()
               }}
               onCancel={resetWorkspace}
@@ -430,6 +433,7 @@ export default function SelectionToolWorkspace({
             <button
               type="button"
               onClick={() => {
+                openSmartlink()
                 void handleDownloadCurrent()
               }}
               disabled={isDownloading}

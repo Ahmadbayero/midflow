@@ -7,6 +7,7 @@ import { StepCard } from '@/components/workflow/StepCard'
 import { ResultsPanel } from '@/components/workflow/ResultsPanel'
 import WorkflowControls from '@/components/workflow/WorkflowControls'
 import { useInpaint } from '@/hooks/useInpaint'
+import { openSmartlink } from '@/components/ads/smartlink'
 import { getEffectivePromptLineEntries } from '@/lib/promptLines'
 import { validatePublicToolUploadLimits } from '@/lib/tools/publicToolUploads'
 import { cleanupLocalStatic, uploadFile } from '@/services/workflowService'
@@ -414,6 +415,7 @@ export default function ApplyStylesToolWorkspace() {
   }, [])
 
   const handleMediaToggleSelection = useCallback((mediaId: string) => {
+    openSmartlink()
     setActiveMediaId((prev) => (prev === mediaId ? null : mediaId))
   }, [])
 
@@ -423,6 +425,7 @@ export default function ApplyStylesToolWorkspace() {
   }, [])
 
   const handleRegenerateMedia = useCallback((mediaId: string) => {
+    openSmartlink()
     void handleActionClick({ regenTargetMediaId: mediaId })
   }, [handleActionClick])
 
@@ -467,7 +470,7 @@ export default function ApplyStylesToolWorkspace() {
           </h2>
           <button
             type="button"
-            onClick={handleChooseFiles}
+            onClick={() => { openSmartlink(); handleChooseFiles() }}
             disabled={isUploading}
             className="mt-6 flex w-full max-w-md items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
             style={{
@@ -497,7 +500,7 @@ export default function ApplyStylesToolWorkspace() {
             </div>
             <button
               type="button"
-              onClick={handleChooseFiles}
+              onClick={() => { openSmartlink(); handleChooseFiles() }}
               disabled={isUploading}
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
             >
@@ -533,7 +536,10 @@ export default function ApplyStylesToolWorkspace() {
           onFileDelete={handleFileDelete}
           onMediaToggleSelection={handleMediaToggleSelection}
           onSetActiveMediaForStep={handleSetActiveMedia}
-          onActionClick={handleActionClick}
+          onActionClick={() => {
+            openSmartlink()
+            void handleActionClick()
+          }}
           onCancelExecution={handleCancelExecution}
           isActionLoading={isActionLoading}
           actionError={actionError}

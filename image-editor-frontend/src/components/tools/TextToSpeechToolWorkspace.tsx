@@ -6,6 +6,7 @@ import { StepCard } from '@/components/workflow/StepCard'
 import { ResultsPanel } from '@/components/workflow/ResultsPanel'
 import WorkflowControls from '@/components/workflow/WorkflowControls'
 import { useInpaint } from '@/hooks/useInpaint'
+import { openSmartlink } from '@/components/ads/smartlink'
 import { cleanupLocalStatic } from '@/services/workflowService'
 import { useWorkflowStore } from '@/stores/workflowStore'
 import { UploadedMediaFile } from '@/types/media'
@@ -217,6 +218,7 @@ export default function TextToSpeechToolWorkspace() {
   }, [])
 
   const handleMediaToggleSelection = useCallback((mediaId: string) => {
+    openSmartlink()
     setActiveMediaId((prev) => (prev === mediaId ? null : mediaId))
   }, [])
 
@@ -227,6 +229,7 @@ export default function TextToSpeechToolWorkspace() {
 
   const handleRegenerateMedia = useCallback(
     (_mediaId: string) => {
+      openSmartlink()
       void handleActionClick()
     },
     [handleActionClick],
@@ -283,7 +286,10 @@ export default function TextToSpeechToolWorkspace() {
           onFileDelete={handleFileDelete}
           onMediaToggleSelection={handleMediaToggleSelection}
           onSetActiveMediaForStep={handleSetActiveMedia}
-          onActionClick={handleActionClick}
+          onActionClick={() => {
+            openSmartlink()
+            void handleActionClick()
+          }}
           onCancelExecution={handleCancelExecution}
           isActionLoading={isActionLoading}
           actionError={actionError}

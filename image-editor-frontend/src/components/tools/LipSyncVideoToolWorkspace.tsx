@@ -7,6 +7,7 @@ import { StepCard } from '@/components/workflow/StepCard'
 import { ResultsPanel } from '@/components/workflow/ResultsPanel'
 import WorkflowControls from '@/components/workflow/WorkflowControls'
 import { useInpaint } from '@/hooks/useInpaint'
+import { openSmartlink } from '@/components/ads/smartlink'
 import { queuePublicToolCleanupPath } from '@/lib/tools/publicToolUploads'
 import { cleanupLocalStatic, uploadFile } from '@/services/workflowService'
 import { useWorkflowStore } from '@/stores/workflowStore'
@@ -365,6 +366,7 @@ export default function LipSyncVideoToolWorkspace() {
   }, [])
 
   const handleMediaToggleSelection = useCallback((mediaId: string) => {
+    openSmartlink()
     setActiveMediaId((prev) => (prev === mediaId ? null : mediaId))
   }, [])
 
@@ -375,6 +377,7 @@ export default function LipSyncVideoToolWorkspace() {
 
   const handleRegenerateMedia = useCallback(
     (_mediaId: string) => {
+      openSmartlink()
       void handleActionClick()
     },
     [handleActionClick],
@@ -437,7 +440,7 @@ export default function LipSyncVideoToolWorkspace() {
           <div className="mt-6 flex w-full max-w-2xl gap-4">
             <button
               type="button"
-              onClick={() => mediaInputRef.current?.click()}
+              onClick={() => { openSmartlink(); mediaInputRef.current?.click() }}
               disabled={isUploading}
               className="flex flex-1 items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
               style={{
@@ -460,7 +463,7 @@ export default function LipSyncVideoToolWorkspace() {
             </button>
             <button
               type="button"
-              onClick={() => audioInputRef.current?.click()}
+              onClick={() => { openSmartlink(); audioInputRef.current?.click() }}
               disabled={isUploading}
               className="flex flex-1 items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
               style={{
@@ -494,7 +497,7 @@ export default function LipSyncVideoToolWorkspace() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => mediaInputRef.current?.click()}
+                onClick={() => { openSmartlink(); mediaInputRef.current?.click() }}
                 disabled={isUploading}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
               >
@@ -503,7 +506,7 @@ export default function LipSyncVideoToolWorkspace() {
               </button>
               <button
                 type="button"
-                onClick={() => audioInputRef.current?.click()}
+                onClick={() => { openSmartlink(); audioInputRef.current?.click() }}
                 disabled={isUploading}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
               >
@@ -540,7 +543,10 @@ export default function LipSyncVideoToolWorkspace() {
           onFileDelete={handleFileDelete}
           onMediaToggleSelection={handleMediaToggleSelection}
           onSetActiveMediaForStep={handleSetActiveMedia}
-          onActionClick={handleActionClick}
+          onActionClick={() => {
+            openSmartlink()
+            void handleActionClick()
+          }}
           onCancelExecution={handleCancelExecution}
           isActionLoading={isActionLoading}
           actionError={actionError}

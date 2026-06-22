@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { AudioLines, Download, Languages, Loader2, UploadCloud } from 'lucide-react'
 
 import { cleanupLocalStatic, uploadFile } from '@/services/workflowService'
+import { openSmartlink } from '@/components/ads/smartlink'
 
 type SegmentItem = {
   start?: number
@@ -239,7 +240,10 @@ export default function TranscriptionToolLauncher() {
 
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              openSmartlink()
+              fileInputRef.current?.click()
+            }}
             className="mt-6 flex w-full items-center justify-center gap-3 rounded-2xl border px-5 py-6 text-left transition"
             style={{ borderColor: 'var(--editor-border)', background: 'color-mix(in srgb, var(--editor-bg-elevated) 72%, transparent)', color: 'var(--editor-text-primary)' }}
             disabled={isUploading || isRunning}
@@ -306,7 +310,10 @@ export default function TranscriptionToolLauncher() {
 
           <button
             type="button"
-            onClick={() => void handleRun()}
+            onClick={() => {
+              openSmartlink()
+              void handleRun()
+            }}
             disabled={!audioPath || isUploading || isRunning}
             className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
             style={{ background: 'var(--editor-text-primary)', color: 'var(--editor-bg-primary)' }}
@@ -325,11 +332,11 @@ export default function TranscriptionToolLauncher() {
               </div>
             </div>
             <div className="flex gap-2">
-              <button type="button" onClick={handleDownloadText} disabled={!transcriptText} className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium disabled:opacity-50" style={{ color: 'var(--editor-text-primary)', background: 'var(--editor-bg-elevated)' }}>
+              <button type="button" onClick={() => { openSmartlink(); handleDownloadText() }} disabled={!transcriptText} className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium disabled:opacity-50" style={{ color: 'var(--editor-text-primary)', background: 'var(--editor-bg-elevated)' }}>
                 <Download className="h-3.5 w-3.5" />
                 TXT
               </button>
-              <button type="button" onClick={handleDownloadJson} disabled={!rawResult} className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium disabled:opacity-50" style={{ color: 'var(--editor-text-primary)', background: 'var(--editor-bg-elevated)' }}>
+              <button type="button" onClick={() => { openSmartlink(); handleDownloadJson() }} disabled={!rawResult} className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium disabled:opacity-50" style={{ color: 'var(--editor-text-primary)', background: 'var(--editor-bg-elevated)' }}>
                 <Download className="h-3.5 w-3.5" />
                 JSON
               </button>

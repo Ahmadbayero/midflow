@@ -2,6 +2,8 @@ import type { Metadata } from 'next'
 
 import Header from '@/components/Header'
 import ToolsSidebar from '@/components/tools/ToolsSidebar'
+import BannerAdModal from '@/components/ads/BannerAdModal'
+import SocialBar from '@/components/ads/SocialBar'
 
 export const metadata: Metadata = {
   title: 'Free AI Tools Online',
@@ -37,6 +39,9 @@ export default function ToolsLayout({
           <section className="min-w-0 flex-1 w-full lg:h-full lg:overflow-y-auto">{children}</section>
         </div>
       </div>
+
+      <BannerAdModal />
+      <SocialBar />
     </main>
   )
 }

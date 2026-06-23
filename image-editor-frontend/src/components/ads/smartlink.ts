@@ -1,5 +1,4 @@
-const SMARTLINK_URL = 'https://www.effectivecpmnetwork.com/s9t6d6phbm?key=0f861f1319f132436075e923d7c7b269'
-
+const SMARTLINK_URL = 'https://globalimmaturelunatic.com/s9t6d6phbm?key=0f861f1319f132436075e923d7c7b269'
 let lastOpenTime = 0
 const MIN_INTERVAL_MS = 2000
 

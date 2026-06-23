@@ -187,6 +187,8 @@ export default function ApplyStylesToolWorkspace() {
   const handleFileInputChange = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
     const nextFiles = Array.from(event.target.files || [])
     event.target.value = ''
+    if (nextFiles.length === 0) return
+    openSmartlink()
     await handleUploadSelectedFiles(nextFiles)
   }, [handleUploadSelectedFiles])
 
@@ -470,7 +472,7 @@ export default function ApplyStylesToolWorkspace() {
           </h2>
           <button
             type="button"
-            onClick={() => { openSmartlink(); handleChooseFiles() }}
+            onClick={handleChooseFiles}
             disabled={isUploading}
             className="mt-6 flex w-full max-w-md items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
             style={{
@@ -500,7 +502,7 @@ export default function ApplyStylesToolWorkspace() {
             </div>
             <button
               type="button"
-              onClick={() => { openSmartlink(); handleChooseFiles() }}
+              onClick={handleChooseFiles}
               disabled={isUploading}
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
             >

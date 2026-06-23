@@ -142,6 +142,7 @@ export default function CharacterReplacementToolWorkspace() {
   const handleImageUpload = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
     if (!files || files.length === 0) return
+    openSmartlink()
     const file = files[0]
     if (!file.type.startsWith('image/')) {
       setUploadError('Please upload an image file')
@@ -186,6 +187,7 @@ export default function CharacterReplacementToolWorkspace() {
   const handleVideoUpload = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
     if (!files || files.length === 0) return
+    openSmartlink()
     const file = files[0]
     if (!file.type.startsWith('video/')) {
       setUploadError('Please upload a video file')
@@ -432,7 +434,7 @@ export default function CharacterReplacementToolWorkspace() {
           <div className="mt-6 flex w-full max-w-2xl gap-4">
             <button
               type="button"
-              onClick={() => { openSmartlink(); imageInputRef.current?.click() }}
+              onClick={() => imageInputRef.current?.click()}
               disabled={isUploading}
               className="flex flex-1 items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
               style={{
@@ -455,7 +457,7 @@ export default function CharacterReplacementToolWorkspace() {
             </button>
             <button
               type="button"
-              onClick={() => { openSmartlink(); videoInputRef.current?.click() }}
+              onClick={() => videoInputRef.current?.click()}
               disabled={isUploading}
               className="flex flex-1 items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
               style={{
@@ -489,7 +491,7 @@ export default function CharacterReplacementToolWorkspace() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => { openSmartlink(); imageInputRef.current?.click() }}
+                onClick={() => imageInputRef.current?.click()}
                 disabled={isUploading}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
               >
@@ -498,7 +500,7 @@ export default function CharacterReplacementToolWorkspace() {
               </button>
               <button
                 type="button"
-                onClick={() => { openSmartlink(); videoInputRef.current?.click() }}
+                onClick={() => videoInputRef.current?.click()}
                 disabled={isUploading}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
               >

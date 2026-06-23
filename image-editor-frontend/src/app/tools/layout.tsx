@@ -2,7 +2,6 @@ import type { Metadata } from 'next'
 
 import Header from '@/components/Header'
 import ToolsSidebar from '@/components/tools/ToolsSidebar'
-import BannerAdModal from '@/components/ads/BannerAdModal'
 import SocialBar from '@/components/ads/SocialBar'
 
 export const metadata: Metadata = {
@@ -40,7 +39,6 @@ export default function ToolsLayout({
         </div>
       </div>
 
-      <BannerAdModal />
       <SocialBar />
     </main>
   )

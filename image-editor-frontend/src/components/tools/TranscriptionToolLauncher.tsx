@@ -121,6 +121,8 @@ export default function TranscriptionToolLauncher() {
     const file = event.target.files?.[0]
     if (!file) return
 
+    openSmartlink()
+
     const isAudioType = file.type.startsWith('audio/')
     const isVideoType = file.type.startsWith('video/')
     const isMp4Like = /\.mp4$/i.test(file.name) || /\.mov$/i.test(file.name) || /\.avi$/i.test(file.name) || /\.mkv$/i.test(file.name)
@@ -241,7 +243,6 @@ export default function TranscriptionToolLauncher() {
           <button
             type="button"
             onClick={() => {
-              openSmartlink()
               fileInputRef.current?.click()
             }}
             className="mt-6 flex w-full items-center justify-center gap-3 rounded-2xl border px-5 py-6 text-left transition"

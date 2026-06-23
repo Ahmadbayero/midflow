@@ -307,11 +307,11 @@ export default function SelectionToolWorkspace({
     const nextFile = event.target.files?.[0]
     event.target.value = ''
     if (!nextFile) return
+    openSmartlink()
     await handleUploadSelectedFile(nextFile)
   }, [handleUploadSelectedFile])
 
   const handleChooseFile = useCallback(() => {
-    openSmartlink()
     fileInputRef.current?.click()
   }, [])
 

@@ -88,7 +88,7 @@ function DiscoverFeedCard({ template, priority = false }: { template: Template; 
       onMouseLeave={() => setIsHovered(false)}
       onFocus={() => setIsHovered(true)}
       onBlur={() => setIsHovered(false)}
-      className="group self-start flex w-full flex-col overflow-hidden rounded-[6px] text-left transition-all duration-300 hover:-translate-y-1"
+      className="group flex w-full flex-col overflow-hidden rounded-[6px] text-left transition-all duration-300 hover:-translate-y-1 break-inside-avoid mb-3"
       style={{
         background: 'transparent',
         border: '1px solid var(--editor-border)',
@@ -413,12 +413,15 @@ function NewHomePage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 items-start gap-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div
+            className="columns-1 sm:columns-2 lg:columns-3 xl:columns-4"
+            style={{ columnGap: '12px' }}
+          >
             {isLoadingTemplates
               ? Array.from({ length: 8 }).map((_, i) => (
                   <div
                     key={`discover-skeleton-${i}`}
-                    className="self-start flex w-full flex-col overflow-hidden rounded-[6px]"
+                    className="flex w-full flex-col overflow-hidden rounded-[6px] break-inside-avoid mb-3"
                     style={{ background: 'transparent', border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}
                   >
                     <div className="w-full animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)', aspectRatio: i % 3 === 0 ? '9 / 16' : '16 / 9' }} />

@@ -29,7 +29,7 @@ export default function BackgroundRemoverPage() {
       defaultActiveTool="select"
       selectionTaskPanelVisibility="hidden"
       allowedSelectionTasks={['remove_background']}
-      visibleEditorTools={['select', 'object', 'crop']}
+      visibleEditorTools={['select', 'crop']}
     />
     </>
   )

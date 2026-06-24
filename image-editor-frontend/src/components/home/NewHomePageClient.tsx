@@ -38,6 +38,7 @@ function DiscoverFeedCard({ template, priority = false }: { template: Template; 
   const router = useRouter()
   const preview = resolveTemplatePreview(template)
   const [isHovered, setIsHovered] = useState(false)
+  const [mediaAspect, setMediaAspect] = useState<number | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const creator = template.creator_display_name || 'MidFlow creator'
   const meta = template.category || template.badge || 'Creator workflow'
@@ -68,6 +69,17 @@ function DiscoverFeedCard({ template, priority = false }: { template: Template; 
     } catch {}
   }, [isHovered, preview.kind, preview.src])
 
+  const handleMediaLoad = (e: React.SyntheticEvent<HTMLImageElement | HTMLVideoElement>) => {
+    const target = e.currentTarget
+    const w = (target as HTMLImageElement).naturalWidth || (target as HTMLVideoElement).videoWidth || 0
+    const h = (target as HTMLImageElement).naturalHeight || (target as HTMLVideoElement).videoHeight || 0
+    if (w > 0 && h > 0) setMediaAspect(w / h)
+  }
+
+  const aspectStyle = mediaAspect
+    ? { aspectRatio: String(mediaAspect) }
+    : { aspectRatio: '16 / 9' }
+
   return (
     <button
       type="button"
@@ -76,14 +88,14 @@ function DiscoverFeedCard({ template, priority = false }: { template: Template; 
       onMouseLeave={() => setIsHovered(false)}
       onFocus={() => setIsHovered(true)}
       onBlur={() => setIsHovered(false)}
-      className="group flex w-full flex-col overflow-hidden rounded-[6px] text-left transition-all duration-300 hover:-translate-y-1"
+      className="group self-start flex w-full flex-col overflow-hidden rounded-[6px] text-left transition-all duration-300 hover:-translate-y-1"
       style={{
         background: 'transparent',
         border: '1px solid var(--editor-border)',
         backdropFilter: 'blur(18px)',
       }}
     >
-      <div className="relative aspect-video w-full overflow-hidden" style={{ background: 'var(--editor-bg-secondary)' }}>
+      <div className="relative w-full overflow-hidden" style={{ background: 'var(--editor-bg-secondary)', ...aspectStyle }}>
         {preview.src ? (
           preview.kind === 'video' ? (
             <video
@@ -94,6 +106,7 @@ function DiscoverFeedCard({ template, priority = false }: { template: Template; 
               loop
               playsInline
               preload={priority ? 'auto' : 'metadata'}
+              onLoadedMetadata={handleMediaLoad}
             />
           ) : (
             <img
@@ -101,6 +114,7 @@ function DiscoverFeedCard({ template, priority = false }: { template: Template; 
               alt={title}
               className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
               loading={priority ? 'eager' : 'lazy'}
+              onLoad={handleMediaLoad}
             />
           )
         ) : (
@@ -399,15 +413,15 @@ function NewHomePage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-1 md:grid-cols-4">
+          <div className="grid grid-cols-1 items-start gap-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {isLoadingTemplates
               ? Array.from({ length: 8 }).map((_, i) => (
                   <div
                     key={`discover-skeleton-${i}`}
-                    className="flex w-full flex-col overflow-hidden rounded-[6px]"
+                    className="self-start flex w-full flex-col overflow-hidden rounded-[6px]"
                     style={{ background: 'transparent', border: '1px solid var(--editor-border)', backdropFilter: 'blur(18px)' }}
                   >
-                    <div className="aspect-video w-full animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)' }} />
+                    <div className="w-full animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 10%, transparent)', aspectRatio: i % 3 === 0 ? '9 / 16' : '16 / 9' }} />
                     <div className="flex flex-1 flex-col gap-2 px-4 py-4 sm:px-5">
                       <div className="h-4 w-3/4 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-accent) 8%, transparent)' }} />
                       <div className="h-3 w-1/3 rounded-md animate-pulse" style={{ background: 'color-mix(in srgb, var(--editor-text-muted) 40%, transparent)' }} />

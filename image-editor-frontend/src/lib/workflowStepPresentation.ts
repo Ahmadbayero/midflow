@@ -45,7 +45,7 @@ const STEP_DESCRIPTIONS: Record<WorkflowDisplayStepKind, string> = {
   video_generate: 'Generate videos from text prompts.',
   video_style: 'Animate or stylize uploaded images into videos.',
   video_character_replace: 'Replace the character in a video using a reference image and motion control.',
-  video_lipsync: 'Sync lip movements in an existing video to the provided audio track.',
+  video_lipsync: 'Sync lip movements to the provided audio track using either an image or a video, depending on the selected model.',
   auto_caption: 'Automatically add captions or subtitles to your videos.',
   tts: 'Generate audio from text.',
   download: 'Download all generated results in one place.',
@@ -91,8 +91,8 @@ const DESCRIPTION_ALIASES: Record<WorkflowDisplayStepKind, string[]> = {
     'replace the character in a video using a reference image and motion control.',
   ],
   video_lipsync: [
-    'sync lip movements in an existing video to the provided audio track using ai lip sync models.',
-    'sync lip movements in an existing video to the provided audio track.',
+    'sync lip movements to the provided audio track using ai lip sync models that accept either an image or a video.',
+    'sync lip movements to the provided audio track using either an image or a video, depending on the selected model.',
   ],
   auto_caption: [
     'automatically add captions/subtitles to your uploaded videos.',
@@ -140,7 +140,7 @@ const DEFAULT_REQUIRED_PARAMETERS: Partial<Record<WorkflowDisplayStepKind, Array
   ],
   video_lipsync: [
     { key: 'provider_id', label: 'Provider', default_value: 'replicate' },
-    { key: 'model_id', label: 'Model', default_value: 'sync/lipsync-2-pro' },
+    { key: 'model_id', label: 'Model', default_value: 'veed/fabric-1.0' },
   ],
   auto_caption: [
     { key: 'provider_id', label: 'Provider ID', default_value: 'replicate' },

@@ -314,7 +314,7 @@ export default function NewWorkflowBuilderPage() {
           id: s.id,
           kind: 'video_style',
           title: 'Lip Sync Video (AI)',
-          description: 'Sync lip movements in an existing video to the provided audio track using AI lip sync models.',
+          description: 'Sync lip movements to the provided audio track using AI lip sync models that accept either an image or a video.',
           input_from: inputFrom,
           tool: {
             name: 'video.gen.video_lipsync_batch',
@@ -535,7 +535,7 @@ export default function NewWorkflowBuilderPage() {
         const videoLipsyncStep: Step = {
           id: s.id,
           title: 'Lip Sync Video (AI)',
-          description: 'Sync lip movements in an existing video to the provided audio track using AI lip sync models.',
+          description: 'Sync lip movements to the provided audio track using AI lip sync models that accept either an image or a video.',
           component_type: 'button_action',
           required_parameters: [
             { key: 'provider_id', label: 'Provider ID', default_value: providerId || 'replicate' },

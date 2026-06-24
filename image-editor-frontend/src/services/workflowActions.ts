@@ -85,7 +85,7 @@ export const MANUAL_TOOL_PRESETS: ManualToolPreset[] = [
   {
     kind: 'video_lipsync',
     label: 'Lip Sync Video',
-    description: 'Sync lip movements in an uploaded video',
+    description: 'Sync lip movements in an uploaded image or video',
     workflowName: 'Lipsync Video Workflow',
     sequence: ['upload', 'video_lipsync', 'download'],
   },
@@ -414,6 +414,13 @@ function inferSpecKindForStep(step: Step, index: number, allSteps: Step[]): Work
       idLower.includes('video_character_replace') ||
       desc.includes('character replacement')
     if (isCharacterReplacement) return 'video_style'
+    const looksLikeLipsync =
+      title.includes('lip sync') ||
+      title.includes('lipsync') ||
+      idLower.includes('video_lipsync') ||
+      desc.includes('lip sync') ||
+      desc.includes('lipsync')
+    if (looksLikeLipsync) return 'video_lipsync'
     if (looksLikeVideoStyle) return 'video_style'
     if (looksLikeVideoGenerate) return 'video_generate'
     return hasUploadBefore ? 'video_style' : 'video_generate'
@@ -640,6 +647,28 @@ function buildWorkflowSpecFromSteps(params: {
         ui: {
           component_type: 'button_action',
           props: { button_label: 'Auto caption video' },
+        },
+      })
+      return
+    }
+
+    if (kind === 'video_lipsync') {
+      specSteps.push({
+        id: step.id,
+        kind: 'video_lipsync',
+        title: step.title || getCanonicalStepTitle('video_lipsync'),
+        description: step.description || getCanonicalStepDescription('video_lipsync'),
+        input_from,
+        tool: {
+          name: 'video.gen.video_lipsync_batch',
+          params: {
+            provider_id: `\${step.${step.id}.provider_id}`,
+            model_id: `\${step.${step.id}.model_id}`,
+          },
+        },
+        ui: {
+          component_type: 'button_action',
+          props: { button_label: 'Lip sync video' },
         },
       })
       return
@@ -973,7 +1002,7 @@ function normalizeToolSequence(kinds: ManualToolKind[]): ManualStepKind[] {
 // Lightweight front-end validation for strict composer mode.
 export function isCompatibleToolSequence(kinds: ManualToolKind[]): boolean {
   if (!Array.isArray(kinds)) return false
-  type Ctx = 'none' | 'image' | 'video' | 'audio'
+  type Ctx = 'none' | 'image' | 'video' | 'audio' | 'image_audio' | 'video_audio'
   const chatAgentSupportedTargets: ManualToolKind[] = [
     'generate',
     'style',
@@ -999,29 +1028,45 @@ export function isCompatibleToolSequence(kinds: ManualToolKind[]): boolean {
       if (!hasSupportedTarget) return false
       continue
     }
-    if (k === 'generate') { ctx = 'image'; continue }
-    if (k === 'video_generate') { ctx = 'video'; continue }
+    if (k === 'generate') {
+      if (ctx === 'audio') return false
+      ctx = ctx === 'image_audio' ? 'image_audio' : 'image'
+      continue
+    }
+    if (k === 'video_generate') {
+      if (ctx === 'audio') return false
+      ctx = 'video'
+      continue
+    }
     if (k === 'tts') {
-      // TTS should be terminal (we'll auto-append download later)
-      if (i !== kinds.length - 1) return false
-      ctx = 'audio'
+      const nextKind = i < kinds.length - 1 ? kinds[i + 1] : null
+      if (i !== kinds.length - 1 && nextKind !== 'video_lipsync') return false
+      if (ctx === 'image' || ctx === 'image_audio') {
+        ctx = 'image_audio'
+      } else if (ctx === 'video' || ctx === 'video_audio') {
+        ctx = 'video_audio'
+      } else {
+        ctx = 'audio'
+      }
       continue
     }
     if (k === 'style' || k === 'upscale' || k === 'editor') {
-      if (ctx === 'video' || ctx === 'audio') return false
-      // Allow auto-insert upload if none; treat output as image
-      ctx = 'image'
+      if (ctx === 'video' || ctx === 'audio' || ctx === 'video_audio') return false
+      ctx = ctx === 'image_audio' ? 'image_audio' : 'image'
       continue
     }
     if (k === 'video_style') {
-      // Accept image->video and video->video, or none (auto-insert upload)
       if (ctx === 'audio') return false
       ctx = 'video'
       continue
     }
     if (k === 'video_lipsync' || k === 'auto_caption' || k === 'video_character_replace') {
-      // Require a video context or allow auto-upload if none
-      if (ctx === 'image' || ctx === 'audio') return false
+      if (k === 'video_lipsync') {
+        if (ctx === 'audio') return false
+        ctx = 'video'
+        continue
+      }
+      if (ctx === 'image' || ctx === 'audio' || ctx === 'image_audio') return false
       ctx = 'video'
       continue
     }

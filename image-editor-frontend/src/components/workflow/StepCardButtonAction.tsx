@@ -262,7 +262,6 @@ export function StepCardButtonAction({
         <div>
           <label className="editor-label" htmlFor={`tts-text-${step.id}`}>Script</label>
           <textarea id={`tts-text-${step.id}`} value={inputValues['text'] || ''} onChange={(e) => onInputChange('text', e.target.value)} placeholder="Enter the text you want to synthesize into speech" className="editor-textarea" rows={6} />
-          <p className="mt-1 text-xs" style={{ color: 'var(--editor-text-muted)' }}>Use tags like [laughs], [excited] with a v3 voice for more expressive delivery.</p>
         </div>
 
         {ttsVoiceCatalogKind === 'gemini' && (

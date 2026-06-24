@@ -4750,6 +4750,34 @@ def execute_plan_v2_dag(
                                 except Exception:
                                     pass
 
+                            if isinstance(full_tool_name, str) and full_tool_name == "video.gen.video_lipsync_batch":
+                                try:
+                                    items_val = args_i.get("items")
+                                    asset_uri_ls = iter_ctx.get("asset_uri")
+                                    media_type_ls = str(iter_ctx.get("media_type") or "").strip().lower()
+                                    path_lower_ls = str(asset_uri_ls or "").lower()
+                                    is_audio_asset_ls = media_type_ls == "audio" or media_type_ls.startswith("audio/") or path_lower_ls.endswith((".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"))
+                                    is_image_asset_ls = media_type_ls == "image" or media_type_ls.startswith("image/") or path_lower_ls.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"))
+                                    is_video_asset_ls = media_type_ls == "video" or media_type_ls.startswith("video/") or path_lower_ls.endswith((".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"))
+                                    model_eff_ls = str(args_i.get("model_id") or "").split(":", 1)[0].strip()
+                                    if isinstance(items_val, list) and isinstance(asset_uri_ls, str) and asset_uri_ls and not is_audio_asset_ls:
+                                        fixed_items_ls: List[Dict[str, Any]] = []
+                                        for it in items_val:
+                                            if not isinstance(it, dict):
+                                                fixed_items_ls.append(it)
+                                                continue
+                                            it2 = dict(it)
+                                            if model_eff_ls == "veed/fabric-1.0" or is_image_asset_ls:
+                                                it2.pop("video_uri", None)
+                                                it2["image_uri"] = asset_uri_ls
+                                            elif is_video_asset_ls:
+                                                it2.pop("image_uri", None)
+                                                it2["video_uri"] = asset_uri_ls
+                                            fixed_items_ls.append(it2)
+                                        args_i["items"] = fixed_items_ls
+                                except Exception:
+                                    pass
+
                             args_i.update({
                                 "owner_id": owner_id,
                                 "workflow_id": run_ctx.get("workflow_id"),

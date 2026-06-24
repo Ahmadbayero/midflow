@@ -342,7 +342,6 @@ export function StepCardDock({
               className="w-full resize-none border-none bg-transparent text-sm leading-6 outline-none"
               style={{ color: 'var(--editor-text-primary)', minHeight: '80px' }}
             />
-            <p className="mt-2 text-[11px]" style={{ color: 'var(--editor-text-muted)' }}>Use tags like [laughs], [excited] with a v3 voice for more expressive delivery.</p>
           </div>
         )}
         <StepCardDockPromptRow step={step} wantsPrompt={wantsPrompt} isTtsStep={isTtsStep} isVideoLipsyncStep={isVideoLipsyncStep} isVideoStyleStep={isVideoStyleStep} isVideoStep={isVideoStep} inputValues={inputValues} promptParamKeys={promptParamKeys} excludedPromptLineIndexes={excludedPromptLineIndexes} onTogglePromptLineExclusion={onTogglePromptLineExclusion} onInputChange={onInputChange} setGraphDirty={setGraphDirty} dockCanBlend={dockCanBlend} />

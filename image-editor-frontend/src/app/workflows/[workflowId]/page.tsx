@@ -2453,6 +2453,15 @@ export default function WorkflowPage() {
           desc.includes('create video') ||
           desc.includes('text prompts') ||
           idLower.includes('video_generate');
+        const looksLikeLipsync =
+          title.includes('lip sync') ||
+          title.includes('lipsync') ||
+          idLower.includes('video_lipsync') ||
+          desc.includes('lip sync') ||
+          desc.includes('lipsync');
+        if (looksLikeLipsync) {
+          return 'video_lipsync';
+        }
         if (isCharacterReplacement) {
           return 'video_style';
         }
@@ -2666,6 +2675,30 @@ export default function WorkflowPage() {
             component_type: 'button_action',
             props: {
               button_label: 'Auto caption video',
+            },
+          },
+        });
+        return;
+      }
+
+      if (kind === 'video_lipsync') {
+        specSteps.push({
+          id: step.id,
+          kind: 'video_lipsync',
+          title: step.title || getCanonicalStepTitle('video_lipsync'),
+          description: step.description || getCanonicalStepDescription('video_lipsync'),
+          input_from,
+          tool: {
+            name: 'video.gen.video_lipsync_batch',
+            params: {
+              provider_id: `\${step.${step.id}.provider_id}`,
+              model_id: `\${step.${step.id}.model_id}`,
+            },
+          },
+          ui: {
+            component_type: 'button_action',
+            props: {
+              button_label: 'Lip sync video',
             },
           },
         });

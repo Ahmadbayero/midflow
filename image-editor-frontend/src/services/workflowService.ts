@@ -952,6 +952,8 @@ export type WorkflowStepKind =
   | 'upscale'
   | 'video_generate'
   | 'video_style'
+  | 'video_lipsync'
+  | 'video_character_replace'
   | 'auto_caption'
   | 'tts'
   | 'download'

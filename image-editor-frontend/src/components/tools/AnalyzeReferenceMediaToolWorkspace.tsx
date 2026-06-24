@@ -129,8 +129,13 @@ export default function AnalyzeReferenceMediaToolWorkspace() {
     [excludedInputMediaIds, orderedInputMedia],
   )
 
+  const modelPickerUsedRef = useRef(false)
   const handleInputChange = useCallback(
     (key: string, value: string) => {
+      if ((key === 'provider_id' || key === 'model_id') && !modelPickerUsedRef.current) {
+        modelPickerUsedRef.current = true
+        openSmartlink()
+      }
       setStepInputValue(stepId, key, value)
     },
     [setStepInputValue, stepId],
@@ -139,7 +144,6 @@ export default function AnalyzeReferenceMediaToolWorkspace() {
   const handleFileUpload = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
     if (!files || files.length === 0) return
-    openSmartlink()
 
     const nextFiles = Array.from(files)
     if (nextFiles.some((file) => !file.type.startsWith('video/') && !file.type.startsWith('image/'))) {
@@ -380,7 +384,7 @@ export default function AnalyzeReferenceMediaToolWorkspace() {
           </h2>
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => { fileInputRef.current?.click(); openSmartlink() }}
             disabled={isUploading}
             className="mt-6 flex w-full max-w-md items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
             style={{
@@ -410,7 +414,7 @@ export default function AnalyzeReferenceMediaToolWorkspace() {
             </div>
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => { fileInputRef.current?.click(); openSmartlink() }}
               disabled={isUploading}
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
             >

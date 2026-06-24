@@ -134,8 +134,13 @@ export default function LipSyncVideoToolWorkspace() {
     [excludedInputMediaIds, orderedInputMedia],
   )
 
+  const modelPickerUsedRef = useRef(false)
   const handleInputChange = useCallback(
     (key: string, value: string) => {
+      if ((key === 'provider_id' || key === 'model_id') && !modelPickerUsedRef.current) {
+        modelPickerUsedRef.current = true
+        openSmartlink()
+      }
       setStepInputValue(stepId, key, value)
     },
     [setStepInputValue, stepId],
@@ -144,7 +149,6 @@ export default function LipSyncVideoToolWorkspace() {
   const handleMediaUpload = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
     if (!files || files.length === 0) return
-    openSmartlink()
     const file = files[0]
     if (!file.type.startsWith('video/') && !file.type.startsWith('image/')) {
       setUploadError('Please upload a video or image file')
@@ -198,7 +202,6 @@ export default function LipSyncVideoToolWorkspace() {
   const handleAudioUpload = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
     if (!files || files.length === 0) return
-    openSmartlink()
     const file = files[0]
     if (!file.type.startsWith('audio/')) {
       setUploadError('Please upload an audio file')
@@ -442,7 +445,7 @@ export default function LipSyncVideoToolWorkspace() {
           <div className="mt-6 flex w-full max-w-2xl gap-4">
             <button
               type="button"
-              onClick={() => mediaInputRef.current?.click()}
+              onClick={() => { mediaInputRef.current?.click(); openSmartlink() }}
               disabled={isUploading}
               className="flex flex-1 items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
               style={{
@@ -465,7 +468,7 @@ export default function LipSyncVideoToolWorkspace() {
             </button>
             <button
               type="button"
-              onClick={() => audioInputRef.current?.click()}
+              onClick={() => { audioInputRef.current?.click(); openSmartlink() }}
               disabled={isUploading}
               className="flex flex-1 items-center gap-4 rounded-[8px] border px-5 py-5 text-left transition disabled:opacity-60"
               style={{
@@ -499,7 +502,7 @@ export default function LipSyncVideoToolWorkspace() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => mediaInputRef.current?.click()}
+                onClick={() => { mediaInputRef.current?.click(); openSmartlink() }}
                 disabled={isUploading}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
               >
@@ -508,7 +511,7 @@ export default function LipSyncVideoToolWorkspace() {
               </button>
               <button
                 type="button"
-                onClick={() => audioInputRef.current?.click()}
+                onClick={() => { audioInputRef.current?.click(); openSmartlink() }}
                 disabled={isUploading}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium transition-all disabled:opacity-60 editor-glass-accent"
               >

@@ -131,8 +131,13 @@ export default function ApplyStylesToolWorkspace() {
     [excludedInputMediaIds, orderedInputMedia],
   )
 
+  const modelPickerUsedRef = useRef(false)
   const handleInputChange = useCallback(
     (key: string, value: string) => {
+      if ((key === 'provider_id' || key === 'model_id') && !modelPickerUsedRef.current) {
+        modelPickerUsedRef.current = true
+        openSmartlink()
+      }
       setStepInputValue(stepId, key, value)
     },
     [setStepInputValue, stepId],
@@ -140,6 +145,7 @@ export default function ApplyStylesToolWorkspace() {
 
   const handleChooseFiles = useCallback(() => {
     fileInputRef.current?.click()
+    openSmartlink()
   }, [])
 
   const handleUploadSelectedFiles = useCallback(async (files: File[]) => {
@@ -188,7 +194,6 @@ export default function ApplyStylesToolWorkspace() {
     const nextFiles = Array.from(event.target.files || [])
     event.target.value = ''
     if (nextFiles.length === 0) return
-    openSmartlink()
     await handleUploadSelectedFiles(nextFiles)
   }, [handleUploadSelectedFiles])
 

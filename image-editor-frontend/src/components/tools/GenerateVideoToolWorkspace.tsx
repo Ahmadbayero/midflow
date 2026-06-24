@@ -100,8 +100,13 @@ export default function GenerateVideoToolWorkspace() {
   const currentStep = steps[0] || generateStep
   const inputs = stepInputValues[stepId] || {}
 
+  const modelPickerUsedRef = useRef(false)
   const handleInputChange = useCallback(
     (key: string, value: string) => {
+      if ((key === 'provider_id' || key === 'model_id') && !modelPickerUsedRef.current) {
+        modelPickerUsedRef.current = true
+        openSmartlink()
+      }
       setStepInputValue(stepId, key, value)
     },
     [setStepInputValue, stepId],

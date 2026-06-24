@@ -102,8 +102,13 @@ export default function TextToSpeechToolWorkspace() {
   const currentStep = steps[0] || ttsStep
   const inputs = stepInputValues[stepId] || {}
 
+  const modelPickerUsedRef = useRef(false)
   const handleInputChange = useCallback(
     (key: string, value: string) => {
+      if ((key === 'provider_id' || key === 'model_id') && !modelPickerUsedRef.current) {
+        modelPickerUsedRef.current = true
+        openSmartlink()
+      }
       setStepInputValue(stepId, key, value)
     },
     [setStepInputValue, stepId],
